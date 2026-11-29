@@ -67,7 +67,9 @@ public static class SqlServerCatalogReader
 
         var fullText = (await QueryAsync(conn, CatalogQueries.FullTextIndexes, r => (Id: r.GetInt32(0),
                 Column: new FullTextColumn(r.GetString(1), r.IsDBNull(3) ? null : System.Convert.ToInt32(r.GetValue(3)), r.IsDBNull(4) ? null : r.GetString(4)),
-                Key: r.IsDBNull(5) ? null : r.GetString(5), StopList: r.IsDBNull(6) ? FullTextIndex.SystemStopList : r.GetString(6)), ct))
+                Key: r.IsDBNull(5) ? null : r.GetString(5), StopList: r.IsDBNull(6) ? FullTextIndex.SystemStopList : r.GetString(6),
+                KeyIndex: r.IsDBNull(7) ? null : r.GetString(7), Catalog: r.IsDBNull(8) ? null : r.GetString(8),
+                ChangeTracking: r.IsDBNull(9) ? "AUTO" : r.GetString(9)), ct))
             .ToLookup(x => x.Id);
 
         var fkColumns = (await QueryAsync(conn, CatalogQueries.ForeignKeyColumns,
@@ -112,7 +114,8 @@ public static class SqlServerCatalogReader
                 i.IsUnique, i.Type is 1 or 5, i.Filter, IndexTypeName(i.Type))).ToList();
             if (fullText[id].ToList() is { Count: > 0 } ft)
                 tableIndexes.Add(new TableIndex($"fulltext_{name.Name}", ft.Select(c => new IndexColumn(c.Column.Name)).ToList(),
-                    [], false, false, null, "fulltext", new FullTextIndex(ft[0].Key, ft.Select(c => c.Column).ToList(), ft[0].StopList)));
+                    [], false, false, null, "fulltext", new FullTextIndex(ft[0].Key, ft.Select(c => c.Column).ToList(), ft[0].StopList,
+                    ft[0].KeyIndex, ft[0].Catalog, ft[0].ChangeTracking)));
 
             return new Table(name, columns[id].OrderBy(c => c.Ordinal).ToList(), pk, uniques,
                 foreignKeys[id].ToList(), checks[id].ToList(),
@@ -155,8 +158,10 @@ public static class SqlServerCatalogReader
         var xmlSchemaCollections = await QueryAsync(conn, CatalogQueries.XmlSchemaCollections, r => new XmlSchemaCollection(
             new ObjectName(r.GetString(0), r.GetString(1)), r.IsDBNull(2) ? "" : r.GetString(2)), ct);
 
+        var fullTextCatalogs = await QueryAsync(conn, CatalogQueries.FullTextCatalogs, r => new FullTextCatalog(r.GetString(0), r.GetBoolean(1)), ct);
+
         var db = new SourceDatabase(dbName, collation, compat, schemas, tables, sequences, userTypes, modules, dependencies,
-            XmlSchemaCollections: xmlSchemaCollections);
+            XmlSchemaCollections: xmlSchemaCollections, FullTextCatalogs: fullTextCatalogs);
         return new SourceReadResult(db, diagnostics);
     }
 

@@ -39,6 +39,11 @@ public static class CatalogViews
         ["sys.indexes"] = ("sys_indexes", [new("object_id", Int), new("name", Name), new("index_id", Int), new("type", new SqlServerType("tinyint")),
             new("type_desc", Text(60)), new("is_unique", Bit), new("is_primary_key", Bit), new("is_unique_constraint", Bit), new("is_disabled", Bit),
             new("has_filter", Bit)]),
+        ["sys.fulltext_catalogs"] = ("sys_fulltext_catalogs", [new("fulltext_catalog_id", Int), new("name", Name), new("path", Text(260)), new("is_default", Bit),
+            new("is_accent_sensitivity_on", Bit), new("data_space_id", Int), new("file_id", Int), new("principal_id", Int), new("is_importing", Bit)]),
+        ["sys.fulltext_indexes"] = ("sys_fulltext_indexes", [new("object_id", Int), new("unique_index_id", Int), new("fulltext_catalog_id", Int), new("is_enabled", Bit),
+            new("change_tracking_state", new SqlServerType("char", 1)), new("change_tracking_state_desc", Text(60)), new("has_crawl_completed", Bit),
+            new("crawl_type", new SqlServerType("char", 1)), new("crawl_type_desc", Text(60)), new("stoplist_id", Int)]),
         ["sys.database_principals"] = ("sys_database_principals", [new("name", Name), new("principal_id", Int), new("type", new SqlServerType("char", 1)),
             new("type_desc", Text(60)), new("default_schema_name", Name), new("is_fixed_role", Bit)]),
         ["sys.database_role_members"] = ("sys_database_role_members", [new("role_principal_id", Int), new("member_principal_id", Int)]),
@@ -56,7 +61,8 @@ public static class CatalogViews
     private const string Partitioning = "describes partition functions and schemes, which PostgreSQL does not have: a table is partitioned declaratively (PARTITION BY), "
         + "and the converter does not partition tables";
     private const string Files = "describes database files and filegroups: PostgreSQL keeps a database in its data directory (tablespaces are the nearest thing)";
-    private const string FullText = "describes full-text catalogs and indexes: the converter makes full-text indexes GIN indexes (S2P3042), which no view lists";
+    private const string FullText = "describes full-text index columns and stoplists: the converter makes full-text indexes GIN indexes (S2P3042), which no view lists "
+        + "(sys.fulltext_catalogs and sys.fulltext_indexes are answered)";
     private const string InMemory = "describes In-Memory OLTP, which PostgreSQL does not have (SERVERPROPERTY('IsXTPSupported') is 0)";
     private const string Logins = "describes logins: PostgreSQL roles are the server's (sys.database_principals lists them)";
 
@@ -77,8 +83,6 @@ public static class CatalogViews
         ["sys.master_files"] = Files,
         ["sys.data_spaces"] = Files,
         ["sys.destination_data_spaces"] = Files,
-        ["sys.fulltext_catalogs"] = FullText,
-        ["sys.fulltext_indexes"] = FullText,
         ["sys.fulltext_index_columns"] = FullText,
         ["sys.fulltext_stoplists"] = FullText,
         ["sys.memory_optimized_tables_internal_attributes"] = InMemory,

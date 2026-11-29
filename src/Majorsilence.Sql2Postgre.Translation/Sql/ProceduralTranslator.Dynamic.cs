@@ -235,7 +235,7 @@ public sealed partial class ProceduralTranslator
                         SessionOptions.ReportDropped(s, inner);
                         break;
                     case ProcedureStatementBody or FunctionStatementBody or TriggerStatementBody:
-                        translated.AddRange(CreatedModuleStatements(s, template, parameters, source));
+                        translated.AddRange(CreatedModuleStatements(s, template, parameters, source, inner));
                         break;
                     default:
                         // DDL a routine may run (WP 4.1), translated as it is when written in the routine itself.
@@ -273,7 +273,8 @@ public sealed partial class ProceduralTranslator
     /// were one of the database's own, its statements run by EXECUTE. The whole text must be known
     /// (no names or values put in at run time), as the translation of the body depends on it.
     /// </summary>
-    private IEnumerable<PgStatement> CreatedModuleStatements(TSqlStatement s, DynamicTemplate template, IReadOnlyList<DynamicParameter> parameters, TSqlFragment source)
+    private IEnumerable<PgStatement> CreatedModuleStatements(TSqlStatement s, DynamicTemplate template, IReadOnlyList<DynamicParameter> parameters, TSqlFragment source,
+        ExpressionContext c)
     {
         var written = DynamicSqlText.CreatedName(s)!;
         string what = s switch { ProcedureStatementBody => "a procedure", FunctionStatementBody => "a function", _ => "a trigger" };
@@ -281,12 +282,16 @@ public sealed partial class ProceduralTranslator
             throw DynamicUntranslatable(source, $"creating {what} from names or values put in at run time");
         var name = new ObjectName(written.SchemaIdentifier?.Value ?? SemanticModel.DefaultSchema, written.BaseIdentifier.Value);
         var created = CreatedModule?.Invoke(name, s)
-                      ?? throw DynamicUntranslatable(source, $"creating {what} ({name}) that another statement creates with a different definition");
+                      ?? throw DynamicUntranslatable(source, $"creating {what} ({name}) that another statement creates with a different definition"
+                                                             + (s is ProcedureStatementBody ? " and other parameters or results" : ""));
         if (created.Status == ObjectStatus.Manual)
         {
             var error = created.Diagnostics.First(d => d.Severity == Severity.Error);
             throw new UntranslatableException(error.Code, $"Dynamic SQL creating {name}, which cannot be translated: {error.Message}");
         }
+        // The helpers and extensions the created routine needs are the creating procedure's too.
+        c.CompatFunctions.UnionWith(created.CompatFunctions);
+        c.Extensions.UnionWith(created.Extensions);
         bool replace = s is CreateOrAlterProcedureStatement or CreateOrAlterFunctionStatement or CreateOrAlterTriggerStatement
             or AlterProcedureStatement or AlterFunctionStatement or AlterTriggerStatement;
         return created.Statements.Select(x => replace && x is PgCreateRoutine r ? r with { OrReplace = true } : x);

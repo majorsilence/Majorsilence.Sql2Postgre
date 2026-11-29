@@ -116,6 +116,7 @@ public static partial class SqlServerScriptReader
         private readonly Dictionary<ObjectName, UserType> _userTypes = [];
         private readonly List<Module> _modules = [];
         private readonly List<XmlSchemaCollection> _xmlSchemaCollections = [];
+        private readonly List<FullTextCatalog> _fullTextCatalogs = [];
 
         public void Add(TSqlStatement statement)
         {
@@ -136,6 +137,13 @@ public static partial class SqlServerScriptReader
                     break;
                 case CreateSequenceStatement seq:
                     AddSequence(seq);
+                    break;
+                case CreateFullTextCatalogStatement catalog:
+                    _fullTextCatalogs.RemoveAll(c => c.Name.Equals(catalog.Name.Value, StringComparison.OrdinalIgnoreCase));
+                    if (catalog.IsDefault)
+                        for (int i = 0; i < _fullTextCatalogs.Count; i++)
+                            _fullTextCatalogs[i] = _fullTextCatalogs[i] with { IsDefault = false };
+                    _fullTextCatalogs.Add(new FullTextCatalog(catalog.Name.Value, catalog.IsDefault));
                     break;
                 case CreateXmlSchemaCollectionStatement { Expression: StringLiteral schemas } xsc:
                     _xmlSchemaCollections.Add(new XmlSchemaCollection(Track(NameOf(xsc.Name)), schemas.Value));
@@ -408,43 +416,13 @@ public static partial class SqlServerScriptReader
                 table.Indexes.Add(new TableIndex(name, columns.Select(c => new IndexColumn(c)).ToList(), [], false, false, null, type));
         }
 
-        /// <summary>
-        /// A full-text index, named as the catalog reader names it. Its key is the KEY INDEX's single
-        /// column (the primary key's when the name is not one the script gave).
-        /// </summary>
+        /// <summary>A full-text index, named as the catalog reader names it (<see cref="FullTextIndexReader"/>).</summary>
         private void AddFullTextIndex(CreateFullTextIndexStatement ft)
         {
             if (!_tables.TryGetValue(NameOf(ft.OnName), out var table))
                 return;
-            string keyIndex = ft.KeyIndexName.Value;
-            bool Named(string? name) => string.Equals(name, keyIndex, StringComparison.OrdinalIgnoreCase);
-            var keys = Named(table.PrimaryKey?.Name) ? table.PrimaryKey!.Columns
-                : table.Uniques.FirstOrDefault(u => Named(u.Name))?.Columns
-                ?? table.Indexes.FirstOrDefault(i => Named(i.Name))?.Keys
-                ?? table.PrimaryKey?.Columns;
-            var columns = new List<FullTextColumn>();
-            foreach (var c in ft.FullTextIndexColumns)
-            {
-                int? language = null;
-                if (c.LanguageTerm is { } term)
-                {
-                    string written = term.Identifier?.Value ?? TextOf(term.ValueExpression);
-                    language = FullTextLanguages.Parse(written);
-                    if (language is null)
-                        Diagnostics.Add(new Diagnostic(DiagnosticCodes.FullTextSettingUnmapped, Severity.Warning, table.Name,
-                            $"The full-text language {written} of {table.Name}.{c.Name.Value} is not one SQL Server lists; the column is indexed as English."));
-                }
-                columns.Add(new FullTextColumn(c.Name.Value, language, c.TypeColumn?.Value));
-            }
-            var stopList = ft.Options.OfType<StopListFullTextIndexOption>().FirstOrDefault() switch
-            {
-                null => FullTextIndex.SystemStopList,
-                { IsOff: true } => FullTextIndex.NoStopList,
-                { StopListName: { } name } => name.Value,
-                _ => FullTextIndex.SystemStopList,
-            };
-            table.Indexes.Add(new TableIndex($"fulltext_{table.Name.Name}", columns.Select(c => new IndexColumn(c.Name)).ToList(), [], false, false, null,
-                "fulltext", new FullTextIndex(keys is [var key] ? key.Name : null, columns, stopList)));
+            table.Indexes.Add(FullTextIndexReader.Read(ft, table.Name, table.PrimaryKey, table.Uniques, table.Indexes,
+                message => Diagnostics.Add(new Diagnostic(DiagnosticCodes.FullTextSettingUnmapped, Severity.Warning, table.Name, message))));
         }
 
         private void AddModule(SchemaObjectName name, ObjectKind kind, TSqlStatement statement, ObjectName? parent = null) =>
@@ -465,7 +443,7 @@ public static partial class SqlServerScriptReader
                 _sequences.OrderBy(s => s.Name.Schema, StringComparer.Ordinal).ThenBy(s => s.Name.Name, StringComparer.Ordinal).ToList(),
                 userTypes,
                 _modules.OrderBy(m => m.Name.Schema, StringComparer.Ordinal).ThenBy(m => m.Name.Name, StringComparer.Ordinal).ToList(),
-                [], XmlSchemaCollections: _xmlSchemaCollections.ToList());
+                [], XmlSchemaCollections: _xmlSchemaCollections.ToList(), FullTextCatalogs: _fullTextCatalogs.ToList());
             return new SourceReadResult(db, Diagnostics);
         }
 

@@ -87,11 +87,18 @@ public sealed record TableIndex(string Name, IReadOnlyList<IndexColumn> Keys, IR
 /// <param name="KeyColumn">The single column of the KEY INDEX, which CONTAINSTABLE returns as KEY; null when unknown.</param>
 /// <param name="Columns">Each indexed column with its language and type column.</param>
 /// <param name="StopList"><c>SYSTEM</c> (the default), <c>OFF</c>, or the name of a stoplist of the database's own.</param>
-public sealed record FullTextIndex(string? KeyColumn, IReadOnlyList<FullTextColumn> Columns, string StopList = FullTextIndex.SystemStopList)
+/// <param name="KeyIndex">The KEY INDEX's name; null when unknown.</param>
+/// <param name="Catalog">The full-text catalog the index is in; null for the default catalog (or when unknown).</param>
+/// <param name="ChangeTracking"><c>AUTO</c> (the default), <c>MANUAL</c> or <c>OFF</c>, as sys.fulltext_indexes describes it.</param>
+public sealed record FullTextIndex(string? KeyColumn, IReadOnlyList<FullTextColumn> Columns, string StopList = FullTextIndex.SystemStopList,
+    string? KeyIndex = null, string? Catalog = null, string ChangeTracking = "AUTO")
 {
     public const string SystemStopList = "SYSTEM";
     public const string NoStopList = "OFF";
 }
+
+/// <summary>A full-text catalog (<c>CREATE FULLTEXT CATALOG name [AS DEFAULT]</c>), which holds full-text indexes in SQL Server.</summary>
+public sealed record FullTextCatalog(string Name, bool IsDefault);
 
 /// <param name="Language">The column's word-breaker language (an LCID: 1033 is English); null when not given (the server default).</param>
 /// <param name="TypeColumn">For a varbinary/image column, the column holding each document's file extension.</param>
@@ -132,11 +139,12 @@ public sealed record ObjectDependency(ObjectName From, ObjectName To);
 
 /// <param name="AgentJobs">SQL Server Agent jobs with T-SQL steps in this database, read from msdb when asked for.</param>
 /// <param name="XmlSchemaCollections">The XML schema collections typed xml is validated against.</param>
+/// <param name="FullTextCatalogs">The full-text catalogs (sys.fulltext_catalogs).</param>
 public sealed record SourceDatabase(string Name, string DefaultCollation, int CompatibilityLevel,
     IReadOnlyList<string> Schemas, IReadOnlyList<Table> Tables, IReadOnlyList<Sequence> Sequences,
     IReadOnlyList<UserType> UserTypes, IReadOnlyList<Module> Modules,
     IReadOnlyList<ObjectDependency> Dependencies, IReadOnlyList<AgentJob>? AgentJobs = null,
-    IReadOnlyList<XmlSchemaCollection>? XmlSchemaCollections = null);
+    IReadOnlyList<XmlSchemaCollection>? XmlSchemaCollections = null, IReadOnlyList<FullTextCatalog>? FullTextCatalogs = null);
 
 /// <summary>
 /// An XML schema collection (<c>CREATE XML SCHEMA COLLECTION</c>): its XML Schema documents, one

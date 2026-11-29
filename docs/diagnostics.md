@@ -219,6 +219,10 @@ user-defined function in a `VIRTUAL` column, so such a column is `STORED`. A fun
 a table, or whose result can change (`GETDATE()`), cannot be created before the tables, and the
 column is reported (S2P3001) and left out (S2P2014 for what uses it).
 
+So is a column that a procedure indexes (`CREATE INDEX` or `CREATE FULLTEXT INDEX`, also in
+dynamic SQL of known text), as an indexed column of the source is: PostgreSQL cannot index a
+`VIRTUAL` column.
+
 A column that a trigger on its table names is `STORED` too: PostgreSQL 18 gives a `VIRTUAL`
 generated column no value (NULL) in a trigger's `inserted` and `deleted` transition tables, or
 in `NEW`, where SQL Server's trigger reads the computed value (AdventureWorks'
@@ -690,6 +694,23 @@ Full-text search goes through PostgreSQL text search.
 - **LANGUAGE** changes only how the condition is read, as in SQL Server: a constant picks the
   configuration, and a variable goes through `mssql_compat.fulltext_config(lcid)`.
 - **SERVERPROPERTY('LCID')** is the LCID of PostgreSQL's `default_text_search_config`.
+- **Full-text DDL in routines** (WP 4.25), also in dynamic SQL. PostgreSQL has no full-text
+  catalogs, so a catalog is a row of `mssql_compat.fulltext_catalogs`, the `catalog` helper's
+  table that `sys.fulltext_catalogs` reads; the converter fills it with the source's catalogs.
+  - `CREATE FULLTEXT CATALOG name [AS DEFAULT]` adds a row (the default one moves to it);
+    `DROP FULLTEXT CATALOG` removes it.
+  - `CREATE FULLTEXT INDEX` creates the GIN index the schema converter would, and records it in
+    `mssql_compat.fulltext_indexes` with its KEY INDEX, catalog and change tracking, which
+    `sys.fulltext_indexes` lists while the GIN index exists. `DROP FULLTEXT INDEX` drops both.
+    A search of the table (`CONTAINS`, `FREETEXTTABLE`…) translates when a routine creates its
+    index, as when the source has it.
+  - As in SQL Server, these fail: a full-text index without `ON catalog` when there is no
+    default catalog; a second catalog of a name or index on a table; dropping a catalog that does
+    not exist or that holds an index; dropping an index that does not exist.
+  - `CHANGE_TRACKING`, `STOPLIST` and `FILEGROUP` change nothing in PostgreSQL, which keeps a
+    GIN index up to date as rows change (sys.fulltext_indexes reports the change tracking as
+    written). A catalog's `ACCENT_SENSITIVITY = OFF` is a Warning (S2P2021): text search matches
+    accents as written.
 
 Which rows match is close to SQL Server's, but not the same:
 
@@ -710,8 +731,9 @@ The Warning form names a varbinary column that `*` leaves out (S2P2021).
 
 A SQL Server catalog view, or a `SERVERPROPERTY` property, the converter does not answer. The
 views it answers are `sys.objects`, `sys.tables`, `sys.views`, `sys.procedures`,
-`sys.sequences`, `sys.schemas`, `sys.columns`, `sys.indexes`, `sys.database_principals` and
-`sys.database_role_members`, and `INFORMATION_SCHEMA.TABLES`, `VIEWS`, `COLUMNS`, `ROUTINES` and
+`sys.sequences`, `sys.schemas`, `sys.columns`, `sys.indexes`, `sys.fulltext_catalogs`,
+`sys.fulltext_indexes`, `sys.database_principals` and `sys.database_role_members`, and
+`INFORMATION_SCHEMA.TABLES`, `VIEWS`, `COLUMNS`, `ROUTINES` and
 `SCHEMATA` (see S2P3044). For anything else, query PostgreSQL's own catalogs (`pg_catalog`,
 `information_schema`) instead.
 
@@ -722,7 +744,7 @@ The views of SQL Server features PostgreSQL does not have say so in the message:
 | `sys.server_audits`, `sys.server_audit_specifications`, `sys.database_audit_specifications` (and their `_details`) | SQL Server Audit. Core PostgreSQL has none: `log_statement` writes statements to the server log, and pgaudit is not a permitted extension. |
 | `sys.partition_functions`, `sys.partition_schemes`, `sys.partition_range_values`, `sys.partition_parameters` | Partition functions and schemes. PostgreSQL partitions a table declaratively (`PARTITION BY`), and the converter does not partition tables. |
 | `sys.filegroups`, `sys.database_files`, `sys.master_files`, `sys.data_spaces`, `sys.destination_data_spaces` | Files and filegroups. A PostgreSQL database lives in the data directory; tablespaces are the nearest thing. |
-| `sys.fulltext_catalogs`, `sys.fulltext_indexes`, `sys.fulltext_index_columns`, `sys.fulltext_stoplists` | Full-text catalogs: the converter's full-text indexes are GIN indexes (S2P3042). |
+| `sys.fulltext_index_columns`, `sys.fulltext_stoplists` | Full-text index columns and stoplists: the converter's full-text indexes are GIN indexes (S2P3042); `sys.fulltext_catalogs` and `sys.fulltext_indexes` are answered. |
 | `sys.memory_optimized_tables_internal_attributes`, `sys.hash_indexes` | In-Memory OLTP. |
 | `sys.server_principals`, `sys.sql_logins`, `sys.server_role_members` | Logins: PostgreSQL roles are the server's, and `sys.database_principals` lists them. |
 | `sys.configurations` | Server settings: `pg_settings`, under other names. |
@@ -1398,9 +1420,12 @@ The dynamic SQL is kept as a comment, for one of these reasons:
   and routine and trigger definitions: `DECLARE`, `IF`, `EXEC`, `CREATE TABLE`, `CREATE TYPE`,
   `ALTER DATABASE`.
 - It creates a procedure, function or trigger from names or values put in at run time, or one
-  that another statement creates with a different definition (the full-text and in-memory
-  versions of a search procedure, say), or one whose own translation fails (the error is that
-  translation's).
+  that another statement creates with a different definition, or one whose own translation
+  fails (the error is that translation's). A procedure with another definition than the
+  database's own is translated from the dynamic definition (WP 4.25) when its callers see the
+  same thing: the same parameters, status code, result sets and their columns, and whether it
+  ends transactions (WideWorldImporters' full-text search procedures). Otherwise, and for
+  functions and triggers, it stays here.
 - It reads a variable it does not declare.
 - It assigns something other than an OUTPUT parameter.
 - A value is spliced into the middle of a string literal (`'%' + @v + '%'`).
@@ -1498,8 +1523,8 @@ Index DDL in a routine was translated:
   is missing (`DISABLE` dropped it), and is `REINDEX INDEX` otherwise.
 - `ALTER INDEX … REORGANIZE` is `REINDEX INDEX`, which rebuilds the whole index (PostgreSQL has no
   lighter form). `ALTER INDEX ALL … REBUILD|REORGANIZE` is `REINDEX TABLE`.
-- DDL on an index PostgreSQL does not have (a columnstore, xml or full-text index, S2P2003) is
-  dropped.
+- DDL on an index PostgreSQL does not have (a columnstore or xml index, S2P2003) is dropped. A
+  full-text index is a GIN index: `CREATE` and `DROP FULLTEXT INDEX` create and drop it (S2P3042).
 
 ### S2P5072 IndexDisabled (Warning)
 

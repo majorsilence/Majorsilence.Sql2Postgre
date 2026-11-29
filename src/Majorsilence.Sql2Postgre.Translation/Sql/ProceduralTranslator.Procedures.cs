@@ -65,6 +65,22 @@ public sealed partial class ProceduralTranslator
         return shape;
     }
 
+    /// <summary>The shape of another definition of a procedure (one dynamic SQL creates), not kept.</summary>
+    public ProcedureShape? ShapeOf(ObjectName name, ProcedureStatementBody p) => p.MethodSpecifier is null ? Analyze(name, p) : null;
+
+    /// <summary>
+    /// Whether two shapes look the same to callers: procedure or function, the parameters, the
+    /// status code, the result sets and their columns, and whether it ends transactions.
+    /// </summary>
+    public static bool SameOutside(ProcedureShape a, ProcedureShape b) =>
+        a.IsFunction == b.IsFunction && a.Commits == b.Commits && a.ReturnCode == b.ReturnCode
+        && a.Cursors.SequenceEqual(b.Cursors, StringComparer.Ordinal)
+        && a.Parameters.Count == b.Parameters.Count
+        && a.Parameters.Zip(b.Parameters).All(p => p.First.PgName == p.Second.PgName && p.First.PgType == p.Second.PgType && p.First.Output == p.Second.Output
+                                                   && (p.First.Default is null) == (p.Second.Default is null))
+        && a.Columns.Count == b.Columns.Count
+        && a.Columns.Zip(b.Columns).All(c => string.Equals(c.First.Name, c.Second.Name, StringComparison.OrdinalIgnoreCase) && c.First.Type == c.Second.Type);
+
     private sealed record ResultSetSite(TSqlStatement Statement, int Count, bool InLoop, IReadOnlyList<ColumnInfo>? Columns, bool Cursors);
 
     private ProcedureShape Analyze(ObjectName name, ProcedureStatementBody p)

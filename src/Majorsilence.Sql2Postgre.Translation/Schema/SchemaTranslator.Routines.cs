@@ -98,15 +98,17 @@ public sealed partial class SchemaTranslator
     /// and its status code through INOUT return_code; or, when it returns one result set and nothing
     /// else (and the options ask for it), as a set-returning function.
     /// </summary>
-    private TranslatedObject Procedure(Module m, SemanticModel model, ProceduralTranslator procedural)
+    /// <param name="tree">Another definition to translate than the model's (one dynamic SQL creates), with its <paramref name="treeShape"/>.</param>
+    private TranslatedObject Procedure(Module m, SemanticModel model, ProceduralTranslator procedural,
+        ProcedureStatementBody? tree = null, ProcedureShape? treeShape = null)
     {
         var name = _names.Routine(m.Name);
         var dependsOn = model.Dependencies.Where(d => ObjectNameComparer.Instance.Equals(d.From, m.Name)).Select(d => d.To).ToList();
-        if (model.ModuleTree(m.Name) is not ProcedureStatementBody p)
+        if ((tree ?? model.ModuleTree(m.Name)) is not ProcedureStatementBody p)
             return Untranslated(m, name.Qualified, dependsOn, DiagnosticCodes.ParseError, $"The definition of {m.Name} could not be parsed.");
         if (p.MethodSpecifier is not null)
             return Untranslated(m, name.Qualified, dependsOn, DiagnosticCodes.ClrObject, $"{m.Name} is a CLR procedure: .NET code, not T-SQL.");
-        var shape = procedural.Shape(m.Name)
+        var shape = treeShape ?? procedural.Shape(m.Name)
                     ?? throw new InvalidOperationException($"{m.Name} has no procedure shape.");
 
         var context = new ExpressionContext(new Scope(), m.Name.Schema, m.Name);

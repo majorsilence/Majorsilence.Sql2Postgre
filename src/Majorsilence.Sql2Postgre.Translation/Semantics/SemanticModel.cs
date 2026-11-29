@@ -118,6 +118,40 @@ public sealed partial class SemanticModel
             }
         }
 
+        // Indexes routines create (in the body or in dynamic SQL of known text): their columns
+        // must be indexable. A full-text index on a table that has none is also the table's, so
+        // full-text searches of the table translate.
+        foreach (var statement in _moduleTrees.Values.ToList())
+        {
+            if (statement is not ProcedureStatementBody { StatementList: { } body })
+                continue;
+            var finder = new CreatedIndexFinder();
+            statement.Accept(finder);
+            foreach (var (e, at) in Sql.DynamicSqlText.DynamicExecutes(body.Statements))
+                if (Sql.DynamicSqlText.Constant(e, at) is { } sql
+                    && new TSql160Parser(initialQuotedIdentifiers: true).Parse(new StringReader(sql), out var dynamicErrors) is TSqlScript dynamic
+                    && dynamicErrors.Count == 0)
+                    dynamic.Accept(finder);
+            foreach (var index in finder.Indexes)
+            {
+                var on = new ObjectName(index.OnName.SchemaIdentifier?.Value ?? DefaultSchema, index.OnName.BaseIdentifier.Value);
+                foreach (var column in index.Columns.Select(c => c.Column).Concat(index.IncludeColumns))
+                    if (column.MultiPartIdentifier?.Identifiers is [.., var last])
+                        _routineIndexedColumns.Add($"{on}.{last.Value}");
+            }
+            foreach (var ft in finder.FullText)
+            {
+                var tableName = new ObjectName(ft.OnName.SchemaIdentifier?.Value ?? DefaultSchema, ft.OnName.BaseIdentifier.Value);
+                foreach (var column in ft.FullTextIndexColumns)
+                    _routineIndexedColumns.Add($"{tableName}.{column.Name.Value}");
+                if (_tables.TryGetValue(tableName, out var table) && !table.Indexes.Any(i => i.Type == "fulltext"))
+                    _tables[tableName] = table with
+                    {
+                        Indexes = [.. table.Indexes, FullTextIndexReader.Read(ft, table.Name, table.PrimaryKey, table.Uniques, table.Indexes)],
+                    };
+            }
+        }
+
         // Routine signatures first: a view or function may use a table-valued function.
         foreach (var (name, statement) in _moduleTrees)
             if (statement is FunctionStatementBody or ProcedureStatementBody)
@@ -138,6 +172,11 @@ public sealed partial class SemanticModel
     // ---- lookup ----
 
     public Table? Table(ObjectName name) => _tables.GetValueOrDefault(name);
+
+    private readonly HashSet<string> _routineIndexedColumns = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Whether a procedure creates an index (ordinary or full-text) on the column.</summary>
+    public bool IsIndexedByRoutine(ObjectName table, string column) => _routineIndexedColumns.Contains($"{table}.{column}");
 
     private readonly Dictionary<ObjectName, XmlSchemaTypes?> _xmlSchemaTypes = new(ObjectNameComparer.Instance);
 
@@ -696,6 +735,16 @@ public sealed partial class SemanticModel
                 found.Add(name);
         }
         return found;
+    }
+
+    private sealed class CreatedIndexFinder : TSqlFragmentVisitor
+    {
+        public List<CreateFullTextIndexStatement> FullText { get; } = [];
+        public List<CreateIndexStatement> Indexes { get; } = [];
+
+        public override void Visit(CreateFullTextIndexStatement node) => FullText.Add(node);
+
+        public override void Visit(CreateIndexStatement node) => Indexes.Add(node);
     }
 
     private sealed class ReferenceCollector : TSqlFragmentVisitor

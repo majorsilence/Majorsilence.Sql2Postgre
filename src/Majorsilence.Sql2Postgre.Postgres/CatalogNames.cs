@@ -68,8 +68,45 @@ public static class CatalogNames
         sb.Append($"DELETE FROM {quotedSchema}.index_names;\n");
         if (indexes.Count > 0)
             sb.Append($"INSERT INTO {quotedSchema}.index_names VALUES\n    {string.Join(",\n    ", indexes)};\n");
+        FullTextRows(db, names, quotedSchema, sb);
         return sb.ToString();
     }
+
+    /// <summary>
+    /// The full-text catalogs and indexes of the source, for sys.fulltext_catalogs and
+    /// sys.fulltext_indexes. An index without a catalog of its own is in the default one.
+    /// </summary>
+    private static void FullTextRows(SourceDatabase db, NameMapper names, string quotedSchema, StringBuilder sb)
+    {
+        static string Text(string? v) => v is null ? "NULL" : "'" + v.Replace("'", "''") + "'";
+        sb.Append($"DELETE FROM {quotedSchema}.fulltext_indexes;\n");
+        sb.Append($"DELETE FROM {quotedSchema}.fulltext_catalogs;\n");
+        var catalogs = db.FullTextCatalogs ?? [];
+        if (catalogs.Count > 0)
+            sb.Append($"INSERT INTO {quotedSchema}.fulltext_catalogs (name, is_default) VALUES\n    "
+                      + string.Join(",\n    ", catalogs.Select(c => $"({Text(c.Name)}, {(c.IsDefault ? "true" : "false")})")) + ";\n");
+        string? defaultCatalog = catalogs.FirstOrDefault(c => c.IsDefault)?.Name;
+        var rows = new List<string>();
+        foreach (var t in db.Tables)
+            foreach (var ix in t.Indexes.Where(i => i.Type == "fulltext"))
+            {
+                string? catalog = ix.FullText?.Catalog ?? defaultCatalog;
+                if (catalog is not null && !catalogs.Any(c => c.Name == catalog))
+                    catalog = null;
+                rows.Add($"({Text(t.Name.Schema)}, {Text(t.Name.Name)}, {Text(names.Relation(t.Name).Schema)}, {Text(names.Index(t.Name, ix.Name))}, "
+                         + $"{Text(ix.FullText?.KeyIndex)}, {Text(catalog)}, {Text(ChangeTracking(ix.FullText?.ChangeTracking))})");
+            }
+        if (rows.Count > 0)
+            sb.Append($"INSERT INTO {quotedSchema}.fulltext_indexes VALUES\n    {string.Join(",\n    ", rows)};\n");
+    }
+
+    /// <summary>sys.fulltext_indexes.change_tracking_state: A (AUTO), M (MANUAL) or O (OFF).</summary>
+    public static string ChangeTracking(string? description) => description?.ToUpperInvariant() switch
+    {
+        "MANUAL" => "M",
+        "OFF" => "O",
+        _ => "A",
+    };
 
     /// <summary>
     /// The sys.indexes rows of each table: its primary key, unique constraints and indexes (not

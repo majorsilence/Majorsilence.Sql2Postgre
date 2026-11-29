@@ -1717,6 +1717,34 @@ text nodes before it, and splice the document's text at that node.
 - Tests: a both-engines grid of documents for each form; golden files; AdventureWorks' two
   triggers in a both-engines run; corpus scans on 15–19.
 
+#### WP 4.25 — WideWorldImporters' full-text configuration (M)
+
+`Application.Configuration_ApplyFullTextIndexing` (and `Configuration_ConfigureForEnterpriseEdition`,
+which calls it) are WideWorldImporters' last Manual objects that need no new extension. The
+backup has no full-text indexes: the procedure creates the catalog and the indexes when
+`sys.fulltext_catalogs` and `sys.fulltext_indexes` say they are missing, then replaces five
+`Website.SearchFor…` procedures with full-text versions through dynamic SQL.
+
+- **Full-text catalogs and indexes in the catalog helper.** `sys.fulltext_catalogs` and
+  `sys.fulltext_indexes` are answered from two tables of the `catalog` helper, filled with the
+  source's catalogs and full-text indexes; an index is listed while its GIN index exists. The
+  readers keep the catalogs, and each full-text index's catalog, KEY INDEX and change tracking.
+- **Full-text DDL in routines.** `CREATE FULLTEXT CATALOG` and `DROP FULLTEXT CATALOG` change the
+  catalog table; `CREATE FULLTEXT INDEX` creates the GIN index the schema converter would and
+  records it, `DROP FULLTEXT INDEX` drops both. As in SQL Server: no default catalog, a catalog
+  or index that already exists, and dropping a catalog that holds an index fail.
+- **Full-text indexes routines create** are known to the semantic model, so `CONTAINS` and
+  `FREETEXTTABLE` on such a table translate.
+- **A procedure that dynamic SQL creates again with another definition** (the five search
+  procedures) is translated from the dynamic definition where the dynamic SQL runs, when its
+  parameters and results are the same as the database's own (otherwise S2P5060 as now).
+- Found by running the converted procedure on WideWorldImporters (the corpus scans create
+  routines but do not run them): `People.OtherLanguages` is not persisted, so it was a VIRTUAL
+  column, which PostgreSQL cannot index. A computed column that a procedure indexes is STORED.
+- Tests: golden files; a both-engines run of the procedure's pattern on the full-text SQL
+  Server (catalog views before and after, the index used by a search, a second run); corpus
+  scans on 15–19.
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

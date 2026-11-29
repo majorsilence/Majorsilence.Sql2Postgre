@@ -53,12 +53,16 @@ public sealed partial class SchemaTranslator
     /// <summary>The text of the triggers on each table.</summary>
     private Dictionary<ObjectName, List<string>> _triggerTexts = new(ObjectNameComparer.Instance);
 
+    /// <summary>The semantic model of the database being translated.</summary>
+    private SemanticModel _model = null!;
+
     public IReadOnlyList<TranslatedObject> Translate(SourceDatabase db)
     {
         _triggerTexts = db.Modules.Where(m => m.Kind == ObjectKind.Trigger && m.ParentTable is not null)
             .GroupBy(m => m.ParentTable!, ObjectNameComparer.Instance)
             .ToDictionary(g => g.Key, g => g.Select(m => m.Definition).ToList(), ObjectNameComparer.Instance);
         var model = SemanticModel.Build(db);
+        _model = model;
         // A default or computed column may call a user-defined function that is IMMUTABLE (it reads
         // no table and gives the same result for the same arguments): it is created with the
         // tables, before the table that calls it.
@@ -102,17 +106,28 @@ public sealed partial class SchemaTranslator
         // A routine or trigger a procedure creates with dynamic SQL is translated like the
         // database's own, when the semantic model knows it with this definition: one only
         // dynamic SQL creates, or one of the database's own that the procedure creates again.
+        // A procedure created with another definition than the model's is translated from that
+        // definition when callers see the same parameters and results (WideWorldImporters
+        // replaces its search procedures with full-text ones).
         procedural.CreatedModule = (name, statement) =>
-            (model.DynamicModule(name) ?? model.Module(name)) is { Definition.Length: > 0 } created
-            && DynamicSqlText.SameDefinition(created.Definition, ExpressionTranslator.Text(statement))
-                ? created.Kind switch
+        {
+            if ((model.DynamicModule(name) ?? model.Module(name)) is not { Definition.Length: > 0 } created)
+                return null;
+            string text = ExpressionTranslator.Text(statement);
+            if (DynamicSqlText.SameDefinition(created.Definition, text))
+                return created.Kind switch
                 {
                     ObjectKind.Procedure => Guard(name, created.Kind, Phase.Code, () => Procedure(created, model, procedural)),
                     ObjectKind.Function => Guard(name, created.Kind, Phase.Code, () => Function(created, model, procedural)),
                     ObjectKind.Trigger => Guard(name, created.Kind, Phase.Triggers, () => Trigger(created, model, procedural, triggerCounts)),
                     _ => null,
-                }
-                : null;
+                };
+            if (created.Kind == ObjectKind.Procedure && statement is Microsoft.SqlServer.TransactSql.ScriptDom.ProcedureStatementBody other
+                && procedural.Shape(name) is { } own && procedural.ShapeOf(name, other) is { } otherShape
+                && ProceduralTranslator.SameOutside(own, otherShape))
+                return Guard(name, created.Kind, Phase.Code, () => Procedure(created with { Definition = text }, model, procedural, other, otherShape));
+            return null;
+        };
         foreach (var m in modules)
         {
             if (m.Kind is ObjectKind.View or ObjectKind.Function or ObjectKind.Procedure && string.IsNullOrWhiteSpace(m.Definition))
@@ -510,7 +525,8 @@ public sealed partial class SchemaTranslator
                || t.PrimaryKey?.Columns.Any(k => Is(k.Name)) == true
                || t.Uniques.Any(u => u.Columns.Any(k => Is(k.Name)))
                || t.ForeignKeys.Any(f => f.Columns.Any(Is))
-               || _referencedColumns.Contains($"{t.Name}.{column}");
+               || _referencedColumns.Contains($"{t.Name}.{column}")
+               || _model.IsIndexedByRoutine(t.Name, column);
     }
 
     /// <summary>
@@ -831,31 +847,7 @@ public sealed partial class SchemaTranslator
         var diagnostics = new List<Diagnostic>();
         void Unmapped(Severity severity, string message) =>
             diagnostics.Add(new Diagnostic(DiagnosticCodes.FullTextSettingUnmapped, severity, t.Name, message));
-        var keys = new List<PgIndexKey>();
-        foreach (var column in info.Columns)
-        {
-            var c = t.Columns.FirstOrDefault(x => x.Name.Equals(column.Name, StringComparison.OrdinalIgnoreCase));
-            string mapped = _names.Column(t.Name, column.Name);
-            if (c is null || Missing(t.Name, [mapped]).Count > 0)
-            {
-                Unmapped(Severity.Warning, $"{t.Name}.{column.Name} is not a column the table kept, so the full-text index leaves it out.");
-                continue;
-            }
-            if (!FullTextSearch.IsText(c.Type))
-            {
-                Unmapped(Severity.Warning, $"{t.Name}.{column.Name} holds {c.Type.Name} documents"
-                    + (column.TypeColumn is null ? "" : $" typed by {column.TypeColumn}")
-                    + ", which SQL Server reads through its filters for each file type; PostgreSQL text search has none, so the full-text index leaves the column out. Extract the text into a column of its own to search it.");
-                continue;
-            }
-            if (FullTextSearch.Config(column.Language) is null)
-                Unmapped(Severity.Warning, $"The full-text language {FullTextLanguages.Name(column.Language!.Value)} of {t.Name}.{column.Name} has no PostgreSQL text search configuration; it is indexed with simple (lower-cased words, no stemming, no stop words).");
-            keys.Add(new PgIndexKey(mapped, Expression: FullTextSearch.Vector(FullTextSearch.ColumnConfig(column), new PgColumnRef(mapped), c.Type)));
-        }
-        if (!info.StopList.Equals(FullTextIndex.SystemStopList, StringComparison.OrdinalIgnoreCase))
-            Unmapped(Severity.Info, info.StopList.Equals(FullTextIndex.NoStopList, StringComparison.OrdinalIgnoreCase)
-                ? $"The full-text index on {t.Name} has STOPLIST = OFF; PostgreSQL's configuration drops its own stop words, so searches for them match nothing."
-                : $"The full-text index on {t.Name} uses the stoplist {info.StopList}; PostgreSQL's configuration uses its own stop words. A text search dictionary with that list can replace them.");
+        var keys = FullTextSearch.GinKeys(t, info, _names, mapped => Missing(t.Name, [mapped]).Count == 0, Unmapped);
         if (keys.Count == 0)
             return new TranslatedObject(source, ObjectKind.Index, target, Phase.Indexes, [],
                 [.. diagnostics, new Diagnostic(DiagnosticCodes.IndexTypeUnsupported, Severity.Warning, t.Name,

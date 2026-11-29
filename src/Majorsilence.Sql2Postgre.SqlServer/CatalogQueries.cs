@@ -67,6 +67,10 @@ internal static class CatalogQueries
         ORDER BY c.object_id, c.column_id;
         """;
 
+    public const string FullTextCatalogs = """
+        SELECT name, is_default FROM sys.fulltext_catalogs ORDER BY name;
+        """;
+
     // The XML schema collections of the database (1 is the built-in sys collection).
     public const string XmlSchemaCollections = """
         SELECT SCHEMA_NAME(c.schema_id) AS schema_name, c.name,
@@ -109,8 +113,11 @@ internal static class CatalogQueries
     public const string FullTextIndexes = """
         SELECT fi.object_id, c.name, fic.column_id, fic.language_id, tc.name AS type_column,
                kc.name AS key_column,
-               CASE WHEN fi.stoplist_id IS NULL THEN 'OFF' WHEN fi.stoplist_id = 0 THEN 'SYSTEM' ELSE sl.name END AS stoplist
+               CASE WHEN fi.stoplist_id IS NULL THEN 'OFF' WHEN fi.stoplist_id = 0 THEN 'SYSTEM' ELSE sl.name END AS stoplist,
+               ki.name AS key_index, fc.name AS catalog, fi.change_tracking_state_desc
         FROM sys.fulltext_indexes fi
+        LEFT JOIN sys.indexes ki ON ki.object_id = fi.object_id AND ki.index_id = fi.unique_index_id
+        LEFT JOIN sys.fulltext_catalogs fc ON fc.fulltext_catalog_id = fi.fulltext_catalog_id
         JOIN sys.fulltext_index_columns fic ON fic.object_id = fi.object_id
         JOIN sys.columns c ON c.object_id = fic.object_id AND c.column_id = fic.column_id
         LEFT JOIN sys.columns tc ON tc.object_id = fic.object_id AND tc.column_id = fic.type_column_id

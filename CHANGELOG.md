@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **WideWorldImporters' full-text configuration** (WP 4.25): `Configuration_ApplyFullTextIndexing`
+  and `Configuration_ConfigureForEnterpriseEdition` now convert (WideWorldImporters: 7 Manual
+  objects → 5).
+  - `sys.fulltext_catalogs` and `sys.fulltext_indexes` are answered, from two new tables of the
+    `catalog` helper that the converter fills with the source's catalogs and full-text indexes.
+    The readers keep the catalogs, and each full-text index's KEY INDEX, catalog and change
+    tracking.
+  - In routines and their dynamic SQL, `CREATE`/`DROP FULLTEXT CATALOG` change the catalog table,
+    and `CREATE`/`DROP FULLTEXT INDEX` create or drop the GIN index and its row (the index used
+    to be skipped with S2P2003). They fail where SQL Server's do.
+  - A full-text index a routine creates is known to the translation, so searches of the table
+    translate.
+  - A procedure that dynamic SQL creates again with another definition is translated from that
+    definition when its callers see the same parameters and results (S2P5060 otherwise, as
+    before). The helpers a routine created by dynamic SQL needs are now created too.
+  - Fixed: a computed column that is not persisted and that a procedure indexes (`CREATE INDEX`
+    or `CREATE FULLTEXT INDEX`) became VIRTUAL on PostgreSQL 18 and 19, so the procedure failed
+    when it ran. It is now STORED (S2P2001).
 - **xml `modify()`** (WP 4.24): `UPDATE … SET col.modify('…')` and `SET @x.modify('…')` now
   translate, through the new mssql_compat helper `xml_modify`, which rebuilds the document's text
   at the node the path finds (S2P3050):

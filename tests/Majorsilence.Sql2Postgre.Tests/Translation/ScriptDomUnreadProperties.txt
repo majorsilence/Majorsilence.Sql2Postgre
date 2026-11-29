@@ -55,7 +55,7 @@ CreateSelectiveXmlIndexStatement.UsingXmlIndexName  selective XML indexes are no
 CreateXmlIndexStatement.SecondaryXmlIndexName  XML indexes are not created (S2P2003)
 CreateXmlIndexStatement.SecondaryXmlIndexType  XML indexes are not created (S2P2003)
 CreateColumnStoreIndexStatement.OrderedColumns  columnstore indexes are not created (S2P2003)
-CreateFullTextIndexStatement.CatalogAndFileGroup  a full-text index becomes a GIN index, which has no catalog (S2P3042)
+CreateFullTextCatalogStatement.FileGroup  FILEGROUP of a full-text catalog, which is a row of mssql_compat.fulltext_catalogs
 CommitTransactionStatement.DelayedDurabilityOption  DELAYED_DURABILITY: when the log is flushed, not what commits
 BeginTransactionStatement.MarkDefined  WITH MARK: a log mark for restores
 BeginTransactionStatement.MarkDescription  WITH MARK: a log mark for restores
