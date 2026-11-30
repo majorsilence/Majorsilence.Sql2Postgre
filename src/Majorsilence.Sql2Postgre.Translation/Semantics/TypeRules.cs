@@ -28,6 +28,8 @@ public static class TypeRules
 
     public static bool IsUnicode(SqlServerType? t) => t?.Name is "nchar" or "nvarchar" or "ntext" or "sysname";
 
+    public static bool IsBinary(SqlServerType? t) => t?.Name is "binary" or "varbinary" or "image" or "timestamp" or "rowversion";
+
     public static bool IsExactNumeric(SqlServerType? t) => t?.Name is "decimal" or "numeric" or "money" or "smallmoney" or "bigint" or "int" or "smallint" or "tinyint" or "bit";
 
     public static bool IsInteger(SqlServerType? t) => t?.Name is "bigint" or "int" or "smallint" or "tinyint";
@@ -144,6 +146,9 @@ public static class TypeRules
             "COUNT" or "ERROR_NUMBER" => new SqlServerType("int"),
             "COUNT_BIG" or "ROW_NUMBER" or "RANK" or "DENSE_RANK" or "NTILE" or "DATEDIFF_BIG" => new SqlServerType("bigint"),
             "SCOPE_IDENTITY" or "@@IDENTITY" or "IDENT_CURRENT" => new SqlServerType("decimal", Precision: 38, Scale: 0),
+            "COMPRESS" or "DECOMPRESS" => new SqlServerType("varbinary", -1),
+            "HASHBYTES" => new SqlServerType("varbinary", 8000),
+            "SUBSTRING" when IsBinary(First()) => new SqlServerType("varbinary", -1),
             "UPPER" or "LOWER" or "LTRIM" or "RTRIM" or "TRIM" or "LEFT" or "RIGHT" or "SUBSTRING" or "REPLACE" or "REVERSE"
                 or "REPLICATE" or "STUFF" or "STRING_AGG" or "CONCAT_WS" => StringLike(),
             "CONCAT" => args.Any(IsUnicode) ? new SqlServerType("nvarchar", -1) : new SqlServerType("varchar", -1),

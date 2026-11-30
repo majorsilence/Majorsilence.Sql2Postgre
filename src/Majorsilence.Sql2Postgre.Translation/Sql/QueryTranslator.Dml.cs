@@ -86,6 +86,7 @@ public sealed partial class QueryTranslator
         if (column?.Name == "bit")
             return ExpressionTranslator.AsBoolean(translated);
         var valueType = _x.TypeOf(value, c);
+        translated = _x.AsString(value, translated, column, c);
         if (column is not null && value is not (StringLiteral or NullLiteral) && TypeRules.IsString(valueType)
             && (TypeRules.IsNumeric(column) || TypeRules.IsDateTime(column) || column.Name == "uniqueidentifier"))
             return new PgCast(translated, _x.Types.Map(column).PgType);

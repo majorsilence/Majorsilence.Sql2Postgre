@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **`COMPRESS` and `DECOMPRESS`** (WP 4.26): WideWorldImporters' `Website.VehicleTemperatures`
+  and the routine its data-load simulation creates now convert.
+  - `DECOMPRESS` is `mssql_compat.decompress`, an inflate in PL/pgSQL that reads any gzip, with
+    SQL Server's results for cut-off and corrupt input.
+  - `COMPRESS` is `mssql_compat.compress`, which writes valid gzip with stored blocks: not
+    smaller, and not SQL Server's bytes (S2P3051).
+  - Fixed: conversions between binary and string types keep the bytes (UTF-16LE for `nvarchar`,
+    the code page for `varchar`). `CAST`, `CONVERT` and implicit conversions gave the bytes' hex
+    text before, and read a string's backslashes as escapes.
+  - Fixed: `SUBSTRING` of binary data returns bytes, not characters of their hex text, and `+`
+    of two binary values concatenates them instead of failing.
 - **WideWorldImporters' full-text configuration** (WP 4.25): `Configuration_ApplyFullTextIndexing`
   and `Configuration_ConfigureForEnterpriseEdition` now convert (WideWorldImporters: 7 Manual
   objects → 5).

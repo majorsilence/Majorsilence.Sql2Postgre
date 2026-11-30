@@ -921,6 +921,41 @@ or namespace prefixes, an attribute with a prefix, `div` of decimals or integers
 scale for the quotient), `idiv`, `mod`, `()`, and `sql:column`/`sql:variable` of other types
 (dates, binary).
 
+### S2P3051 CompressStored (Warning)
+
+`COMPRESS(x)` becomes `mssql_compat.compress(<the bytes of x>)`: valid gzip that `DECOMPRESS`
+(SQL Server's or `mssql_compat.decompress`) reads, written with stored (uncompressed) DEFLATE
+blocks. Two differences:
+
+- It is not smaller than the value (about 23 bytes larger).
+- Its bytes differ from those SQL Server writes for the same value, so comparing compressed
+  values, for example a new `COMPRESS(x)` with a migrated column, does not match. Compare the
+  decompressed values.
+
+`DECOMPRESS(x)` becomes `mssql_compat.decompress(x)`, which reads any gzip, so migrated data
+needs no change. As SQL Server: empty input gives empty; a stream cut short gives NULL; input that
+is not gzip or DEFLATE fails (SQLSTATE `XX001`); the CRC-32 and length are checked when all eight
+trailer bytes are there; what follows them is ignored. It is PL/pgSQL, about 1.5 ms for a value
+of 400 bytes (PostgreSQL 18), so a query that decompresses many rows is much slower than on SQL
+Server: filter before decompressing, or keep a decompressed column.
+
+#### Binary and string conversions
+
+`CAST`, `CONVERT` and implicit conversions between binary and string types keep the bytes, as SQL
+Server does, through the `mssql_compat` `string_bytes` helpers (PostgreSQL's own cast would write
+hex text):
+
+- `nchar`, `nvarchar`: UTF-16LE (`to_utf16le`, `from_utf16le`).
+- `char`, `varchar`: the collation's code page (`to_codepage`, `from_codepage`): 1252 for the
+  `Latin1_General` and `SQL_Latin1_General_CP1_` collations and when the script names none,
+  UTF-8 for `_UTF8` collations. Other code pages are reported (S2P3001).
+
+`+` of two binary values concatenates them, and `SUBSTRING` of binary data returns bytes.
+
+A value PostgreSQL's text cannot hold (U+0000, a surrogate without its pair) fails, as does
+writing a character the code page lacks (SQL Server writes `?` or a best fit) and reading the
+bytes `81 8D 8F 90 9D`, which code page 1252 leaves undefined.
+
 ## S2P4xxx — queries and DML
 
 ### S2P4001 TopPercent (Info)

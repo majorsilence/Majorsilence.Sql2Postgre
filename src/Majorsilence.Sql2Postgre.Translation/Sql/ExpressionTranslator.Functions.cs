@@ -128,7 +128,8 @@ public sealed partial class ExpressionTranslator
             }
             case "SUBSTRING":
                 Arity(3);
-                return Call("substr", PaddedArg(0), Arg(1), Arg(2));
+                // Of binary data, its bytes: as text it would be their hex digits.
+                return Call("substr", TypeRules.IsBinary(TypeOf(a[0], c)) ? Arg(0) : PaddedArg(0), Arg(1), Arg(2));
             case "LEFT" or "RIGHT":
                 Arity(2);
                 return Call(name.ToLowerInvariant(), PaddedArg(0), Arg(1));
@@ -183,9 +184,18 @@ public sealed partial class ExpressionTranslator
                         : Call("COALESCE", TypeRules.IsString(TypeOf(x, c)) ? Scalar(x, c) : new PgCast(Scalar(x, c), "text"), PgLiteral.String("")))
                     .Aggregate((l, r) => new PgBinary("||", l, r));
             case "CONCAT":
-                return Call("concat", a.Select((_, i) => Arg(i)).ToArray());
             case "CONCAT_WS":
-                return Call("concat_ws", a.Select((_, i) => Arg(i)).ToArray());
+            {
+                // A binary argument is converted to the result's string type, as SQL Server does.
+                var result = new SqlServerType(a.Any(x => TypeRules.IsUnicode(TypeOf(x, c))) ? "nvarchar" : "varchar", -1);
+                return Call(name.ToLowerInvariant(), a.Select((x, i) => AsString(x, Arg(i), result, c)).ToArray());
+            }
+            case "COMPRESS":
+                Arity(1);
+                return Compressed(f, c);
+            case "DECOMPRESS":
+                Arity(1);
+                return Decompressed(f, c);
             case "ASCII" or "UNICODE":
                 Arity(1);
                 // ASCII('') is NULL in SQL Server, 0 in PostgreSQL.

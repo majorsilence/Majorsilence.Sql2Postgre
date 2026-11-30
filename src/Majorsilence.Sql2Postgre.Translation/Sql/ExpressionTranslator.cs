@@ -204,6 +204,9 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         {
             bool ls = TypeRules.IsString(lt), rs = TypeRules.IsString(rt);
             bool ln = TypeRules.IsNumeric(lt), rn = TypeRules.IsNumeric(rt);
+            // Binary data plus binary data is their bytes one after the other.
+            if (TypeRules.IsBinary(lt) && TypeRules.IsBinary(rt))
+                return new PgBinary("||", Scalar(b.FirstExpression, c), Scalar(b.SecondExpression, c));
             // A string plus a number: SQL Server converts the string to the number's type.
             if (ls && rn || rs && ln)
                 return new PgBinary("+", ls ? ToType(b.FirstExpression, rt!, c) : Scalar(b.FirstExpression, c),
@@ -316,6 +319,7 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         var wholeType = TypeOf(whole, c);
         if (wholeType?.Name == "bit")
             return AsBoolean(translated);
+        translated = AsString(branch, translated, wholeType, c);
         // A char branch of a varchar result keeps its padding; of a longer char result it is padded to that length.
         if (TypeRules.IsString(wholeType) && TypeOf(branch, c) is { Name: "char" or "nchar" } branchType)
         {
@@ -599,7 +603,11 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         return mapped.PgType;
     }
 
-    private PgExpr Cast(ScalarExpression operand, DataTypeReference type, ExpressionContext c) => CastTo(operand, CastTarget(type, c, out _), c);
+    private PgExpr Cast(ScalarExpression operand, DataTypeReference type, ExpressionContext c)
+    {
+        string target = CastTarget(type, c, out var to);
+        return CastTo(operand, target, to, c);
+    }
 
     /// <summary>
     /// A value passed or assigned to something of <paramref name="target"/> type (a parameter, a
@@ -611,13 +619,19 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         var source = TypeOf(value, c);
         if (value is NullLiteral || source is null || !TypeRules.NeedsConversion(source, target))
             return Scalar(value, c);
-        return CastTo(value, types.Map(target with { UserTypeName = null }).PgType, c);
+        return CastTo(value, types.Map(target with { UserTypeName = null }).PgType, target, c);
     }
 
     /// <summary>The operand cast to a PostgreSQL type with T-SQL's CAST semantics.</summary>
-    private PgExpr CastTo(ScalarExpression operand, string target, ExpressionContext c)
+    private PgExpr CastTo(ScalarExpression operand, string target, SqlServerType to, ExpressionContext c)
     {
+        // Between binary and string types SQL Server keeps the bytes.
+        var from = TypeOf(operand, c);
+        if (TypeRules.IsString(from) && TypeRules.IsBinary(to))
+            return ToBinary(operand, from!, to, c);
         var inner = Scalar(operand, c);
+        if (TypeRules.IsBinary(from) && TypeRules.IsString(to))
+            return new PgCast(Decoded(inner, to, c, operand), target);
         if (target == "boolean" && inner is PgLiteral { Sql: "0" or "1" })
             return AsBoolean(inner);
         // SQL Server truncates a decimal or float cast to an integer type (12.5 -> 12, -12.5 -> -12);
@@ -640,7 +654,10 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
 
     private PgExpr TryCast(ScalarExpression operand, DataTypeReference type, ExpressionContext c)
     {
-        string target = CastTarget(type, c, out _);
+        string target = CastTarget(type, c, out var to);
+        // Binary data to a string cannot fail: the same as CAST.
+        if (TypeRules.IsBinary(TypeOf(operand, c)) && TypeRules.IsString(to))
+            return CastTo(operand, target, to, c);
         string? helper = target.Split('(')[0] switch
         {
             "smallint" => "try_cast_smallint",

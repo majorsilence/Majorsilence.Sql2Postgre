@@ -266,6 +266,9 @@ public static class DiagnosticCodes
     /// <summary>Info: xml <c>modify()</c> rebuilds the document's text with an mssql_compat helper (WP 4.24).</summary>
     public const string XmlModifyRebuilt = "S2P3050";
 
+    /// <summary>COMPRESS writes gzip without compressing: readable by DECOMPRESS, but not smaller and not SQL Server's bytes.</summary>
+    public const string CompressStored = "S2P3051";
+
     /// <summary>TOP … PERCENT counts the rows first: the query runs twice.</summary>
     public const string TopPercent = "S2P4001";
 

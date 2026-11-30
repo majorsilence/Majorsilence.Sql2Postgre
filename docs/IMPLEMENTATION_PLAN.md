@@ -1745,6 +1745,28 @@ backup has no full-text indexes: the procedure creates the catalog and the index
   Server (catalog views before and after, the index used by a search, a second run); corpus
   scans on 15–19.
 
+#### WP 4.26 — COMPRESS and DECOMPRESS (M)
+
+WideWorldImporters' view `Website.VehicleTemperatures` is Manual for `DECOMPRESS`, and
+`DataLoadSimulation.RecordDeliveryVanTemperatures` (which a configuration procedure creates)
+for `COMPRESS`. `COMPRESS` is gzip (RFC 1952 around RFC 1951 DEFLATE) of the value's bytes as
+SQL Server stores them, so this needs those bytes too. No extension is needed.
+
+- **`mssql_compat.decompress(bytea)`**: an inflate in PL/pgSQL (stored, fixed and dynamic
+  Huffman blocks), written from the two RFCs. As SQL Server: empty input gives empty; a stream
+  cut short gives NULL; input that is not gzip or DEFLATE fails; the CRC-32 and length are
+  checked when all eight trailer bytes are there; bytes after them are ignored.
+- **`mssql_compat.compress(bytea)`**: gzip with stored (uncompressed) blocks and the CRC-32,
+  which SQL Server's `DECOMPRESS` reads. It is not smaller and its bytes differ from SQL
+  Server's, which the diagnostic says. Empty input gives empty.
+- **A string's bytes.** `nchar`/`nvarchar` are UTF-16LE; `char`/`varchar` are the collation's
+  code page (1252 and UTF-8; other code pages are reported). `CAST`, `CONVERT` and implicit
+  conversion between binary and string types use them, where PostgreSQL's cast would give the
+  bytes' hex text or read a string's backslashes as escapes.
+- Tests: golden files; a both-engines grid in both directions (PostgreSQL decompresses SQL
+  Server's output and the reverse, malformed input, the casts); the converted view and
+  procedure run on WideWorldImporters; corpus scans on 15–19.
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package
