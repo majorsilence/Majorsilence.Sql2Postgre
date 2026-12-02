@@ -555,9 +555,13 @@ number forms as SQL Server does:
 
 ### S2P3008 HashEncodingDiffers (Warning)
 
-`HASHBYTES` on an `nvarchar` hashes its UTF-16 bytes in SQL Server; the translation hashes the
-text's UTF-8 bytes, so the same text gives a different hash. Stored hashes computed by SQL Server
-will not match; hash `varchar` (single-byte) text, or recompute the stored hashes.
+`HASHBYTES` hashes the bytes SQL Server stores for a string: UTF-16LE for `nchar`/`nvarchar`,
+the collation's code page for `char`/`varchar` (see "Binary and string conversions" under
+S2P3051). The translation hashes the same bytes through the `mssql_compat` `string_bytes`
+helpers, so hashes match. Only when the compat schema is disabled is an `nvarchar` value hashed
+as UTF-8, which this warning reports: the same text then gives a different hash, and stored hashes
+computed by SQL Server will not match. (A `varchar` value needs no helper: it is hashed with
+`convert_to` in its code page.)
 
 ### S2P3009 ExtensionDisabled (Error)
 
@@ -951,6 +955,7 @@ hex text):
   UTF-8 for `_UTF8` collations. Other code pages are reported (S2P3001).
 
 `+` of two binary values concatenates them, and `SUBSTRING` of binary data returns bytes.
+`HASHBYTES` of a string hashes the same bytes (S2P3008).
 
 A value PostgreSQL's text cannot hold (U+0000, a surrogate without its pair) fails, as does
 writing a character the code page lacks (SQL Server writes `?` or a best fit) and reading the

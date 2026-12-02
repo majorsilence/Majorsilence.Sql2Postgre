@@ -744,15 +744,8 @@ public sealed partial class ExpressionTranslator
     {
         if (f.Parameters[0] is not StringLiteral { Value: var algorithm })
             throw Untranslatable(f, "HASHBYTES with an algorithm that is not a literal");
-        var input = Scalar(f.Parameters[1], c);
         var type = TypeOf(f.Parameters[1], c);
-        if (TypeRules.IsString(type))
-        {
-            if (TypeRules.IsUnicode(type))
-                c.Report(DiagnosticCodes.HashEncodingDiffers, Severity.Warning,
-                    "HASHBYTES hashes an nvarchar value's UTF-16 bytes in SQL Server; the translation hashes its UTF-8 bytes, so hashes differ for the same text.");
-            input = new PgFunctionCall("convert_to", [input, PgLiteral.String("UTF8")]);
-        }
+        PgExpr input = TypeRules.IsString(type) ? HashedBytes(f.Parameters[1], type!, c) : Scalar(f.Parameters[1], c);
         return algorithm.ToUpperInvariant() switch
         {
             "MD5" => new PgFunctionCall("decode", [new PgFunctionCall("md5", [input]), PgLiteral.String("hex")]),
@@ -761,6 +754,24 @@ public sealed partial class ExpressionTranslator
             "SHA1" or "SHA" => Extension(PermittedExtensions.PgCrypto, new PgFunctionCall("digest", [input, PgLiteral.String("sha1")]), f, c),
             _ => throw Untranslatable(f, $"HASHBYTES('{algorithm}')"),
         };
+    }
+
+    /// <summary>
+    /// The bytes SQL Server hashes for a string: the bytes it stores (UTF-16LE for nchar and
+    /// nvarchar, the collation's code page for char and varchar). Without the compat schema a
+    /// varchar value is encoded in its code page directly, and an nvarchar value is hashed as UTF-8
+    /// with a warning.
+    /// </summary>
+    private PgExpr HashedBytes(ScalarExpression value, SqlServerType type, ExpressionContext c)
+    {
+        var text = PaddedText(value, c);
+        if (options.UseCompatSchema)
+            return Encoded(text, type, c, value);
+        if (!TypeRules.IsUnicode(type))
+            return new PgFunctionCall("convert_to", [text, PgLiteral.String(CodePage(type, value))]);
+        c.Report(DiagnosticCodes.HashEncodingDiffers, Severity.Warning,
+            "HASHBYTES hashes an nvarchar value's UTF-16 bytes in SQL Server; without the compat schema the translation hashes its UTF-8 bytes, so hashes differ for the same text.");
+        return new PgFunctionCall("convert_to", [text, PgLiteral.String("UTF8")]);
     }
 
     private PgExpr VectorDistance(FunctionCall f, ExpressionContext c)

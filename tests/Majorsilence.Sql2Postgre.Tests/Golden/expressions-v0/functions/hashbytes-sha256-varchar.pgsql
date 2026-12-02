@@ -1,1 +1,1 @@
-sha256(convert_to(v, 'UTF8'))
+sha256(mssql_compat.to_codepage(v, 'WIN1252'))

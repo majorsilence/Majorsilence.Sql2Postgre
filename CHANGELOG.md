@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`HASHBYTES` hashes SQL Server's bytes** (WP 4.27): a string is hashed as SQL Server stores it,
+  UTF-16LE for `nvarchar` and the collation's code page for `varchar` and `char` (with its
+  padding), so hashes match SQL Server's.
+  - Fixed: a `varchar` value with a non-ASCII character hashed its UTF-8 bytes, giving a
+    different hash with no diagnostic. An `nvarchar` value did too, with S2P3008, which is now
+    reported only when the compat schema is disabled.
+  - Fixed: a persisted computed column over `HASHBYTES` of a string failed to apply
+    ("generation expression is not immutable"), because `convert_to` is only STABLE.
 - **`COMPRESS` and `DECOMPRESS`** (WP 4.26): WideWorldImporters' `Website.VehicleTemperatures`
   and the routine its data-load simulation creates now convert.
   - `DECOMPRESS` is `mssql_compat.decompress`, an inflate in PL/pgSQL that reads any gzip, with

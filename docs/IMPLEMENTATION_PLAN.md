@@ -1767,6 +1767,23 @@ SQL Server stores them, so this needs those bytes too. No extension is needed.
   Server's output and the reverse, malformed input, the casts); the converted view and
   procedure run on WideWorldImporters; corpus scans on 15–19.
 
+#### WP 4.27 — HASHBYTES over SQL Server's bytes (S)
+
+Found in WP 4.26: `HASHBYTES` hashed `convert_to(x, 'UTF8')`. SQL Server hashes the bytes it
+stores, so a `varchar` value with a non-ASCII character under a code page 1252 collation hashed
+differently with no diagnostic, and an `nvarchar` value only got a warning (S2P3008).
+
+- **A string input** is hashed as the bytes SQL Server stores (`Encoded`, the `string_bytes`
+  helpers of WP 4.26): UTF-16LE for `nchar`/`nvarchar`, the collation's code page for
+  `char`/`varchar`; a `char` value keeps its padding. Binary input is hashed as it is. S2P3008
+  is now reported only where the bytes cannot be reproduced.
+- **Without the compat schema** a `varchar` value is hashed with `convert_to(x, <code page>)`
+  (no helper needed); an `nvarchar` value keeps `convert_to(x, 'UTF8')` and S2P3008.
+- **Computed columns and indexes** over `HASHBYTES`: `convert_to` is only STABLE and the helpers
+  are IMMUTABLE; check that such a column applies.
+- Tests: golden files; a both-engines grid (`varchar`, `nvarchar`, `char`, ASCII and not, each
+  algorithm, concatenated inputs, a persisted computed column); corpus scans on 15–19.
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

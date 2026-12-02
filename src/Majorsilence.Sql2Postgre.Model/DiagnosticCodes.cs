@@ -179,7 +179,7 @@ public static class DiagnosticCodes
     /// <summary>A JSON path that is not a simple literal $.a.b[n] path.</summary>
     public const string JsonPathUnsupported = "S2P3007";
 
-    /// <summary>HASHBYTES on nvarchar hashes UTF-16 bytes in SQL Server, UTF-8 in the translation.</summary>
+    /// <summary>HASHBYTES on nvarchar hashes UTF-16 bytes in SQL Server, UTF-8 in the translation without the compat schema.</summary>
     public const string HashEncodingDiffers = "S2P3008";
 
     /// <summary>The construct needs a permitted extension that the options disable.</summary>
