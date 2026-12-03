@@ -604,7 +604,11 @@ The translation needs an `mssql_compat` helper (for `DATEDIFF`, `CHARINDEX`, `IS
 
 A spatial method or property that is not translated:
 
-- **Without `postgis`** (the columns are WKB in bytea, S2P1106), no spatial method is.
+- **Without `postgis`** (the columns are WKB in bytea, S2P1106), no spatial method is, and of the
+  properties only a point's `Lat` and `Long` (geography) and `STX` and `STY` (geometry) are:
+  `mssql_compat.wkb_point_coord` reads them from the WKB, and gives NULL for anything but a
+  point, as SQL Server does. `Z`, `M` and `STSrid` are not in the WKB SQL Server's `STAsBinary()`
+  writes.
 - **With `postgis`**, methods become PostGIS functions on the geography and geometry columns:
   - `STDistance`, `STIntersects`, `STDisjoint`, `STEquals`, `STContains`, `STWithin`;
   - `STArea`, `STLength` (a polygon's perimeter, as in SQL Server), `STBuffer`;
@@ -736,7 +740,8 @@ The Warning form names a varbinary column that `*` leaves out (S2P2021).
 A SQL Server catalog view, or a `SERVERPROPERTY` property, the converter does not answer. The
 views it answers are `sys.objects`, `sys.tables`, `sys.views`, `sys.procedures`,
 `sys.sequences`, `sys.schemas`, `sys.columns`, `sys.indexes`, `sys.fulltext_catalogs`,
-`sys.fulltext_indexes`, `sys.database_principals` and `sys.database_role_members`, and
+`sys.fulltext_indexes`, `sys.database_principals`, `sys.database_role_members` and
+`sys.syslanguages`, and
 `INFORMATION_SCHEMA.TABLES`, `VIEWS`, `COLUMNS`, `ROUTINES` and
 `SCHEMATA` (see S2P3044). For anything else, query PostgreSQL's own catalogs (`pg_catalog`,
 `information_schema`) instead.
@@ -752,7 +757,6 @@ The views of SQL Server features PostgreSQL does not have say so in the message:
 | `sys.memory_optimized_tables_internal_attributes`, `sys.hash_indexes` | In-Memory OLTP. |
 | `sys.server_principals`, `sys.sql_logins`, `sys.server_role_members` | Logins: PostgreSQL roles are the server's, and `sys.database_principals` lists them. |
 | `sys.configurations` | Server settings: `pg_settings`, under other names. |
-| `sys.syslanguages`, `sys.languages` | Languages: dates and messages follow `lc_time` and `lc_messages`. |
 | `sys.dm_*` | Dynamic management views: PostgreSQL's statistics views (`pg_stat_*`) have other columns. |
 
 Code that only reaches these views after a check of the feature (`IF SERVERPROPERTY(N'IsXTPSupported') = 0 … ELSE …`)
@@ -787,6 +791,10 @@ Code that asks SQL Server about itself is answered from the converted database:
   database role (`R`), and `public` is there with id 0. Roles belong to the PostgreSQL server,
   so every database lists the same ones. Fixed database roles (`db_owner`, `db_datareader`, …)
   are not listed. **`sys.database_role_members`** is `pg_auth_members`.
+- **`sys.syslanguages`** lists the 34 languages SQL Server 2022 lists, with its rows (names,
+  aliases, date formats, first days, month and day names, LCIDs). PostgreSQL has no server
+  languages (dates and messages follow `lc_time` and `lc_messages`), so the view only lists them:
+  `SET LANGUAGE` and `@@LANGUAGE` are not affected.
 - **Without the table:**
   - `DB_ID`, `DB_NAME` read `pg_database`.
   - `IS_ROLEMEMBER` is `pg_has_role`; `db_owner` is the database's owner.

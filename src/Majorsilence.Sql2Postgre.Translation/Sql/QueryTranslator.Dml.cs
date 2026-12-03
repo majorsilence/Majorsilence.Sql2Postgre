@@ -328,20 +328,23 @@ public sealed partial class QueryTranslator
             ? spec.Columns.Select(col => col.MultiPartIdentifier.Identifiers[^1].Value).ToList()
             : InsertableColumns(target);
         var types = columns.Select(col => target.Relation.Column(col)?.Type).ToList();
+        // The statement's own WITH comes first: its names are what the source reads.
+        var ctes = Ctes(statement.WithCtesAndXmlNamespaces, c, out var cteScope);
+        var sc = c.With(cteScope);
 
         PgQuery? source = spec.InsertSource switch
         {
             ValuesInsertSource { IsDefaultValues: true } => null,
             ValuesInsertSource v => new PgValues(v.RowValues.Select(row => (IReadOnlyList<PgExpr>)row.ColumnValues
-                .Select((value, i) => Assigned(value, i < types.Count ? types[i] : null, c)).ToList()).ToList()),
-            SelectInsertSource s => InsertSelect(s.Select, types, c),
+                .Select((value, i) => Assigned(value, i < types.Count ? types[i] : null, sc)).ToList()).ToList()),
+            SelectInsertSource s => InsertSelect(s.Select, types, sc),
             ExecuteInsertSource e => ExecuteSource?.Invoke(e, c)
                                      ?? throw ExpressionTranslator.Untranslatable(e, "INSERT … EXEC", DiagnosticCodes.InsertExec),
             var other => throw ExpressionTranslator.Untranslatable(other, "this INSERT source"),
         };
         return OutputInto(new PgInsert(target.Name, source is null ? [] : columns.Select(col => Column(target, col)).ToList(), source)
         {
-            With = Ctes(statement.WithCtesAndXmlNamespaces, c, out _),
+            With = ctes,
             Returning = Returning(spec.OutputClause, spec.OutputIntoClause, target, c, null, Dml.Insert, target.Name.Name, out _),
         }, spec.OutputIntoClause, c);
     }
@@ -542,7 +545,9 @@ public sealed partial class QueryTranslator
             _ => throw ExpressionTranslator.Untranslatable(set, "this compound assignment"),
         };
         string mapped = Column(target, column);
-        return new PgAssignment(mapped, op is null ? value : new PgBinary(op, new PgColumnRef(mapped), value));
+        // The target's own column is qualified: the source of a MERGE or an UPDATE … FROM may have one of that name.
+        string qualifier = target.Alias is { } alias ? _names.Alias(alias) : target.Name.Name;
+        return new PgAssignment(mapped, op is null ? value : new PgBinary(op, new PgColumnRef(mapped, qualifier), value));
     }
 
     /// <summary>

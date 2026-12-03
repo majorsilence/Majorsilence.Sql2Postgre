@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **WideWorldImporters' data-load simulation** (WP 4.28): `Configuration_ApplyDataLoadSimulationProcedures`
+  and `PopulateDataToCurrentDate` now convert, with and without PostGIS.
+  - `sys.syslanguages` is answered (`mssql_compat.sys_syslanguages`, in the `catalog` helper),
+    with the 34 languages SQL Server 2022 lists.
+  - Without PostGIS, a point's `Lat`, `Long`, `STX` and `STY` are read from the WKB the column
+    holds (`mssql_compat.wkb_point_coord`, core PostgreSQL). They were reported (S2P3030) before.
+  - `sys.tables` has `is_memory_optimized` (always 0).
+  - Fixed: `DATEADD` of a string is typed `datetime`, so `CONVERT(nvarchar, DATEADD(…, '20130101'), 126)`
+    translates.
+  - Fixed: a `WITH` in front of an `INSERT` is known to the `INSERT`'s source (it was read as a table).
+  - Fixed: `SET t.col += x` in a `MERGE` or `UPDATE … FROM` qualifies the target's column, which
+    PostgreSQL reported as ambiguous when the source had a column of the same name.
 - **`HASHBYTES` hashes SQL Server's bytes** (WP 4.27): a string is hashed as SQL Server stores it,
   UTF-16LE for `nvarchar` and the collation's code page for `varchar` and `char` (with its
   padding), so hashes match SQL Server's.

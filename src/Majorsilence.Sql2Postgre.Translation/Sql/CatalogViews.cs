@@ -28,7 +28,7 @@ public static class CatalogViews
     private static readonly Dictionary<string, (string View, ColumnInfo[] Columns)> Views = new(StringComparer.OrdinalIgnoreCase)
     {
         ["sys.objects"] = ("sys_objects", ObjectColumns),
-        ["sys.tables"] = ("sys_tables", ObjectColumns),
+        ["sys.tables"] = ("sys_tables", [.. ObjectColumns, new("is_memory_optimized", Bit)]),
         ["sys.views"] = ("sys_views", ObjectColumns),
         ["sys.procedures"] = ("sys_procedures", ObjectColumns),
         ["sys.sequences"] = ("sys_sequences", [.. ObjectColumns, new("start_value", new SqlServerType("bigint")), new("increment", new SqlServerType("bigint")),
@@ -47,6 +47,9 @@ public static class CatalogViews
         ["sys.database_principals"] = ("sys_database_principals", [new("name", Name), new("principal_id", Int), new("type", new SqlServerType("char", 1)),
             new("type_desc", Text(60)), new("default_schema_name", Name), new("is_fixed_role", Bit)]),
         ["sys.database_role_members"] = ("sys_database_role_members", [new("role_principal_id", Int), new("member_principal_id", Int)]),
+        ["sys.syslanguages"] = ("sys_syslanguages", [new("langid", new SqlServerType("smallint")), new("dateformat", new SqlServerType("nchar", 3)),
+            new("datefirst", new SqlServerType("tinyint")), new("upgrade", Int), new("name", Name), new("alias", Name), new("months", Text(372)),
+            new("shortmonths", Text(132)), new("days", Text(217)), new("lcid", Int), new("msglangid", new SqlServerType("smallint"))]),
         ["INFORMATION_SCHEMA.TABLES"] = ("information_schema_tables", [new("TABLE_CATALOG", Name), new("TABLE_SCHEMA", Name), new("TABLE_NAME", Name), new("TABLE_TYPE", new SqlServerType("varchar", 10))]),
         ["INFORMATION_SCHEMA.VIEWS"] = ("information_schema_views", [new("TABLE_CATALOG", Name), new("TABLE_SCHEMA", Name), new("TABLE_NAME", Name)]),
         ["INFORMATION_SCHEMA.COLUMNS"] = ("information_schema_columns", [new("TABLE_CATALOG", Name), new("TABLE_SCHEMA", Name), new("TABLE_NAME", Name),
@@ -91,8 +94,6 @@ public static class CatalogViews
         ["sys.sql_logins"] = Logins,
         ["sys.server_role_members"] = Logins,
         ["sys.configurations"] = "is the server's configuration: PostgreSQL's settings are in pg_settings, under other names",
-        ["sys.syslanguages"] = "lists the server's languages, which PostgreSQL does not have (dates and messages follow lc_time and lc_messages)",
-        ["sys.languages"] = "lists the server's languages, which PostgreSQL does not have (dates and messages follow lc_time and lc_messages)",
     };
 
     /// <summary>

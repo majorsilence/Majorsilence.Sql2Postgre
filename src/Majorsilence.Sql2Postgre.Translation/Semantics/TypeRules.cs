@@ -166,7 +166,8 @@ public static class TypeRules
             "AVG" => SumOrAverage(First(), average: true),
             "POWER" or "SQUARE" or "SQRT" or "EXP" or "LOG" or "LOG10" or "PI" or "RAND" or "SIN" or "COS" or "TAN" or "ATAN" => new SqlServerType("float", Precision: 53),
             "EOMONTH" or "DATEFROMPARTS" => new SqlServerType("date"),
-            "DATEADD" => args.Count > 2 ? args[2] : null,
+            // A string is read as a datetime, and DATEADD gives a datetime back.
+            "DATEADD" => args.Count > 2 ? (IsString(args[2]) ? new SqlServerType("datetime") : args[2]) : null,
             "DATETIMEFROMPARTS" => new SqlServerType("datetime"),
             "DATETIME2FROMPARTS" => new SqlServerType("datetime2", Scale: 7),
             "IIF" or "CHOOSE" => args.Skip(upperName == "IIF" ? 0 : 1).Aggregate((SqlServerType?)null, (acc, t) => acc is null ? t : Combine(acc, t)),

@@ -1784,6 +1784,32 @@ differently with no diagnostic, and an `nvarchar` value only got a warning (S2P3
 - Tests: golden files; a both-engines grid (`varchar`, `nvarchar`, `char`, ASCII and not, each
   algorithm, concatenated inputs, a persisted computed column); corpus scans on 15–19.
 
+#### WP 4.28 — WideWorldImporters' data-load simulation (S)
+
+`DataLoadSimulation.Configuration_ApplyDataLoadSimulationProcedures` (and
+`PopulateDataToCurrentDate`, which calls it) was Manual for two of the routines it creates by
+dynamic SQL: `UpdateCustomFields` reads `sys.syslanguages`, and `RecordInvoiceDeliveries` reads a
+point's `Lat` and `Long`, which without PostGIS was not translated.
+
+- **`sys.syslanguages`** is answered by `mssql_compat.sys_syslanguages` (the `catalog` helper):
+  the 34 languages SQL Server 2022 lists, its rows read from that server. PostgreSQL has no server
+  languages, so `SET LANGUAGE` stays as it is and the view only lists them.
+- **A point's `Lat`, `Long`, `STX` and `STY` without PostGIS** are read from the WKB the column
+  holds (S2P1106) by `mssql_compat.wkb_point_coord`: core PostgreSQL, the double decoded exactly;
+  anything but a point gives NULL, as in SQL Server. `Z`, `M` and `STSrid` stay reported: the
+  WKB `STAsBinary()` writes has none of them.
+- Found by running the converted procedures (the scans only create them):
+  - `CONVERT(nvarchar(20), DATEADD(day, n, '20130101'), 126)`: `DATEADD` of a string literal is a
+    `datetime` in SQL Server, not a string, so the style applies.
+  - `sys.tables.is_memory_optimized` was missing from the stand-in view (always 0).
+  - A CTE in front of an `INSERT` was not known to the `INSERT`'s source (`FROM public.cte`).
+  - `SET t.col += s.col` in a `MERGE` or `UPDATE … FROM` wrote `col = col + s.col`, which
+    PostgreSQL reports as ambiguous; the target's column is now qualified.
+- Tests: golden files; a both-engines test (the language rows, point coordinates including
+  edge values, the converted language pick, the CTE and the compound assignment); the converted
+  configuration procedure and the routines it creates run on WideWorldImporters (three simulated
+  days); corpus scans on 15–19.
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package
