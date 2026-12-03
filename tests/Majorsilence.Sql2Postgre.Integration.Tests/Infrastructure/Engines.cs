@@ -181,6 +181,39 @@ public static class Engines
         }
     }
 
+    private static readonly Lazy<Task<(PostgreSqlContainer? Container, string? Unavailable)>> PgAudit =
+        new(StartPgAuditAsync, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    /// <summary>
+    /// A PostgreSQL with pgaudit loaded, built from <c>Infrastructure/postgres-pgaudit/Dockerfile</c>
+    /// on first use; ignores the test without Docker, or when the image cannot be built. The
+    /// container is returned so a test can read its log, where pgaudit writes.
+    /// </summary>
+    public static async Task<PostgreSqlContainer> PgAuditAsync()
+    {
+        var (container, unavailable) = await PgAudit.Value;
+        if (unavailable is not null)
+            Assert.Ignore($"PostgreSQL with pgaudit is not available: {unavailable}");
+        return container!;
+    }
+
+    private static async Task<(PostgreSqlContainer?, string?)> StartPgAuditAsync()
+    {
+        try
+        {
+            string image = await BuildAsync("postgres-pgaudit", $"sql2pg-postgres-pgaudit:{PostgresVersion}");
+            var container = new PostgreSqlBuilder(image)
+                .WithCommand("-c", "shared_preload_libraries=pgaudit")
+                .Build();
+            await container.StartAsync();
+            return (container, null);
+        }
+        catch (Exception ex) when (ex is DockerUnavailableException or DotNet.Testcontainers.Images.ImageBuildFailedException)
+        {
+            return (null, ex.Message);
+        }
+    }
+
     /// <summary>PostgreSQL connection string; ignores the test without Docker.</summary>
     public static async Task<string> PostgresAsync() => (await RequireAsync()).Postgres!.GetConnectionString();
 
@@ -217,6 +250,8 @@ public static class Engines
             await postGis.DisposeAsync();
         if (PgCron.IsValueCreated && (await PgCron.Value).Container is { } pgCron)
             await pgCron.DisposeAsync();
+        if (PgAudit.IsValueCreated && (await PgAudit.Value).Container is { } pgAudit)
+            await pgAudit.DisposeAsync();
         if (!Started.IsValueCreated)
             return;
         var state = await Started.Value;

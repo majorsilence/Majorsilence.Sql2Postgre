@@ -49,6 +49,15 @@ public sealed partial class ProceduralTranslator
         AlterRoleStatement { Action: DropMemberAlterRoleAction drop } r => Role(new PgGrantRole(RoleName(r.Name), RoleName(drop.Member), Revoke: true), st),
         AlterRoleStatement { Action: RenameAlterRoleAction rename } r => Role(new PgRenameRole(RoleName(r.Name), RoleName(rename.NewName)), st),
         DropRoleStatement d => Role(new PgDropRole(RoleName(d.Name), d.IsIfExists), st),
+        CreateServerAuditStatement a => CreateServerAudit(a, st),
+        AlterServerAuditStatement a => AlterServerAudit(a, st),
+        DropServerAuditStatement d => DropServerAudit(d, st),
+        CreateServerAuditSpecificationStatement a => CreateAuditSpecification(a, "SERVER", st),
+        AlterServerAuditSpecificationStatement a => AlterAuditSpecification(a, "SERVER", st),
+        DropServerAuditSpecificationStatement d => DropAuditSpecification(d, "SERVER", st),
+        CreateDatabaseAuditSpecificationStatement a => CreateAuditSpecification(a, "DATABASE", st),
+        AlterDatabaseAuditSpecificationStatement a => AlterAuditSpecification(a, "DATABASE", st),
+        DropDatabaseAuditSpecificationStatement d => DropAuditSpecification(d, "DATABASE", st),
         _ => null,
     };
 

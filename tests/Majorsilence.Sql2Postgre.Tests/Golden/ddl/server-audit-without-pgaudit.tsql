@@ -1,0 +1,17 @@
+-- options: {"extensions": []}
+CREATE PROCEDURE dbo.ApplyAuditing AS
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM sys.server_audits WHERE name = N'Shop_Audit')
+        EXECUTE (N'USE master; CREATE SERVER AUDIT [Shop_Audit] TO APPLICATION_LOG;');
+END;
+GO
+CREATE PROCEDURE dbo.StaticAudit AS
+BEGIN
+    CREATE SERVER AUDIT [Static_Audit] TO FILE (FILEPATH = N'/var/log/audit');
+END;
+GO
+CREATE PROCEDURE dbo.ListAudits AS
+BEGIN
+    SELECT a.name, a.is_state_enabled FROM sys.server_audits AS a;
+    SELECT * FROM sys.server_audit_specification_details;
+END;

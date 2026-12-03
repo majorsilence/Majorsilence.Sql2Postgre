@@ -8,7 +8,7 @@ Status: planning. [ROADMAP.md](ROADMAP.md) explains the design;
 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) is the step-by-step build plan.
 
 The output is stock PostgreSQL: core features plus a short list of permitted extensions
-(PostGIS, pgvector, pgcrypto, pg_trgm, pg_cron, hstore, uuid-ossp, pg_stat_statements).
+(PostGIS, pgvector, pgcrypto, pg_trgm, pg_cron, pgaudit, hstore, uuid-ossp, pg_stat_statements).
 
 ## License
 

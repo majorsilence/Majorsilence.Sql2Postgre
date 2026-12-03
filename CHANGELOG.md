@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **SQL Server Audit over pgaudit** (WP 4.29, `pgaudit` approved as a permitted extension):
+  `CREATE` / `ALTER` / `DROP SERVER AUDIT`, `SERVER AUDIT SPECIFICATION` and `DATABASE AUDIT
+  SPECIFICATION` in a routine or its dynamic SQL convert, so WideWorldImporters'
+  `Configuration_ApplyAuditing` and `Configuration_RemoveAuditing` do: Manual 0.
+  - An audit and its specifications are rows of `mssql_compat.server_audits`,
+    `audit_specifications` and `audit_actions`, read by `sys.server_audits`,
+    `sys.server_audit_specifications` and `sys.database_audit_specifications` (S2P3043 before).
+  - `mssql_compat.apply_audit()` sets `pgaudit.log` and `pgaudit.role` for the database from what
+    is enabled (created disabled, as in SQL Server). Action groups map to pgaudit classes; what has
+    none is reported (S2P5079). S2P5078 says how audits convert.
+  - Needs `pgaudit` in `shared_preload_libraries`; with the extension off the DDL is reported as before.
 - **WideWorldImporters' data-load simulation** (WP 4.28): `Configuration_ApplyDataLoadSimulationProcedures`
   and `PopulateDataToCurrentDate` now convert, with and without PostGIS.
   - `sys.syslanguages` is answered (`mssql_compat.sys_syslanguages`, in the `catalog` helper),

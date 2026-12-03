@@ -50,6 +50,9 @@ public static class CatalogViews
         ["sys.syslanguages"] = ("sys_syslanguages", [new("langid", new SqlServerType("smallint")), new("dateformat", new SqlServerType("nchar", 3)),
             new("datefirst", new SqlServerType("tinyint")), new("upgrade", Int), new("name", Name), new("alias", Name), new("months", Text(372)),
             new("shortmonths", Text(132)), new("days", Text(217)), new("lcid", Int), new("msglangid", new SqlServerType("smallint"))]),
+        ["sys.server_audits"] = ("sys_server_audits", [new("audit_id", Int), new("name", Name), new("is_state_enabled", Bit)]),
+        ["sys.server_audit_specifications"] = ("sys_server_audit_specifications", [new("server_specification_id", Int), new("name", Name), new("is_state_enabled", Bit)]),
+        ["sys.database_audit_specifications"] = ("sys_database_audit_specifications", [new("database_specification_id", Int), new("name", Name), new("is_state_enabled", Bit)]),
         ["INFORMATION_SCHEMA.TABLES"] = ("information_schema_tables", [new("TABLE_CATALOG", Name), new("TABLE_SCHEMA", Name), new("TABLE_NAME", Name), new("TABLE_TYPE", new SqlServerType("varchar", 10))]),
         ["INFORMATION_SCHEMA.VIEWS"] = ("information_schema_views", [new("TABLE_CATALOG", Name), new("TABLE_SCHEMA", Name), new("TABLE_NAME", Name)]),
         ["INFORMATION_SCHEMA.COLUMNS"] = ("information_schema_columns", [new("TABLE_CATALOG", Name), new("TABLE_SCHEMA", Name), new("TABLE_NAME", Name),
@@ -60,7 +63,8 @@ public static class CatalogViews
         ["INFORMATION_SCHEMA.SCHEMATA"] = ("information_schema_schemata", [new("CATALOG_NAME", Name), new("SCHEMA_NAME", Name)]),
     };
 
-    private const string Audit = "is SQL Server Audit, which core PostgreSQL does not have (the server log records statements with log_statement; pgaudit is not an extension the converter may use)";
+    private const string Audit = "lists the actions of an audit specification, which the converter keeps (mssql_compat.audit_actions, for pgaudit) but does not answer; "
+        + "sys.server_audits, sys.server_audit_specifications and sys.database_audit_specifications are answered";
     private const string Partitioning = "describes partition functions and schemes, which PostgreSQL does not have: a table is partitioned declaratively (PARTITION BY), "
         + "and the converter does not partition tables";
     private const string Files = "describes database files and filegroups: PostgreSQL keeps a database in its data directory (tablespaces are the nearest thing)";
@@ -72,10 +76,7 @@ public static class CatalogViews
     /// <summary>Catalog views of SQL Server features PostgreSQL does not have, with why they are not answered.</summary>
     private static readonly Dictionary<string, string> Unavailable = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["sys.server_audits"] = Audit,
-        ["sys.server_audit_specifications"] = Audit,
         ["sys.server_audit_specification_details"] = Audit,
-        ["sys.database_audit_specifications"] = Audit,
         ["sys.database_audit_specification_details"] = Audit,
         ["sys.partition_functions"] = Partitioning,
         ["sys.partition_schemes"] = Partitioning,

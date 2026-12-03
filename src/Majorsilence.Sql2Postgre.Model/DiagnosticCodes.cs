@@ -446,6 +446,12 @@ public static class DiagnosticCodes
     /// <summary>CREATE / ALTER / DROP ROLE or sp_addrolemember in a routine, as PostgreSQL roles (cluster-wide).</summary>
     public const string RoleDdl = "S2P5077";
 
+    /// <summary>CREATE / ALTER / DROP SERVER AUDIT and SERVER or DATABASE AUDIT SPECIFICATION in a routine, as rows and pgaudit settings.</summary>
+    public const string AuditDdl = "S2P5078";
+
+    /// <summary>An audit action group, action or option pgaudit has no counterpart for: it audits nothing there.</summary>
+    public const string AuditActionUnmapped = "S2P5079";
+
     // ---- 6xxx triggers ----
 
     /// <summary>UPDATE(column) in an UPDATE trigger is true: PostgreSQL does not tell a trigger which columns the statement set.</summary>

@@ -54,6 +54,7 @@ These apply to every WP. A PR that breaks one is not mergeable.
    | pgcrypto | `pgcrypto` | `HASHBYTES` algorithms core lacks (`SHA1`), `CRYPT_GEN_RANDOM` |
    | pg_trgm | `pg_trgm` | Optional trigram indexes (Stage 4) |
    | pg_cron | `pg_cron` | Optional: SQL Server Agent T-SQL job steps (Stage 4) |
+   | pgaudit | `pgaudit` | Optional: SQL Server Audit (`CREATE SERVER AUDIT` and audit specifications), approved for WP 4.29; needs `shared_preload_libraries` |
    | hstore | `hstore` | Permitted; no planned use |
    | uuid-ossp | `uuid-ossp` | Permitted; no planned use (`gen_random_uuid()` and, on 18, `uuidv7()` are core) |
    | pg_stat_statements | `pg_stat_statements` | Permitted; an operational tool, never emitted by the converter |
@@ -275,7 +276,7 @@ public sealed record ConversionOptions
 public static class PermittedExtensions
 {
     public static readonly IReadOnlySet<string> All = new SortedSet<string>(StringComparer.Ordinal)
-        { "hstore", "pg_cron", "pg_stat_statements", "pg_trgm", "pgcrypto", "postgis", "uuid-ossp", "vector" };
+        { "hstore", "pgaudit", "pg_cron", "pg_stat_statements", "pg_trgm", "pgcrypto", "postgis", "uuid-ossp", "vector" };
 }
 // Options validation rejects any name not in PermittedExtensions.All.
 ```
@@ -1809,6 +1810,43 @@ point's `Lat` and `Long`, which without PostGIS was not translated.
   edge values, the converted language pick, the CTE and the compound assignment); the converted
   configuration procedure and the routines it creates run on WideWorldImporters (three simulated
   days); corpus scans on 15–19.
+
+#### WP 4.29 — SQL Server Audit over pgaudit (M, `pgaudit` opt-in)
+
+The maintainer approved `pgaudit` for this. WideWorldImporters' `Application.Configuration_ApplyAuditing`
+and `Configuration_RemoveAuditing` were the last Manual objects (S2P3043: core PostgreSQL has no
+audits). With `pgaudit` enabled they convert, so the sample is Manual 0.
+
+- **Registry.** `CREATE` / `ALTER` / `DROP SERVER AUDIT`, `SERVER AUDIT SPECIFICATION` and
+  `DATABASE AUDIT SPECIFICATION` (in a routine or its dynamic SQL, `USE master;` dropped) become
+  plain INSERT / UPDATE / DELETE on `mssql_compat.server_audits`, `audit_specifications` and
+  `audit_actions` (the `catalog` helper). `sys.server_audits`, `sys.server_audit_specifications`
+  and `sys.database_audit_specifications` read them (id, name, `is_state_enabled`). What fails in
+  SQL Server fails here: dropping or altering what is not there, a specification for no audit
+  (foreign key), a duplicate name.
+- **Applying.** A statement trigger on the three tables runs `mssql_compat.apply_audit()`, which
+  sets `pgaudit.log` (the classes of the enabled action groups) and `pgaudit.role` (a role,
+  `mssql_compat_audit`, granted the SELECT / INSERT / UPDATE / DELETE of the enabled object
+  actions) for the database with `ALTER DATABASE … SET`. Only a specification that is enabled, of
+  an audit that is enabled, counts: as in SQL Server they are created disabled. Nothing is touched
+  when it already is as it should be, so a role that cannot `ALTER DATABASE` still creates audits
+  that are not enabled.
+- **Action groups** become pgaudit classes, wider than the group: change groups (database,
+  object, schema object, ownership) `ddl`; principal, role member, password and permission change
+  groups `role`; `SCHEMA_OBJECT_ACCESS_GROUP` and `DATABASE_OBJECT_ACCESS_GROUP` `read,write`.
+  Logins and logouts, `AUDIT_CHANGE_GROUP`, `TRACE_CHANGE_GROUP` and the rest audit nothing (S2P5079
+  says why). Actions: `SELECT` / `INSERT` / `UPDATE` / `DELETE` ON `OBJECT::` (one table) or
+  `SCHEMA::` (the tables it has when applied); ON `DATABASE::` they are the `read` and `write`
+  classes, and `EXECUTE` the `function` class. `BY` a principal other than `public`, a column list,
+  a `WHERE` predicate and an audit target other than the log are dropped with a warning
+  (pgaudit logs for every role, whole tables, everything its settings cover, to the server log).
+- Not answered: the specifications' detail views (`sys.server_audit_specification_details`,
+  `sys.database_audit_specification_details`), which stay S2P3043; audit options other than the
+  state and a rename are reported (S2P5079) and not kept.
+- Tests: a golden file; an integration test on a PostgreSQL with pgaudit loaded (the
+  `postgres-pgaudit` image): the procedures create, enable, change, disable and remove the
+  audits, and the server log shows what pgaudit logged; a corpus scan of WideWorldImporters with
+  `pgaudit`.
 
 #### Waiting for the maintainer
 

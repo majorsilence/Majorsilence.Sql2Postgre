@@ -95,6 +95,7 @@ public sealed class SortedStringSetConverter : JsonConverter<IReadOnlySet<string
 public static class PermittedExtensions
 {
     public const string Hstore = "hstore";
+    public const string PgAudit = "pgaudit";
     public const string PgCron = "pg_cron";
     public const string PgStatStatements = "pg_stat_statements";
     public const string PgTrgm = "pg_trgm";
@@ -104,5 +105,5 @@ public static class PermittedExtensions
     public const string Vector = "vector";
 
     public static readonly IReadOnlySet<string> All = new SortedSet<string>(StringComparer.Ordinal)
-        { Hstore, PgCron, PgStatStatements, PgTrgm, PgCrypto, PostGis, UuidOssp, Vector };
+        { Hstore, PgAudit, PgCron, PgStatStatements, PgTrgm, PgCrypto, PostGis, UuidOssp, Vector };
 }

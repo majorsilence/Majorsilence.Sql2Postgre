@@ -231,6 +231,9 @@ public sealed partial class ProceduralTranslator
                     case InsertStatement or UpdateStatement or DeleteStatement or MergeStatement or TruncateTableStatement:
                         translated.Add(_queries.Statement(s, inner));
                         break;
+                    case UseStatement use:
+                        inner.Report(DiagnosticCodes.SessionStatementDropped, Severity.Info, $"USE {use.DatabaseName.Value} is dropped: a PostgreSQL connection stays in its database.");
+                        break;
                     case PredicateSetStatement or SetCommandStatement:
                         SessionOptions.ReportDropped(s, inner);
                         break;

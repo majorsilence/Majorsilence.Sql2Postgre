@@ -740,8 +740,9 @@ The Warning form names a varbinary column that `*` leaves out (S2P2021).
 A SQL Server catalog view, or a `SERVERPROPERTY` property, the converter does not answer. The
 views it answers are `sys.objects`, `sys.tables`, `sys.views`, `sys.procedures`,
 `sys.sequences`, `sys.schemas`, `sys.columns`, `sys.indexes`, `sys.fulltext_catalogs`,
-`sys.fulltext_indexes`, `sys.database_principals`, `sys.database_role_members` and
-`sys.syslanguages`, and
+`sys.fulltext_indexes`, `sys.database_principals`, `sys.database_role_members`,
+`sys.syslanguages`, `sys.server_audits`, `sys.server_audit_specifications`,
+`sys.database_audit_specifications` (see S2P5078), and
 `INFORMATION_SCHEMA.TABLES`, `VIEWS`, `COLUMNS`, `ROUTINES` and
 `SCHEMATA` (see S2P3044). For anything else, query PostgreSQL's own catalogs (`pg_catalog`,
 `information_schema`) instead.
@@ -750,7 +751,7 @@ The views of SQL Server features PostgreSQL does not have say so in the message:
 
 | Views | Feature |
 |---|---|
-| `sys.server_audits`, `sys.server_audit_specifications`, `sys.database_audit_specifications` (and their `_details`) | SQL Server Audit. Core PostgreSQL has none: `log_statement` writes statements to the server log, and pgaudit is not a permitted extension. |
+| `sys.server_audit_specification_details`, `sys.database_audit_specification_details` | The actions of an audit specification. The converter keeps them (`mssql_compat.audit_actions`) but does not answer these views; see S2P5078. |
 | `sys.partition_functions`, `sys.partition_schemes`, `sys.partition_range_values`, `sys.partition_parameters` | Partition functions and schemes. PostgreSQL partitions a table declaratively (`PARTITION BY`), and the converter does not partition tables. |
 | `sys.filegroups`, `sys.database_files`, `sys.master_files`, `sys.data_spaces`, `sys.destination_data_spaces` | Files and filegroups. A PostgreSQL database lives in the data directory; tablespaces are the nearest thing. |
 | `sys.fulltext_index_columns`, `sys.fulltext_stoplists` | Full-text index columns and stoplists: the converter's full-text indexes are GIN indexes (S2P3042); `sys.fulltext_catalogs` and `sys.fulltext_indexes` are answered. |
@@ -1464,7 +1465,7 @@ The dynamic SQL is kept as a comment, for one of these reasons:
 - Its text cannot be followed back to a literal. For example, it is a parameter, it is built
   with `+=`, or it is assigned in a loop.
 - It does not parse.
-- It contains statements other than queries, DML, the DDL a routine may run (S2P5071–S2P5077)
+- It contains statements other than queries, DML, the DDL a routine may run (S2P5071–S2P5079)
   and routine and trigger definitions: `DECLARE`, `IF`, `EXEC`, `CREATE TABLE`, `CREATE TYPE`,
   `ALTER DATABASE`.
 - It creates a procedure, function or trigger from names or values put in at run time, or one
@@ -1494,7 +1495,7 @@ case-sensitive and a case-insensitive collation.
   object is translated as one of the database's own would be, and `EXECUTE` creates the
   PostgreSQL routine (and trigger). Procedures that call a procedure only dynamic SQL creates
   resolve it.
-- The DDL a routine may run itself (S2P5071–S2P5077): index, constraint and column changes,
+- The DDL a routine may run itself (S2P5071–S2P5079): index, constraint and column changes,
   `DROP PROCEDURE`/`FUNCTION`, `DROP TRIGGER`, security policies, `ALTER SEQUENCE … RESTART`.
 
 Each translated statement runs as an `EXECUTE` of its own, so a trigger (a function and a
@@ -1682,6 +1683,70 @@ PostgreSQL role:
   role. A role with members, or that owns objects, cannot be dropped in either engine.
 - Users (`CREATE USER`) and the fixed database roles (`db_datareader`, …) are not translated
   (S2P5070); `sp_addrolemember` and `sp_droprolemember` are system procedures (S2P5023).
+
+### S2P5078 AuditDdl (Info)
+
+A routine (or its dynamic SQL) creates, changes or drops a SQL Server Audit: `CREATE` / `ALTER` /
+`DROP SERVER AUDIT`, `SERVER AUDIT SPECIFICATION` or `DATABASE AUDIT SPECIFICATION`. It needs the
+`pgaudit` extension (without it the statement is S2P3009, as the audit views were S2P3043), loaded
+with `shared_preload_libraries` before the schema is applied (`CREATE EXTENSION pgaudit` fails
+otherwise).
+
+| T-SQL | PostgreSQL |
+|---|---|
+| `CREATE SERVER AUDIT a …` | a row of `mssql_compat.server_audits`, disabled unless `STATE = ON` |
+| `ALTER SERVER AUDIT a WITH (STATE = ON)` / `MODIFY NAME` | an `UPDATE` of that row (an error when there is none) |
+| `CREATE SERVER` / `DATABASE AUDIT SPECIFICATION s FOR SERVER AUDIT a ADD (…)` | a row of `audit_specifications` and a row of `audit_actions` per group or action |
+| `ALTER … SPECIFICATION s ADD (…)`, `DROP (…)`, `WITH (STATE = …)` | rows added to or deleted from `audit_actions`, an `UPDATE` of the state |
+| `DROP SERVER AUDIT a`, `DROP … SPECIFICATION s` | the `DELETE` (an error when there is none; a specification still naming an audit stops its `DROP`) |
+
+`sys.server_audits`, `sys.server_audit_specifications` and `sys.database_audit_specifications`
+list them (id, name, `is_state_enabled`). A trigger on the three tables runs
+`mssql_compat.apply_audit()`, which sets, for the database, with `ALTER DATABASE … SET`:
+
+- `pgaudit.log` to the classes of the action groups (and `DATABASE::` actions) of every enabled
+  specification of an enabled audit. As in SQL Server an audit and its specifications are created
+  disabled, so they log nothing until `STATE = ON`.
+- `pgaudit.role` to `mssql_compat_audit`, a role the function creates and grants SELECT, INSERT,
+  UPDATE or DELETE on the tables the enabled object actions name. pgaudit's object auditing logs
+  what that role could do.
+
+| Action group | pgaudit |
+|---|---|
+| `DATABASE_CHANGE_GROUP`, `DATABASE_OBJECT_CHANGE_GROUP`, `SCHEMA_OBJECT_CHANGE_GROUP`, the `*_OWNERSHIP_CHANGE_GROUP`s, `SERVER_OBJECT_CHANGE_GROUP` | `ddl` (all DDL, wider than the group) |
+| `DATABASE_PRINCIPAL_CHANGE_GROUP`, `SERVER_PRINCIPAL_CHANGE_GROUP`, the role member, password and permission change groups | `role` |
+| `SCHEMA_OBJECT_ACCESS_GROUP`, `DATABASE_OBJECT_ACCESS_GROUP` | `read` and `write` |
+| `SELECT` / `INSERT` / `UPDATE` / `DELETE` ON `OBJECT::t` | object auditing of that table |
+| … ON `SCHEMA::s` | object auditing of the tables the schema has when the specification is applied |
+| … ON `DATABASE::d` | `read` (SELECT) and `write` (the others); `EXECUTE` is `function` |
+
+- **The role needs privileges**: `CREATE ROLE`, `ALTER DATABASE` on the database and the right to
+  set `pgaudit.log` (a superuser, or `GRANT SET ON PARAMETER`). A new session picks the settings up.
+- The converter owns `pgaudit.log` and `pgaudit.role` of the database once a specification
+  changes: a value set by hand is replaced the next time `apply_audit()` finds it different from
+  what is enabled (nothing is touched when they agree).
+- The target of an audit (a file, the Application or Security log) is the PostgreSQL server log,
+  where pgaudit writes. Its other options are not kept.
+- The database specification branch of WideWorldImporters' `Configuration_ApplyAuditing` runs only
+  when `SERVERPROPERTY('IsXTPSupported')` is not 0, which is 0 here (S2P3046): the procedure
+  creates the server audit and server specification, as it does on an edition without In-Memory
+  OLTP.
+
+### S2P5079 AuditActionUnmapped (Warning)
+
+Part of an audit pgaudit has no counterpart for. The row is kept (so `DROP` of it works) and
+audits nothing, or more than SQL Server would:
+
+- an action group with no pgaudit class: logins and logouts and failed logins (PostgreSQL's
+  `log_connections` and `log_disconnections` log those, and a failed login always), `AUDIT_CHANGE_GROUP`,
+  `TRACE_CHANGE_GROUP`, backup and restore, `DBCC` and the rest;
+- an action other than SELECT, INSERT, UPDATE and DELETE on a table (`EXECUTE`, `RECEIVE`,
+  `REFERENCES`), or on a type of object other than a table, schema or the database;
+- `BY` a principal other than `public` (pgaudit logs every role), a column list (the whole table is
+  audited), an audit `WHERE` predicate (everything the settings cover is logged), an `ON_FAILURE`
+  other than `CONTINUE`, and a target other than the Application or Security log;
+- `ON SCHEMA::s`, which audits the tables the schema has when the specification is applied: a table
+  created later is not audited until the next change to the specification.
 
 ## S2P6xxx — triggers
 

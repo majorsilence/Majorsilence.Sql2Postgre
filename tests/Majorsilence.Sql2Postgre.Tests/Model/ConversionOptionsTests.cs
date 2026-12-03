@@ -67,7 +67,7 @@ public class ConversionOptionsTests
     [Test]
     public void PermittedListIsTheMaintainersList() =>
         Assert.That(PermittedExtensions.All, Is.EquivalentTo(new[]
-            { "hstore", "pg_cron", "pg_stat_statements", "pg_trgm", "pgcrypto", "postgis", "uuid-ossp", "vector" }));
+            { "hstore", "pgaudit", "pg_cron", "pg_stat_statements", "pg_trgm", "pgcrypto", "postgis", "uuid-ossp", "vector" }));
 
     [Test]
     public void StatusFollowsWorstSeverity()
