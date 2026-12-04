@@ -85,6 +85,9 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
                 Compared(t.ThirdExpression, t.FirstExpression, c), t.TernaryExpressionType == BooleanTernaryExpressionType.NotBetween),
         LikePredicate like => Like(like, c),
         FullTextPredicate ft => FullTextPredicate(ft, c),
+        GraphMatchPredicate match => GraphMatch(match.Expression, c),
+        GraphMatchRecursivePredicate or GraphMatchLastNodePredicate =>
+            throw Untranslatable(e, "SHORTEST_PATH and LAST_NODE (PostgreSQL has no graph search; write it as a recursive CTE)", DiagnosticCodes.GraphMatchUnsupported),
         UpdateCall update when ProceduralPredicate?.Invoke(update, c) is { } translated => translated,
         _ => SubqueryPredicate(e, c),
     };
@@ -112,6 +115,8 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
 
     private PgExpr Column(ColumnReferenceExpression col, ExpressionContext c)
     {
+        if (GraphPseudoColumn(col.ColumnType) is { } graph)
+            return GraphPseudo(col, graph, c);
         if (col.ColumnType != ColumnType.Regular || col.MultiPartIdentifier is null)
             throw Untranslatable(col, col.ColumnType == ColumnType.Wildcard ? "* outside COUNT(*)" : "this pseudo-column");
         var parts = col.MultiPartIdentifier.Identifiers.Select(i => i.Value).ToList();

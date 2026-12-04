@@ -87,6 +87,11 @@ public static class SqlServerCatalogReader
             Check: new CheckConstraint(r.IsDBNull(1) ? null : r.GetString(1), r.GetString(2), r.GetBoolean(3), r.GetBoolean(4))), ct))
             .ToLookup(x => x.Id, x => x.Check);
 
+        var edgeConstraints = (await QueryAsync(conn, CatalogQueries.EdgeConstraints, r => (ObjectId: r.GetInt32(0), ConstraintId: r.GetInt32(1),
+                Name: r.IsDBNull(2) ? null : r.GetString(2), OnDelete: Action(r.GetByte(3)),
+                Connection: new EdgeConnection(new ObjectName(r.GetString(4), r.GetString(5)), new ObjectName(r.GetString(6), r.GetString(7)))), ct))
+            .ToLookup(x => x.ObjectId);
+
         var tables = await QueryAsync(conn, CatalogQueries.Tables, r =>
         {
             int id = r.GetInt32(0);
@@ -117,9 +122,21 @@ public static class SqlServerCatalogReader
                     [], false, false, null, "fulltext", new FullTextIndex(ft[0].Key, ft.Select(c => c.Column).ToList(), ft[0].StopList,
                     ft[0].KeyIndex, ft[0].Catalog, ft[0].ChangeTracking)));
 
-            return new Table(name, columns[id].OrderBy(c => c.Ordinal).ToList(), pk, uniques,
+            var tableColumns = columns[id].OrderBy(c => c.Ordinal).ToList();
+            GraphTable? graph = null;
+            if (Graph.KindOf(tableColumns.Select(c => c.Name)) is { } kind)
+            {
+                graph = new GraphTable(kind, edgeConstraints[id].GroupBy(e => e.ConstraintId)
+                    .Select(g => new EdgeConstraint(g.First().Name, g.Select(e => e.Connection).ToList(), g.First().OnDelete)).ToList());
+                tableColumns = Graph.Columns(tableColumns);
+                tableIndexes = Graph.Indexes(tableIndexes);
+                pk = pk is null ? null : pk with { Columns = Graph.Keys(pk.Columns) };
+                uniques = uniques.Select(u => u with { Columns = Graph.Keys(u.Columns) }).ToList();
+            }
+
+            return new Table(name, tableColumns, pk, uniques,
                 foreignKeys[id].ToList(), checks[id].ToList(),
-                tableIndexes.OrderBy(i => i.Name, StringComparer.Ordinal).ToList(), rows, period);
+                tableIndexes.OrderBy(i => i.Name, StringComparer.Ordinal).ToList(), rows, period, graph);
         }, ct);
 
         var sequences = await QueryAsync(conn, CatalogQueries.Sequences, r => new Sequence(

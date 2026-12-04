@@ -44,13 +44,71 @@ public sealed record Column(
 /// <param name="MaskingFunction">Dynamic data masking: <c>default()</c>, <c>email()</c>, <c>partial(…)</c>, <c>random(…)</c>.</param>
 /// <param name="Encryption">Always Encrypted: <c>DETERMINISTIC</c> or <c>RANDOMIZED</c>.</param>
 /// <param name="XmlSchemaCollection">Typed xml: the XML schema collection the values are validated against (<c>DOCUMENT dbo.Orders</c> when DOCUMENT).</param>
-public sealed record ColumnFeatures(bool Hidden = false, string? MaskingFunction = null, string? Encryption = null, string? XmlSchemaCollection = null)
+/// <param name="Graph">A graph table's pseudo-column: <c>$node_id</c>, <c>$edge_id</c>, <c>$from_id</c> or <c>$to_id</c>.</param>
+public sealed record ColumnFeatures(bool Hidden = false, string? MaskingFunction = null, string? Encryption = null, string? XmlSchemaCollection = null,
+    GraphColumn? Graph = null)
 {
     /// <summary>The features, or null when the column has none.</summary>
     public static ColumnFeatures? Of(bool hidden, string? maskingFunction, string? encryption, string? xmlSchemaCollection = null) =>
         hidden || maskingFunction is not null || encryption is not null || xmlSchemaCollection is not null
             ? new(hidden, maskingFunction, encryption, xmlSchemaCollection) : null;
 }
+
+/// <summary>
+/// The pseudo-columns of a graph table (SQL Server 2017+). Each holds a JSON id SQL Server makes
+/// from the table's schema and name and a number: <c>{"type":"node","schema":"dbo","table":"Person","id":0}</c>.
+/// A node table has <c>$node_id</c>; an edge table <c>$edge_id</c> and the <c>$from_id</c> and
+/// <c>$to_id</c> of the nodes it joins.
+/// </summary>
+public enum GraphColumn { NodeId, EdgeId, FromId, ToId }
+
+public static class GraphColumns
+{
+    /// <summary>The pseudo-column's name, as T-SQL writes it.</summary>
+    public static string Name(GraphColumn column) => column switch
+    {
+        GraphColumn.NodeId => "$node_id",
+        GraphColumn.EdgeId => "$edge_id",
+        GraphColumn.FromId => "$from_id",
+        _ => "$to_id",
+    };
+
+    /// <summary>Whether a name is one of the four pseudo-columns (any case).</summary>
+    public static bool IsPseudoColumn(string name) =>
+        name.ToLowerInvariant() is "$node_id" or "$edge_id" or "$from_id" or "$to_id";
+
+    /// <summary>The pseudo-column of that name (any case), or null.</summary>
+    public static GraphColumn? Of(string name) => name.ToLowerInvariant() switch
+    {
+        "$node_id" => GraphColumn.NodeId,
+        "$edge_id" => GraphColumn.EdgeId,
+        "$from_id" => GraphColumn.FromId,
+        "$to_id" => GraphColumn.ToId,
+        _ => null,
+    };
+
+    /// <summary>A graph table's pseudo-column, as the model lists it: <c>nvarchar(1000)</c>, NOT NULL.</summary>
+    public static Column Column(GraphColumn column, int ordinal) =>
+        new(Name(column), ordinal, new SqlServerType("nvarchar", 1000), false, Features: new ColumnFeatures(Graph: column));
+}
+
+public enum GraphKind { Node, Edge }
+
+/// <summary>A node or edge table (<c>CREATE TABLE … AS NODE | AS EDGE</c>).</summary>
+/// <param name="Constraints">An edge table's edge constraints (SQL Server 2019+).</param>
+public sealed record GraphTable(GraphKind Kind, IReadOnlyList<EdgeConstraint> Constraints)
+{
+    public bool IsEdge => Kind == GraphKind.Edge;
+}
+
+/// <summary>
+/// <c>CONSTRAINT name CONNECTION (a TO b, …) [ON DELETE CASCADE]</c>: an edge must join a node of
+/// one of the pairs, and deleting a node deletes its edges (CASCADE) or fails while it has any.
+/// </summary>
+/// <param name="Name">The constraint name, or null when SQL Server generated it.</param>
+public sealed record EdgeConstraint(string? Name, IReadOnlyList<EdgeConnection> Connections, ReferentialAction OnDelete = ReferentialAction.NoAction);
+
+public sealed record EdgeConnection(ObjectName From, ObjectName To);
 
 public sealed record IndexColumn(string Name, bool Descending = false);
 
@@ -112,10 +170,11 @@ public sealed record FullTextColumn(string Name, int? Language = null, string? T
 public sealed record SystemTimePeriod(string StartColumn, string EndColumn, ObjectName? HistoryTable, string? Retention = null);
 
 /// <param name="Period">The table's system-time period, when it has one.</param>
+/// <param name="Graph">Whether the table is a node or edge table, and an edge table's constraints.</param>
 public sealed record Table(ObjectName Name, IReadOnlyList<Column> Columns,
     PrimaryKey? PrimaryKey, IReadOnlyList<UniqueConstraint> Uniques,
     IReadOnlyList<ForeignKey> ForeignKeys, IReadOnlyList<CheckConstraint> Checks,
-    IReadOnlyList<TableIndex> Indexes, long? ApproximateRowCount = null, SystemTimePeriod? Period = null);
+    IReadOnlyList<TableIndex> Indexes, long? ApproximateRowCount = null, SystemTimePeriod? Period = null, GraphTable? Graph = null);
 
 /// <param name="CurrentValue">The last value the sequence handed out; null when it has never been used.</param>
 public sealed record Sequence(ObjectName Name, SqlServerType Type, long Start, long Increment,

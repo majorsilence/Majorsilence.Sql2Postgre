@@ -1870,6 +1870,63 @@ procedures in the SQL Server container stopped the test host, and the cause was 
   bad quantities, no negative stock, nothing after the last day). The counts go to
   `tests/corpus/results/`.
 
+#### WP 4.31 — Graph tables, and PREDICT reported (M)
+
+Graph tables (`CREATE TABLE … AS NODE | AS EDGE`, SQL Server 2017+) were read as plain tables:
+the readers dropped the graph, and `MATCH` and the pseudo-columns were reported (S2P3001).
+PostgreSQL has no graph tables, so the converted table keeps SQL Server's ids.
+
+- **Reading.** The catalog reader knows a node or edge table by its `$node_id_…` or `$edge_id_…`
+  column (so it reads SQL Server 2016 too), keeps the pseudo-columns (`$node_id`; `$edge_id`,
+  `$from_id`, `$to_id`) as columns of those names and leaves out the hidden ones (`graph_id_…`,
+  `from_obj_id_…`…); an index on `$from_id` is an index on that column, and SQL Server's own
+  `GRAPH_UNIQUE_INDEX_…` is left out. Edge constraints come from `sys.edge_constraints` (2019+,
+  read only where it is there). The script reader reads `AS NODE`, `AS EDGE` (also with no
+  columns of its own) and `CONSTRAINT … CONNECTION (a TO b, …) [ON DELETE CASCADE]`.
+- **Tables.** The pseudo-columns are `text NOT NULL` columns of the same names, first, holding
+  SQL Server's JSON ids (`{"type":"node","schema":"dbo","table":"Person","id":0}`). The `graph`
+  helper's registry (`mssql_compat.graph_tables`) lists each table by its SQL Server and
+  PostgreSQL names; a row trigger numbers new rows from the table's sequence (from 0), checks an
+  id given by hand (SQL Server's 13921) and continues after it, writes `$from_id` and `$to_id` in
+  SQL Server's form (key order and name case do not matter; anything else is NULL, which NOT NULL
+  refuses, as SQL Server does), and refuses to change any of them. A unique index stands for SQL
+  Server's. The data copy copies SQL Server's ids (the trigger moves the sequence past them).
+- **Edge constraints** are a trigger on the edge table (the edge must join existing nodes of a
+  listed pair, else 23503 with SQL Server's message) and one on each node table named (`ON DELETE
+  CASCADE` deletes the node's edges, else the delete is refused), created after the data.
+- **Queries.** A pseudo-column is the column; `MATCH(a-(e)->b)` is `e."$from_id" = a."$node_id"
+  AND e."$to_id" = b."$node_id"` per hop (arrows either way, chains, `AND`). An `INSERT` without a
+  column list skips `$node_id` / `$edge_id`, as SQL Server does. `OBJECT_ID_FROM_NODE_ID`,
+  `GRAPH_ID_FROM_NODE_ID`, `NODE_ID_FROM_PARTS` and the edge forms are helper functions;
+  `sys.tables` has `is_node` and `is_edge`. S2P1108 says how a table converted.
+- **Reported:** `SHORTEST_PATH`, `LAST_NODE` and `STRING_AGG … WITHIN GROUP (GRAPH PATH)`
+  (S2P3052: a recursive CTE does it); `PREDICT` (S2P3053: PostgreSQL has no model scoring).
+- Tests: a golden file; a both-engines test (19 cases) of a database read from SQL Server's
+  catalog with its data: the copied ids, `MATCH` in all its forms, the id functions, new rows
+  numbered on, ids given by hand, refusals and cascades.
+
+#### WP 4.32 — More of XML DML (M)
+
+WP 4.24 translated `insert` of one element constructor and `replace value of`; the rest of XML
+DML stayed S2P3040.
+
+- **`delete path`**: every node the path finds in the document as it is (evaluated once, deleted
+  last first): elements with what they hold, attributes (`@x`, `@*`), text nodes, comments and
+  processing instructions. Text either side of a deleted node runs together, an element left
+  with nothing is `<a/>`, deleting the root leaves an empty document, as SQL Server writes them.
+- **Sequences**: `insert (<a/>, text {"t"}, <b/>) …`, in order, each element declaring the
+  default namespace where the one in scope differs.
+- **Enclosed expressions** in element content and as a whole attribute value, the value forms of
+  `replace value of` (strings, numbers, `sql:column`, `sql:variable`, `data()`, arithmetic),
+  written as SQL Server writes their type and escaped; NULL writes nothing.
+- **`insert attribute name {expr}`** (one or a sequence) `as first | as last into`; a duplicate
+  is SQL Server's 6308. **`insert text {expr}`** anywhere an element can go.
+- Still S2P3040: an attribute value mixing text and an enclosed expression (SQL Server refuses
+  it too, 9313), a path inside an enclosed expression (SQL Server copies the nodes), computed
+  names, prefixes in constructors, attributes `before` / `after`, decimal `div`, `idiv`, `mod`.
+- Tests: the both-engines grid gains 40 cases (59 before), each compared with SQL Server's
+  document; a golden file.
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

@@ -95,10 +95,15 @@ public sealed partial class QueryTranslator
         return translated;
     }
 
-    /// <summary>An INSERT without a column list fills every column but identity, computed and rowversion columns, as SQL Server does.</summary>
+    /// <summary>
+    /// An INSERT without a column list fills every column but identity, computed and rowversion
+    /// columns, and a graph table's own id ($node_id, $edge_id), as SQL Server does.
+    /// </summary>
     private IReadOnlyList<string> InsertableColumns(DmlTarget target) =>
         target.Source is { } name && _model.Table(name) is { } table
-            ? table.Columns.Where(col => col.Identity is null && col.Computed is null && col.Type.Name is not ("timestamp" or "rowversion")).Select(col => col.Name).ToList()
+            ? table.Columns.Where(col => col.Identity is null && col.Computed is null && col.Type.Name is not ("timestamp" or "rowversion")
+                    && col.Features?.Graph is not (GraphColumn.NodeId or GraphColumn.EdgeId))
+                .Select(col => col.Name).ToList()
             : target.Relation.Columns.Select(col => col.Name).ToList();
 
     // ---- OUTPUT ----
@@ -269,7 +274,7 @@ public sealed partial class QueryTranslator
             PgMerge m => (m with { With = [] }, m.With, m.Returning),
             _ => throw ExpressionTranslator.Untranslatable(into, "OUTPUT … INTO here", DiagnosticCodes.OutputInto),
         };
-        var columns = into.IntoTableColumns.Select(col => Column(table, col.MultiPartIdentifier.Identifiers[^1].Value)).ToList();
+        var columns = into.IntoTableColumns.Select(col => Column(table, ExpressionTranslator.ColumnName(col))).ToList();
         bool star = returning.Any(t => t.Star);
         List<string> names = star ? [] : Enumerable.Range(1, returning.Count).Select(k => $"c{k}").ToList();
         var rows = new PgSelect
@@ -325,7 +330,7 @@ public sealed partial class QueryTranslator
             throw ExpressionTranslator.Untranslatable(spec.TopRowFilter, "INSERT TOP (n)", DiagnosticCodes.DmlTop);
         var target = TargetOf(spec.Target, c);
         var columns = spec.Columns.Count > 0
-            ? spec.Columns.Select(col => col.MultiPartIdentifier.Identifiers[^1].Value).ToList()
+            ? spec.Columns.Select(ExpressionTranslator.ColumnName).ToList()
             : InsertableColumns(target);
         var types = columns.Select(col => target.Relation.Column(col)?.Type).ToList();
         // The statement's own WITH comes first: its names are what the source reads.
@@ -528,7 +533,7 @@ public sealed partial class QueryTranslator
             throw ExpressionTranslator.Untranslatable(set, "this SET clause");
         if (a.Variable is not null)
             throw ExpressionTranslator.Untranslatable(set, "SET @v = column = value", DiagnosticCodes.QuirkyUpdate);
-        string column = a.Column.MultiPartIdentifier.Identifiers[^1].Value;
+        string column = ExpressionTranslator.ColumnName(a.Column);
         var type = target.Relation.Column(column)?.Type;
         PgExpr value = Assigned(a.NewValue, type, c);
         string? op = a.AssignmentKind switch
@@ -799,7 +804,7 @@ public sealed partial class QueryTranslator
 
     private PgMergeAction MergeInsert(InsertMergeAction ins, DmlTarget target, ExpressionContext c)
     {
-        var columns = ins.Columns.Count > 0 ? ins.Columns.Select(col => col.MultiPartIdentifier.Identifiers[^1].Value).ToList() : InsertableColumns(target);
+        var columns = ins.Columns.Count > 0 ? ins.Columns.Select(ExpressionTranslator.ColumnName).ToList() : InsertableColumns(target);
         if (ins.Source is ValuesInsertSource { IsDefaultValues: true })
             return new PgMergeInsert(columns.Select(col => Column(target, col)).ToList(), null);
         var row = ((ValuesInsertSource)ins.Source).RowValues.Single().ColumnValues;

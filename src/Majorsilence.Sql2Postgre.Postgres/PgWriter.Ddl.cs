@@ -143,7 +143,8 @@ public static partial class PgWriter
                 sb.Append(" OLD TABLE AS ").Append(Q(t.OldTable));
             sb.Append('\n');
         }
-        return sb.Append($"FOR EACH {(t.ForEachRow ? "ROW" : "STATEMENT")}\nEXECUTE FUNCTION {t.Function.Qualified}();\n").ToString();
+        string arguments = string.Join(", ", t.Arguments.Select(a => "'" + a.Replace("'", "''", StringComparison.Ordinal) + "'"));
+        return sb.Append($"FOR EACH {(t.ForEachRow ? "ROW" : "STATEMENT")}\nEXECUTE FUNCTION {t.Function.Qualified}({arguments});\n").ToString();
     }
 
     private static string Index(PgCreateIndex i)

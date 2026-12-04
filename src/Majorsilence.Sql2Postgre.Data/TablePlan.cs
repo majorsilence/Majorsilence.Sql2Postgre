@@ -69,7 +69,8 @@ public sealed record TablePlan(Table Source, PgName Target, IReadOnlyList<Column
         return plans;
     }
 
-    private static string Col(Column c) => $"[{c.Name.Replace("]", "]]")}]";
+    /// <summary>A column as the source SELECT names it; a graph pseudo-column ($node_id…) unbracketed, as T-SQL reads it.</summary>
+    private static string Col(Column c) => c.Features?.Graph is not null ? c.Name : $"[{c.Name.Replace("]", "]]")}]";
 
     private static ColumnPlan PlanColumn(Column c, string target, string pgType)
     {

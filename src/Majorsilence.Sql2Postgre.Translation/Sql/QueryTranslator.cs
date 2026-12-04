@@ -268,6 +268,12 @@ public sealed partial class QueryTranslator
                 return new PgTableRef(new PgName("", table), v.Alias is null ? null : _names.Alias(v.Alias.Value));
             case VariableTableReference v:
                 throw ExpressionTranslator.Untranslatable(v, "a table variable outside procedural code", DiagnosticCodes.ProceduralGlobal);
+            case PredictTableReference predict:
+                throw ExpressionTranslator.Untranslatable(predict,
+                    $"PREDICT (it scores a machine-learning model{(predict.ModelVariable is not null ? $" ({ExpressionTranslator.Text(predict.ModelVariable)})" : predict.ModelSubquery is not null ? " a subquery returns" : "")} "
+                    + $"on {(predict.DataSource is not null ? ExpressionTranslator.Text(predict.DataSource) : "the rows given")} inside SQL Server{(predict.RunTime is not null ? $" ({ExpressionTranslator.Text(predict.RunTime)} runtime)" : "")}, "
+                    + $"returning {predict.SchemaDeclarationItems.Count} column(s); PostgreSQL has no model scoring: score the rows in the application, or with an extension the maintainer approves)",
+                    DiagnosticCodes.PredictUnsupported);
             default:
                 throw ExpressionTranslator.Untranslatable(r, "this FROM item");
         }

@@ -64,7 +64,7 @@ BEGIN
     UPDATE dbo.Person SET Notes.modify('declare namespace n="urn:n"; insert <seen/> as first into (/n:notes)[1]') WHERE PersonId = @id;
 END;
 GO
--- Still reported: delete, and decimal division.
+-- delete converts (WP 4.32); decimal division is still reported.
 CREATE PROCEDURE dbo.Prune @id int AS
 BEGIN
     UPDATE dbo.Person SET Notes.modify('delete /notes/note') WHERE PersonId = @id;

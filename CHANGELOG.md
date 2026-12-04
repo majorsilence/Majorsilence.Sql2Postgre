@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Graph tables** (WP 4.31): `CREATE TABLE … AS NODE | AS EDGE` convert, from SQL Server's
+  catalog or a script, with SQL Server's ids kept (S2P1108).
+  - `$node_id`, `$edge_id`, `$from_id` and `$to_id` are text columns of those names holding SQL
+    Server's JSON ids; the data copy keeps them, and the `graph` helper's row trigger numbers new
+    rows on, checks ids given by hand and writes edge ends in SQL Server's form.
+  - `MATCH(a-(e)->b)` becomes joins on them; edge constraints (`CONNECTION … [ON DELETE CASCADE]`)
+    become triggers that refuse and cascade as SQL Server does.
+  - `OBJECT_ID_FROM_NODE_ID`, `GRAPH_ID_FROM_NODE_ID`, `NODE_ID_FROM_PARTS` and the edge forms
+    translate; `sys.tables` has `is_node` and `is_edge`.
+  - `SHORTEST_PATH` and `LAST_NODE` are reported (S2P3052), and `PREDICT` (S2P3053); both were
+    S2P3001 before.
+- **More of XML DML** (WP 4.32): `xml.modify()` now translates `delete`, `insert` of sequences,
+  enclosed expressions (`{…}`) in constructors, `insert attribute … {…}` and `insert text {…}`,
+  each checked against SQL Server's documents. A `delete` was S2P3040 before.
 - **The data-load simulation on SQL Server too** (WP 4.30): a corpus test runs WideWorldImporters'
   data-load simulation on both engines from the same backup (three days, the same arguments) and
   compares what it adds: each count within half to twice SQL Server's (the simulation is random),

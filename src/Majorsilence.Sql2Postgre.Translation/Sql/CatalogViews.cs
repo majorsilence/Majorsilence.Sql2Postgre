@@ -28,7 +28,7 @@ public static class CatalogViews
     private static readonly Dictionary<string, (string View, ColumnInfo[] Columns)> Views = new(StringComparer.OrdinalIgnoreCase)
     {
         ["sys.objects"] = ("sys_objects", ObjectColumns),
-        ["sys.tables"] = ("sys_tables", [.. ObjectColumns, new("is_memory_optimized", Bit)]),
+        ["sys.tables"] = ("sys_tables", [.. ObjectColumns, new("is_memory_optimized", Bit), new("is_node", Bit), new("is_edge", Bit)]),
         ["sys.views"] = ("sys_views", ObjectColumns),
         ["sys.procedures"] = ("sys_procedures", ObjectColumns),
         ["sys.sequences"] = ("sys_sequences", [.. ObjectColumns, new("start_value", new SqlServerType("bigint")), new("increment", new SqlServerType("bigint")),

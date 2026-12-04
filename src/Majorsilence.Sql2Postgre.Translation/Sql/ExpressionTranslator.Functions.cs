@@ -190,6 +190,16 @@ public sealed partial class ExpressionTranslator
                 var result = new SqlServerType(a.Any(x => TypeRules.IsUnicode(TypeOf(x, c))) ? "nvarchar" : "varchar", -1);
                 return Call(name.ToLowerInvariant(), a.Select((x, i) => AsString(x, Arg(i), result, c)).ToArray());
             }
+            case "OBJECT_ID_FROM_NODE_ID" or "OBJECT_ID_FROM_EDGE_ID":
+                Arity(1);
+                return CompatIn("graph", "graph_object_id", [new PgCast(TextArg(0), "text"), PgLiteral.String(name.Contains("NODE", StringComparison.Ordinal) ? "node" : "edge")], c, f);
+            case "GRAPH_ID_FROM_NODE_ID" or "GRAPH_ID_FROM_EDGE_ID":
+                Arity(1);
+                return CompatIn("graph", "graph_number", [new PgCast(TextArg(0), "text"), PgLiteral.String(name.Contains("NODE", StringComparison.Ordinal) ? "node" : "edge")], c, f);
+            case "NODE_ID_FROM_PARTS" or "EDGE_ID_FROM_PARTS":
+                Arity(2);
+                return CompatIn("graph", "graph_id_from_parts",
+                    [PgLiteral.String(name.StartsWith("NODE", StringComparison.Ordinal) ? "node" : "edge"), new PgCast(Arg(0), "integer"), new PgCast(Arg(1), "bigint")], c, f);
             case "COMPRESS":
                 Arity(1);
                 return Compressed(f, c);
@@ -467,9 +477,11 @@ public sealed partial class ExpressionTranslator
             "VARP" => Agg("var_pop", args),
             "GROUPING" => Agg("GROUPING", args),
             "APPROX_COUNT_DISTINCT" => new PgFunctionCall("count", args) { Distinct = true },
+            "STRING_AGG" when f.WithinGroupClause?.HasGraphPath == true =>
+                throw Untranslatable(f, "STRING_AGG … WITHIN GROUP (GRAPH PATH) (it belongs to SHORTEST_PATH, which PostgreSQL has no equivalent for)", DiagnosticCodes.GraphMatchUnsupported),
             "STRING_AGG" => new PgFunctionCall("string_agg", [PaddedText(f.Parameters[0], c), args[1]])
             {
-                OrderBy = f.WithinGroupClause?.OrderByClause.OrderByElements.Select(o => SortKey(o, c)).ToList() ?? [],
+                OrderBy = f.WithinGroupClause?.OrderByClause?.OrderByElements.Select(o => SortKey(o, c)).ToList() ?? [],
             },
             _ => throw Untranslatable(f, $"the aggregate {name}"),
         };

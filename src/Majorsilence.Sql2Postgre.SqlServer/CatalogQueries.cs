@@ -67,6 +67,26 @@ internal static class CatalogQueries
         ORDER BY c.object_id, c.column_id;
         """;
 
+    // Edge constraints (SQL Server 2019+): each clause's FROM and TO node tables. Older servers
+    // have no sys.edge_constraints, so the query runs only when it is there.
+    public const string EdgeConstraints = """
+        IF OBJECT_ID(N'sys.edge_constraints') IS NOT NULL
+            EXEC sp_executesql N'
+                SELECT ec.parent_object_id AS object_id, ec.object_id AS constraint_id,
+                       CASE WHEN ec.is_system_named = 0 THEN ec.name END AS name, ec.delete_referential_action,
+                       OBJECT_SCHEMA_NAME(c.from_object_id) AS from_schema, OBJECT_NAME(c.from_object_id) AS from_name,
+                       OBJECT_SCHEMA_NAME(c.to_object_id) AS to_schema, OBJECT_NAME(c.to_object_id) AS to_name
+                FROM sys.edge_constraints ec
+                JOIN sys.edge_constraint_clauses c ON c.object_id = ec.object_id
+                WHERE ec.is_ms_shipped = 0
+                ORDER BY ec.parent_object_id, ec.name, c.clause_number';
+        ELSE
+            SELECT CAST(NULL AS int) AS object_id, CAST(NULL AS int) AS constraint_id, CAST(NULL AS sysname) AS name,
+                   CAST(NULL AS tinyint) AS delete_referential_action, CAST(NULL AS sysname) AS from_schema, CAST(NULL AS sysname) AS from_name,
+                   CAST(NULL AS sysname) AS to_schema, CAST(NULL AS sysname) AS to_name
+            WHERE 1 = 0;
+        """;
+
     public const string FullTextCatalogs = """
         SELECT name, is_default FROM sys.fulltext_catalogs ORDER BY name;
         """;

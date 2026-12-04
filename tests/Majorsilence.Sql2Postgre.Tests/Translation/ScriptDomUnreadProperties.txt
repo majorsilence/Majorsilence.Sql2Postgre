@@ -66,7 +66,12 @@ FunctionCall.AbsentOrNullOnNull  JSON_OBJECT / JSON_ARRAY, which are reported (S
 FunctionCall.JsonOrderByClause  JSON_ARRAYAGG, which is reported (S2P3001)
 FunctionCall.JsonParameters  JSON_OBJECT, which is reported (S2P3001)
 FunctionCall.WithArrayWrapper  JSON_QUERY … WITH ARRAY WRAPPER (SQL Server 2025), which the TSql160 parser rejects
-FromClause.PredictTableReference  PREDICT, which is reported (S2P3001)
+FromClause.PredictTableReference  PREDICT, which is reported (S2P3053)
+GraphMatchLastNodePredicate.LeftExpression  LAST_NODE, which is reported (S2P3052)
+GraphMatchLastNodePredicate.RightExpression  LAST_NODE, which is reported (S2P3052)
+GraphMatchRecursivePredicate.AnchorOnLeft  SHORTEST_PATH, which is reported (S2P3052)
+GraphMatchRecursivePredicate.OuterNodeExpression  SHORTEST_PATH, which is reported (S2P3052)
+GraphMatchRecursivePredicate.RecursiveQuantifier  SHORTEST_PATH, which is reported (S2P3052)
 AdHocDataSource.InitString  OPENDATASOURCE, which is reported (S2P3001)
 AdHocDataSource.ProviderName  OPENDATASOURCE, which is reported (S2P3001)
 GoToStatement.LabelName  GOTO, which is reported (S2P5005)
@@ -78,7 +83,6 @@ FunctionStatementBody.OrderHint  ORDER of a CLR table-valued function, which is 
 ProcedureParameter.IsVarying  CURSOR VARYING OUTPUT: cursor parameters are not converted
 SetVariableStatement.SeparatorType  SET @udt.Property / @udt::Method of a CLR type, which is not converted
 TableReferenceWithAlias.ForPath  FOR PATH of graph MATCH queries, which are not converted
-WithinGroupClause.HasGraphPath  STRING_AGG … WITHIN GROUP (GRAPH PATH) of graph MATCH queries, which are not converted
 QualifiedJoin.JoinHintColumnsCount  join hints are dropped and reported (S2P4002)
 RaiseErrorStatement.ThirdParameter  the state: ERROR_STATE() is reported as always 1 (S2P5040)
 RaiseErrorStatement.RaiseErrorOptions  WITH LOG (the server log), NOWAIT (RAISE sends at once) and SETERROR (@@ERROR is reported, S2P5004)

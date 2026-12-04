@@ -105,6 +105,7 @@ public static partial class SqlServerScriptReader
         public List<CheckConstraint> Checks { get; } = [];
         public List<TableIndex> Indexes { get; } = [];
         public SystemTimePeriod? Period { get; set; }
+        public GraphTable? Graph { get; set; }
     }
 
     private sealed class ReaderState
@@ -246,9 +247,18 @@ public static partial class SqlServerScriptReader
         private void AddTable(CreateTableStatement ct)
         {
             var table = new TableBuilder(Track(NameOf(ct.SchemaObjectName)));
-            var definition = ct.Definition;
+            // An edge table may have no columns of its own (CREATE TABLE t AS EDGE): no definition.
+            var definition = ct.Definition ?? new TableDefinition();
             var pkColumns = PrimaryKeyColumns(definition);
             int ordinal = 0;
+            // A graph table's pseudo-columns come first, as sys.columns lists them.
+            if (ct.AsNode || ct.AsEdge)
+            {
+                table.Graph = new GraphTable(ct.AsEdge ? GraphKind.Edge : GraphKind.Node, []);
+                GraphColumn[] pseudo = ct.AsEdge ? [GraphColumn.EdgeId, GraphColumn.FromId, GraphColumn.ToId] : [GraphColumn.NodeId];
+                foreach (var g in pseudo)
+                    table.Columns.Add(GraphColumns.Column(g, ++ordinal));
+            }
             foreach (var column in definition.ColumnDefinitions)
             {
                 string columnName = column.ColumnIdentifier.Value;
@@ -325,6 +335,14 @@ public static partial class SqlServerScriptReader
                     break;
                 case CheckConstraintDefinition ck:
                     table.Checks.Add(new CheckConstraint(name, TextOf(ck.CheckCondition), IsDisabled: false, IsNotTrusted: !trusted));
+                    break;
+                case GraphConnectionConstraintDefinition edge when table.Graph is { IsEdge: true } graph:
+                    table.Graph = graph with
+                    {
+                        Constraints = [.. graph.Constraints, new EdgeConstraint(name,
+                            edge.FromNodeToNodeList.Select(c => new EdgeConnection(NameOf(c.FromNode), NameOf(c.ToNode))).ToList(),
+                            Action(edge.DeleteAction))],
+                    };
                     break;
                 case DefaultConstraintDefinition df when df.Column is not null:
                     int i = table.Columns.FindIndex(c => string.Equals(c.Name, df.Column.Value, StringComparison.OrdinalIgnoreCase));
@@ -434,7 +452,7 @@ public static partial class SqlServerScriptReader
             var tables = _tables.Values.Select(t => new Table(t.Name,
                     t.Columns.Select(ResolveAlias).ToList(), t.PrimaryKey, t.Uniques.ToList(),
                     t.ForeignKeys.ToList(), t.Checks.ToList(),
-                    t.Indexes.OrderBy(i => i.Name, StringComparer.Ordinal).ToList(), Period: t.Period))
+                    t.Indexes.OrderBy(i => i.Name, StringComparer.Ordinal).ToList(), Period: t.Period, Graph: t.Graph))
                 .OrderBy(t => t.Name.Schema, StringComparer.Ordinal).ThenBy(t => t.Name.Name, StringComparer.Ordinal)
                 .ToList();
             var userTypes = _userTypes.Values.Select(u => u with { TableColumns = u.TableColumns.Select(ResolveAlias).ToList() })
@@ -463,7 +481,14 @@ public static partial class SqlServerScriptReader
     private static IndexColumn IndexColumnOf(ColumnWithSortOrder c) =>
         new(ColumnName(c.Column), c.SortOrder == SortOrder.Descending);
 
-    private static string ColumnName(ColumnReferenceExpression c) => c.MultiPartIdentifier.Identifiers[^1].Value;
+    private static string ColumnName(ColumnReferenceExpression c) => c.ColumnType switch
+    {
+        ColumnType.PseudoColumnGraphNodeId => GraphColumns.Name(GraphColumn.NodeId),
+        ColumnType.PseudoColumnGraphEdgeId => GraphColumns.Name(GraphColumn.EdgeId),
+        ColumnType.PseudoColumnGraphFromId => GraphColumns.Name(GraphColumn.FromId),
+        ColumnType.PseudoColumnGraphToId => GraphColumns.Name(GraphColumn.ToId),
+        _ => c.MultiPartIdentifier.Identifiers[^1].Value,
+    };
 
     private static ReferentialAction Action(DeleteUpdateAction action) => action switch
     {

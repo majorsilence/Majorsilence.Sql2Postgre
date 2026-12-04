@@ -100,6 +100,7 @@ public sealed partial class SchemaTranslator
             objects.AddRange(GuardMany(t.Name, () => Indexes(t)));
             objects.AddRange(GuardMany(t.Name, () => ForeignKeys(t)));
             objects.AddRange(GuardMany(t.Name, () => Versioning(t, model)));
+            objects.AddRange(GuardMany(t.Name, () => Graph(t)));
         }
         var procedural = new ProceduralTranslator(queries);
         var triggerCounts = TriggerCounts(modules, model);
@@ -324,6 +325,11 @@ public sealed partial class SchemaTranslator
         var omitted = _omitted[t.Name] = new HashSet<string>(StringComparer.Ordinal);
         foreach (var c in t.Columns)
         {
+            if (c.Features?.Graph is not null)
+            {
+                columns.Add(GraphColumnDef(t, c));
+                continue;
+            }
             var column = Column(t, c, diagnostics, extensions, comments);
             if (column is not null)
                 columns.Add(column);
@@ -338,8 +344,13 @@ public sealed partial class SchemaTranslator
 
         dependsOn.AddRange(_columnFunctions);
         _columnFunctions.Clear();
+        var (before, after) = GraphStatements(t, name, diagnostics);
         return new TranslatedObject(t.Name, ObjectKind.Table, name.Qualified, Phase.Tables,
-            [new PgCreateTable(name, columns) { Comments = comments }], diagnostics, dependsOn) { Extensions = extensions };
+            [.. before, new PgCreateTable(name, columns) { Comments = comments }, .. after], diagnostics, dependsOn)
+        {
+            Extensions = extensions,
+            CompatFunctions = after.Count > 0 ? ["graph"] : [],
+        };
     }
 
     /// <summary>The user-defined functions the current table's defaults and computed columns call.</summary>

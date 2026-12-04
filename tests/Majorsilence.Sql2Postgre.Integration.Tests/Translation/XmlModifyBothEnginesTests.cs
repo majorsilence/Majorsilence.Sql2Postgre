@@ -10,7 +10,7 @@ using Npgsql;
 namespace Majorsilence.Sql2Postgre.Integration.Tests.Translation;
 
 /// <summary>
-/// WP 4.24: xml modify() over a grid of documents. Each case puts one row in both engines, runs
+/// WP 4.24 and 4.32: xml modify() over a grid of documents. Each case puts one row in both engines, runs
 /// the same UPDATE … SET x.modify('…') (translated for PostgreSQL), and compares the documents'
 /// text, or that both fail. The documents are written as SQL Server writes xml (no insignificant
 /// whitespace, <c>&lt;a/&gt;</c>), so the two texts start the same.
@@ -119,6 +119,49 @@ public class XmlModifyBothEnginesTests
         ("typed: an empty element", null, "<S xmlns=\"urn:s\"><N/></S>", T(Ns + "replace value of (/S/N)[1] with \"q\"")),
         ("typed: an empty string", null, "<S xmlns=\"urn:s\"><N>a</N></S>", T(Ns + "replace value of (/S/N)[1] with \"\"")),
         ("typed: no target", null, "<S xmlns=\"urn:s\"/>", T(Ns + "replace value of (/S/T)[1] with 5")),
+        // WP 4.32: delete.
+        ("delete elements", "<a><b>1</b><c x=\"1\" y=\"2\">t</c><b>2</b></a>", null, X("delete /a/b")),
+        ("delete the only child", "<a><b>1</b></a>", null, X("delete /a/b")),
+        ("delete an attribute", "<a><c x=\"1\" y=\"2\">t</c></a>", null, X("delete /a/c/@x")),
+        ("delete every attribute", "<a><c x=\"1\" y=\"2\">t</c></a>", null, X("delete /a/c/@*")),
+        ("delete a text node", "<a><b>t</b></a>", null, X("delete /a/b/text()")),
+        ("delete one text node of several", "<a><b>1</b><b>2</b></a>", null, X("delete /a/b[2]/text()")),
+        ("delete nested matches", "<a><b><b/></b><b/></a>", null, X("delete //b")),
+        ("delete a comment", "<a><b>1</b><!--c--><?p d?></a>", null, X("delete /a/comment()")),
+        ("delete a processing instruction", "<a><b>1</b><!--c--><?p d?></a>", null, X("delete /a/processing-instruction()")),
+        ("delete in the default namespace", "<a xmlns=\"urn:x\"><b/><c/></a>", null, X("declare default element namespace \"urn:x\"; delete /a/b")),
+        ("delete with a predicate", "<a><b i=\"1\"/><b i=\"2\"/><b i=\"3\"/></a>", null, X("delete /a/b[@i>=2]")),
+        ("delete between text", "<a>x<b/>y</a>", null, X("delete /a/b")),
+        ("delete nothing", "<a/>", null, X("delete /a/b")),
+        ("delete the root", "<a><b/></a>", null, X("delete /a")),
+        ("delete the first match", "<a><b>1</b><b>2</b></a>", null, X("delete (/a/b)[1]")),
+        ("delete from a null document", null, null, X("delete /a")),
+        ("typed: delete", null, "<S xmlns=\"urn:s\"><T>1</T><N>a</N></S>", T(Ns + "delete /S/N")),
+        // WP 4.32: sequences, enclosed expressions, attributes and text.
+        ("a sequence into", "<a/>", null, X("insert (<b/>, <c>t</c>) into (/a)[1]")),
+        ("a sequence as first", "<a><z/></a>", null, X("insert (<b/>, <c/>) as first into (/a)[1]")),
+        ("a sequence after", "<a><z/></a>", null, X("insert (<b/>, <c/>) after (/a/z)[1]")),
+        ("a sequence in another default namespace", "<a xmlns=\"urn:x\"><z/></a>", null, X("insert (<b/>, <c/>) as first into (/*)[1]")),
+        ("enclosed values", "<a/>", null, X("insert <b k=\"{sql:column(\"S\")}\">{sql:column(\"I\")}</b> into (/a)[1]")),
+        ("enclosed text around", "<a/>", null, X("insert <b>x{sql:column(\"S\")}y</b> into (/a)[1]")),
+        ("an enclosed null", "<a/>", null, X("insert <b k=\"{sql:column(\"S2\")}\">{sql:column(\"S2\")}</b> into (/a)[1]")),
+        ("an enclosed decimal and double", "<a/>", null, X("insert <b><n>{sql:column(\"N\")}</n><f>{sql:column(\"F\")}</f></b> into (/a)[1]")),
+        ("enclosed arithmetic", "<a/>", null, X("insert <b>{sql:column(\"I\") * 2}</b> into (/a)[1]")),
+        ("two enclosed values", "<a/>", null, X("insert <b>{sql:column(\"S\")}{sql:column(\"I\")}</b> into (/a)[1]")),
+        ("enclosed with boundary space", "<a/>", null, X("insert <b> {sql:column(\"I\")} </b> into (/a)[1]")),
+        ("escaped braces", "<a/>", null, X("insert <b>{{x}}</b> into (/a)[1]")),
+        ("an enclosed bit", "<a/>", null, X("insert <b>{sql:column(\"B\")}</b> into (/a)[1]")),
+        ("an enclosed string", "<a/>", null, X("insert <b>{\"lit\"}</b> into (/a)[1]")),
+        ("insert an attribute", "<a><b/></a>", null, X("insert attribute k {\"v\"} into (/a/b)[1]")),
+        ("insert a duplicate attribute", "<a><b k=\"1\"/></a>", null, X("insert attribute k {\"v\"} into (/a/b)[1]")),
+        ("insert an attribute from a column", "<a><b/></a>", null, X("insert attribute k {sql:column(\"S\")} into (/a/b)[1]")),
+        ("insert attributes", "<a><b/></a>", null, X("insert (attribute k {\"1\"}, attribute m {sql:column(\"I\")}) into (/a/b)[1]")),
+        ("insert an attribute first", "<a><b x=\"0\"/></a>", null, X("insert attribute k {\"1\"} as first into (/a/b)[1]")),
+        ("insert an attribute last", "<a><b x=\"0\">t</b></a>", null, X("insert attribute k {\"1\"} into (/a/b)[1]")),
+        ("insert text", "<a><b/></a>", null, X("insert text {\"hi\"} into (/a/b)[1]")),
+        ("insert text first", "<a><b>x</b></a>", null, X("insert text {\"h<i\"} as first into (/a/b)[1]")),
+        ("insert text after", "<a><b>x</b></a>", null, X("insert text {sql:column(\"S\")} after (/a/b)[1]")),
+        ("a sequence of elements and text", "<a/>", null, X("insert (<b/>, text {\"t\"}, <c/>) into (/a)[1]")),
     ];
 
     private static string X(string dml) => $"X.modify('{dml.Replace("'", "''")}')";
@@ -166,7 +209,8 @@ public class XmlModifyBothEnginesTests
             }
         }
         Assert.That(postgres, Is.EqualTo(sqlServer), $"{name}\n{translation.Sql}");
-        Assert.That(sqlServer == "failed", Is.EqualTo(name is "a null document" or "a null value" or "a value that is not a number"), sqlServer);
+        Assert.That(sqlServer == "failed", Is.EqualTo(name is "a null document" or "a null value" or "a value that is not a number"
+            or "delete from a null document" or "insert a duplicate attribute"), sqlServer);
         TestContext.Out.WriteLine(sqlServer);
     }
 

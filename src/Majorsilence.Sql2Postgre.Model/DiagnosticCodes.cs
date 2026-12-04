@@ -68,6 +68,9 @@ public static class DiagnosticCodes
     /// <summary>A vector column is kept as real[] because the vector extension is disabled.</summary>
     public const string VectorAsArray = "S2P1107";
 
+    /// <summary>A node or edge table: its pseudo-columns are text columns of SQL Server's JSON ids, kept by the graph helper (WP 4.31).</summary>
+    public const string GraphTable = "S2P1108";
+
     /// <summary>No PostgreSQL type is known for the SQL Server type; it is written as text.</summary>
     public const string UnknownType = "S2P1199";
 
@@ -268,6 +271,12 @@ public static class DiagnosticCodes
 
     /// <summary>COMPRESS writes gzip without compressing: readable by DECOMPRESS, but not smaller and not SQL Server's bytes.</summary>
     public const string CompressStored = "S2P3051";
+
+    /// <summary>A graph query PostgreSQL has no join for: SHORTEST_PATH, LAST_NODE (WP 4.31).</summary>
+    public const string GraphMatchUnsupported = "S2P3052";
+
+    /// <summary>PREDICT scores a machine-learning model inside SQL Server; PostgreSQL has no model scoring (WP 4.31).</summary>
+    public const string PredictUnsupported = "S2P3053";
 
     /// <summary>TOP … PERCENT counts the rows first: the query runs twice.</summary>
     public const string TopPercent = "S2P4001";

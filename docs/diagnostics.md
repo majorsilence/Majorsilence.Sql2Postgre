@@ -164,6 +164,42 @@ The `postgis` extension is disabled in the options, so a `geography`/`geometry` 
 The `vector` (pgvector) extension is disabled, so a `vector(n)` column becomes `real[]`.
 Enable `vector` to keep it as a vector type with distance operators.
 
+### S2P1108 GraphTable (Info, Warning)
+
+A node or edge table (`CREATE TABLE … AS NODE | AS EDGE`). PostgreSQL has no graph tables; the
+converted table keeps SQL Server's pseudo-columns as `text` columns of the same names, holding the
+same JSON ids (`{"type":"node","schema":"dbo","table":"Person","id":0}`): `"$node_id"` on a node
+table; `"$edge_id"`, `"$from_id"` and `"$to_id"` on an edge table, first, as `SELECT *` lists
+them. The `mssql_compat` `graph` helper keeps them:
+
+- The table's row trigger (`<table>_graph`) gives a new row the next id from the table's sequence
+  (`<table>_graph_id_seq`, from 0). An id given in the `INSERT` must be one of this table (else
+  SQL Server's message, *JSON data for INSERT/UPDATE of graph pseudocolumn … is malformed*), and
+  the numbers continue after it. `$from_id` and `$to_id` are written in SQL Server's form (key
+  order and the case of names do not matter, as in SQL Server); a value that is not a node id of a
+  graph table becomes NULL, which the NOT NULL column refuses, as SQL Server does. None of the
+  three can be updated.
+- A unique index on the id stands for SQL Server's (`GRAPH_UNIQUE_INDEX_…`).
+- An edge constraint (`CONNECTION (a TO b, …)`) is a trigger on the edge table that refuses an
+  edge whose nodes are not of a listed pair, or are not there (SQLSTATE 23503, SQL Server's
+  message), and one on each node table it names that deletes the node's edges (`ON DELETE
+  CASCADE`) or refuses to delete a node that has edges.
+- The data copy copies SQL Server's ids, and the sequence continues after the highest. SQL Server
+  continues after the highest id it ever gave, so a node deleted after the highest one was given
+  is numbered again here. Without a constraint an edge may name a node that is not there, as in
+  SQL Server.
+
+`MATCH(a-(e)->b)` becomes `e."$from_id" = a."$node_id" AND e."$to_id" = b."$node_id"` (the arrow's
+direction picks the ends; chains and `AND` give one pair per hop). `OBJECT_ID_FROM_NODE_ID`,
+`GRAPH_ID_FROM_NODE_ID`, `NODE_ID_FROM_PARTS` and their edge forms are `mssql_compat.graph_object_id`,
+`graph_number` and `graph_id_from_parts`; object ids are PostgreSQL oids (S2P3044).
+`sys.tables` has `is_node` and `is_edge`.
+
+A result column that is a pseudo-column without an alias is named `$node_id` here and
+`$node_id_<32 hex digits>` in SQL Server.
+
+Warning: the compat schema is disabled, so nothing fills the ids.
+
 ### S2P1199 UnknownType (Error)
 
 There is no mapping for the column's type. The column is written as `text`; add a
@@ -648,9 +684,9 @@ A spatial method maps to a PostGIS function that answers slightly differently:
 
 ### S2P3040 XmlModify (Error)
 
-An xml `modify()` the converter does not translate (S2P3050 lists what it does): `delete`,
-and `insert` or `replace value of` forms beyond those, or `modify()` outside `UPDATE … SET
-x.modify(…)` and `SET @x.modify(…)`. PostgreSQL's xml type has no update functions. Build the new
+An xml `modify()` the converter does not translate (S2P3050 lists what it does): `insert` or
+`replace value of` forms beyond those, or `modify()` outside `UPDATE … SET x.modify(…)` and
+`SET @x.modify(…)`. PostgreSQL's xml type has no update functions. Build the new
 document instead, in the application or with `xmlelement`/`xmlconcat`, and assign it. For a
 value inside it, store that value in a column of its own.
 
@@ -911,6 +947,19 @@ FROM inserted WHERE …;
   The constructor is written as SQL Server writes the node (whitespace-only text between tags
   dropped, CDATA as text, `<a></a>` as `<a/>`). Its elements take the prolog's default element
   namespace; where the namespace in scope differs, the inserted element declares it with `xmlns`.
+- A sequence of element constructors and `text {expr}` (`insert (<a/>, text {"t"}, <b/>) …`),
+  in order (`xml_modify_insert_nodes`).
+- Enclosed expressions (`{expr}`, the value forms below) in an element's content and as the whole
+  value of an attribute (`<n k="{sql:variable("@v")}">x{sql:column("c")}y</n>`): the value is
+  escaped and written as SQL Server writes its type; an empty sequence (NULL) writes nothing, so
+  an element left with nothing inside is `<n/>`. `{{` and `}}` are braces.
+- `insert attribute name {expr}` (or a sequence of them) `as first into | as last into | into
+  (path)[1]`; an attribute the element has already fails, as SQL Server's 6308
+  (`xml_modify_insert_attributes`).
+- `delete path`: every node the path finds in the document as it is, elements (with what is
+  inside them), attributes, text nodes, comments and processing instructions
+  (`xml_modify_delete`). Text on both sides of a deleted node runs together, an element left
+  empty is `<a/>`, and deleting the root element leaves an empty document, as in SQL Server.
 - `replace value of (path)[1] with expr`, the target a text node (`text()`), an attribute
   without a prefix, or (typed xml) an element of simple type. `expr` is a string or number
   literal, `sql:column`, `sql:variable`, `data(path)`, `string(path)` or a path, or `+ - * div`
@@ -929,10 +978,12 @@ Differences: where SQL Server writes a prefix for the inserted element's namespa
 xml in SQL Server stores values normalised (`<T>0.00</T>` reads back as `<T>0</T>`, as `value()`
 sees either way), where PostgreSQL keeps the text the constructor or assignment wrote.
 
-Still S2P3040: `delete`, a constructor with enclosed expressions (`{…}`), more than one node
-or namespace prefixes, an attribute with a prefix, `div` of decimals or integers (SQL Server's
-scale for the quotient), `idiv`, `mod`, `()`, and `sql:column`/`sql:variable` of other types
-(dates, binary).
+Still S2P3040: namespace prefixes in a constructor, an attribute with a prefix, an attribute
+value that mixes text and an enclosed expression (SQL Server refuses it, 9313), a path in an
+enclosed expression (SQL Server inserts copies of the nodes it finds; `data()` or `string()` of
+it converts), computed element names, attributes inserted `before` or `after` a node, `div` of
+decimals or integers (SQL Server's scale for the quotient), `idiv`, `mod`, `()`, and
+`sql:column`/`sql:variable` of other types (dates, binary).
 
 ### S2P3051 CompressStored (Warning)
 
@@ -969,6 +1020,20 @@ hex text):
 A value PostgreSQL's text cannot hold (U+0000, a surrogate without its pair) fails, as does
 writing a character the code page lacks (SQL Server writes `?` or a best fit) and reading the
 bytes `81 8D 8F 90 9D`, which code page 1252 leaves undefined.
+
+### S2P3052 GraphMatchUnsupported (Error)
+
+`SHORTEST_PATH`, `LAST_NODE` and `… WITHIN GROUP (GRAPH PATH)` search a graph for paths of any
+length. PostgreSQL has no graph search: write the query as a recursive CTE over the edge table's
+`"$from_id"` and `"$to_id"` (with a path array to stop at cycles). The statement stays as a
+comment. Plain `MATCH` patterns convert (S2P1108).
+
+### S2P3053 PredictUnsupported (Error)
+
+`PREDICT(MODEL = …, DATA = …)` scores a machine-learning model (a native-scoring or ONNX model)
+inside SQL Server. PostgreSQL has no model scoring and no permitted extension adds one: score the
+rows in the application, or propose an extension to the maintainer. The statement stays as a
+comment.
 
 ## S2P4xxx — queries and DML
 

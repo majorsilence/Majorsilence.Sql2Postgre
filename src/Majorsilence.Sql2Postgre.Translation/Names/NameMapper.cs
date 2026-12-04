@@ -71,7 +71,8 @@ public sealed partial class NameMapper(ConversionOptions options)
     }
 
     public string Column(ObjectName table, string column) =>
-        Map($"columns:{table.Schema}.{table.Name}".ToLowerInvariant(), column, column, table);
+        Map($"columns:{table.Schema}.{table.Name}".ToLowerInvariant(), column, column, table,
+            styled: !column.StartsWith('$') || !Model.GraphColumns.IsPseudoColumn(column));
 
     /// <summary>A check or foreign-key constraint (unique per table in PostgreSQL).</summary>
     public string Constraint(ObjectName table, string sourceName) =>
@@ -109,17 +110,18 @@ public sealed partial class NameMapper(ConversionOptions options)
     /// <param name="space">The PostgreSQL namespace the result must be unique in.</param>
     /// <param name="key">What identifies the source object within that namespace (case-insensitive).</param>
     /// <param name="source">The source name to map.</param>
-    private string Map(string space, string key, string source, ObjectName? owner)
+    /// <param name="styled">False for a name kept as it is: a graph table's pseudo-columns (<c>$node_id</c>…), which the mssql_compat helpers name.</param>
+    private string Map(string space, string key, string source, ObjectName? owner, bool styled = true)
     {
         if (!_namespaces.TryGetValue(space, out var ns))
             _namespaces[space] = ns = new Namespace();
         if (ns.BySource.TryGetValue(key, out string? known))
             return known;
 
-        string styled = ApplyStyle(source, options.NameStyle);
-        if (styled.Length == 0)
-            styled = "_";
-        string candidate = Truncate(styled, out bool truncated);
+        string mapped = styled ? ApplyStyle(source, options.NameStyle) : source;
+        if (mapped.Length == 0)
+            mapped = "_";
+        string candidate = Truncate(mapped, out bool truncated);
         if (truncated)
             _diagnostics.Add(new Diagnostic(DiagnosticCodes.IdentifierTruncated, Severity.Warning, owner,
                 $"'{source}' is longer than PostgreSQL's {MaxIdentifierBytes}-byte limit; it is named '{candidate}'."));

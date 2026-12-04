@@ -113,8 +113,26 @@ SELECT c.source_name AS name, c.object_id, CAST(NULL AS integer) AS principal_id
 FROM mssql_compat.catalog_objects AS c
 WHERE c.object_id IS NOT NULL;
 
--- is_memory_optimized: PostgreSQL has no In-Memory OLTP tables.
-CREATE OR REPLACE VIEW mssql_compat.sys_tables AS SELECT *, false AS is_memory_optimized FROM mssql_compat.sys_objects WHERE type = 'U';
+-- The node and edge tables (the graph helper's list, the same table; empty without graph tables).
+CREATE TABLE IF NOT EXISTS mssql_compat.graph_tables (
+    source_schema text NOT NULL,
+    source_name text NOT NULL,
+    is_edge boolean NOT NULL,
+    target_schema text NOT NULL,
+    target_name text NOT NULL,
+    PRIMARY KEY (source_schema, source_name)
+);
+
+-- is_memory_optimized: PostgreSQL has no In-Memory OLTP tables. is_node and is_edge: graph tables.
+CREATE OR REPLACE VIEW mssql_compat.sys_tables AS
+SELECT o.*, false AS is_memory_optimized,
+       EXISTS (SELECT 1 FROM mssql_compat.graph_tables AS g JOIN mssql_compat.catalog_objects AS c
+               ON c.target_schema = g.target_schema AND c.target_name = g.target_name
+               WHERE c.object_id = o.object_id AND NOT g.is_edge) AS is_node,
+       EXISTS (SELECT 1 FROM mssql_compat.graph_tables AS g JOIN mssql_compat.catalog_objects AS c
+               ON c.target_schema = g.target_schema AND c.target_name = g.target_name
+               WHERE c.object_id = o.object_id AND g.is_edge) AS is_edge
+FROM mssql_compat.sys_objects AS o WHERE o.type = 'U';
 CREATE OR REPLACE VIEW mssql_compat.sys_views AS SELECT * FROM mssql_compat.sys_objects WHERE type = 'V';
 CREATE OR REPLACE VIEW mssql_compat.sys_procedures AS SELECT * FROM mssql_compat.sys_objects WHERE type = 'P';
 

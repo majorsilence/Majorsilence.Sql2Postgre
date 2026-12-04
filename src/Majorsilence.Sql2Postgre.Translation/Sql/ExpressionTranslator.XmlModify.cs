@@ -63,6 +63,8 @@ public sealed partial class ExpressionTranslator
             _namespaces = namespaces;
             if (InsertStart().Match(body) is { Success: true } insert)
                 return Insert(body[insert.Length..]);
+            if (DeleteStart().Match(body) is { Success: true } delete)
+                return Delete(body[delete.Length..]);
             if (ReplaceStart().Match(body) is { Success: true } replace)
                 return Replace(body[replace.Length..]);
             string verb = Regex.Match(body, @"^\S+").Value;
@@ -76,21 +78,297 @@ public sealed partial class ExpressionTranslator
 
         private PgExpr Insert(string rest)
         {
-            rest = rest.TrimStart();
-            if (!rest.StartsWith('<'))
-                throw Report("xml modify() inserting something other than one element constructor");
-            int end = ConstructorEnd(rest);
-            string node = Constructor(rest[..end]);
-            var m = InsertPlace().Match(rest[end..].Trim());
+            rest = WithoutEnclosed(rest.Trim());
+            List<string> items;
+            if (rest.StartsWith('('))
+            {
+                int close = Closing(rest, 0);
+                items = TopLevelItems(rest[1..close]);
+                rest = rest[(close + 1)..];
+            }
+            else
+            {
+                int end = rest.StartsWith('<') ? ConstructorEnd(rest) : ComputedEnd(rest);
+                items = [rest[..end]];
+                rest = rest[end..];
+            }
+            var m = InsertPlace().Match(rest.Trim());
             if (!m.Success)
-                throw Report("xml modify() inserting something other than one element constructor");
+                throw Report("xml modify() 'insert' without 'into', 'before' or 'after' a target");
             string place = m.Groups["place"].Success ? m.Groups["place"].Value : "last";
             var (path, kind, _) = Target(m.Groups["target"].Value);
             if (kind != XmlTargetKind.Element)
                 throw Report("xml modify() inserting into, before or after a node that is not an element");
-            return x.CompatIn(XmlModifyHelper, "xml_modify_insert",
-                [document, PgLiteral.String(path), Namespaces(), PgLiteral.String(node), PgLiteral.String(_defaultNamespace ?? ""), PgLiteral.String(place)],
+
+            var attributes = items.Select(AttributeConstructor).ToList();
+            if (attributes.Any(a => a is not null))
+            {
+                if (attributes.Any(a => a is null))
+                    throw Report("xml modify() inserting attributes and other nodes together");
+                if (place is "before" or "after")
+                    throw Report("xml modify() inserting an attribute before or after a node (SQL Server inserts attributes into an element)");
+                return x.CompatIn(XmlModifyHelper, "xml_modify_insert_attributes",
+                    [document, PgLiteral.String(path), Namespaces(), TextArray(attributes.Select(a => (PgExpr)PgLiteral.String(a!.Value.Name)).ToList()),
+                        TextArray(attributes.Select(a => a!.Value.Value).ToList()), PgLiteral.String(place)],
+                    c, source);
+            }
+            var built = items.Select(ContentNode).ToList();
+            if (built is [PgLiteral single] && items[0].TrimStart().StartsWith('<'))
+                return x.CompatIn(XmlModifyHelper, "xml_modify_insert",
+                    [document, PgLiteral.String(path), Namespaces(), single, PgLiteral.String(_defaultNamespace ?? ""), PgLiteral.String(place)],
+                    c, source);
+            return x.CompatIn(XmlModifyHelper, "xml_modify_insert_nodes",
+                [document, PgLiteral.String(path), Namespaces(), TextArray(built), PgLiteral.String(_defaultNamespace ?? ""), PgLiteral.String(place)],
                 c, source);
+        }
+
+        /// <summary><c>ARRAY[…]</c> of text.</summary>
+        private static PgExpr TextArray(IReadOnlyList<PgExpr> items) =>
+            new PgTemplate("CAST(ARRAY[" + string.Join(", ", items.Select((_, i) => "{" + i.ToString(CultureInfo.InvariantCulture) + "}")) + "] AS text[])", items);
+
+        // ---- delete ----
+
+        /// <summary>delete path: every node the path finds (an element, attribute, text node, comment or processing instruction).</summary>
+        private PgExpr Delete(string rest)
+        {
+            if (rest.Contains('{'))
+                throw Report("xml modify() 'delete' of an expression that is not a path");
+            string path = XPathOf(rest);
+            return x.CompatIn(XmlModifyHelper, "xml_modify_delete", [document, PgLiteral.String(path), Namespaces()], c, source);
+        }
+
+        // ---- enclosed expressions ----
+
+        /// <summary>The enclosed expressions ({…}) of the insert, by number; the text holds a placeholder for each.</summary>
+        private readonly List<string> _enclosed = [];
+
+        private const char EnclosedStart = '\uE000';
+        private const char EnclosedEnd = '\uE001';
+        private const char OpenBrace = '\uE002';
+        private const char CloseBrace = '\uE003';
+
+        /// <summary>
+        /// The text with each enclosed expression ({…}) replaced by a placeholder (its number between
+        /// two private-use characters) and the escaped braces {{ and }} by two more, so the
+        /// constructors around them can be read as XML.
+        /// </summary>
+        private string WithoutEnclosed(string s)
+        {
+            var sb = new StringBuilder();
+            for (int i = 0; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (ch is '{' or '}' && i + 1 < s.Length && s[i + 1] == ch)
+                {
+                    sb.Append(ch == '{' ? OpenBrace : CloseBrace);
+                    i++;
+                }
+                else if (ch == '{')
+                {
+                    int depth = 1;
+                    int j = i + 1;
+                    while (j < s.Length && depth > 0)
+                    {
+                        if (s[j] is '"' or '\'')
+                        {
+                            int k = s.IndexOf(s[j], j + 1);
+                            j = k < 0 ? s.Length : k + 1;
+                            continue;
+                        }
+                        if (s[j] == '{')
+                            depth++;
+                        else if (s[j] == '}')
+                            depth--;
+                        j++;
+                    }
+                    if (depth > 0)
+                        throw Report("an xml modify() enclosed expression that does not end");
+                    _enclosed.Add(s[(i + 1)..(j - 1)]);
+                    sb.Append(EnclosedStart).Append((_enclosed.Count - 1).ToString(CultureInfo.InvariantCulture)).Append(EnclosedEnd);
+                    i = j - 1;
+                }
+                else
+                    sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// An enclosed expression's value as text, as SQL Server writes its type; an empty sequence
+        /// (NULL) is empty text. A path would insert the nodes it finds, which is not translated.
+        /// </summary>
+        private PgExpr EnclosedValue(int n)
+        {
+            _text = _enclosed[n];
+            _pos = 0;
+            _inConstructor = true;
+            try
+            {
+                var (value, type) = Additive();
+                Skip();
+                if (_pos < _text.Length)
+                    throw Report($"the XQuery expression '{_text[_pos..].Trim()}' in an xml modify() enclosed expression");
+                return new PgFunctionCall("coalesce", [Text(value, type), PgLiteral.String("")]);
+            }
+            finally
+            {
+                _inConstructor = false;
+            }
+        }
+
+        private bool _inConstructor;
+
+        /// <summary>The placeholder that is all of <paramref name="s"/>, or null.</summary>
+        private static int? WholePlaceholder(string s)
+        {
+            string t = s.Trim();
+            return t.Length > 2 && t[0] == EnclosedStart && t[^1] == EnclosedEnd && t.IndexOf(EnclosedStart, 1) < 0
+                && int.TryParse(t.AsSpan(1, t.Length - 2), NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : null;
+        }
+
+        /// <summary>Literal text with the escaped braces restored.</summary>
+        private static string Braces(string s) => s.Replace(OpenBrace, '{').Replace(CloseBrace, '}');
+
+        /// <summary>
+        /// Text content with enclosed expressions in it: each literal part escaped (a part of only
+        /// whitespace next to an expression is boundary whitespace, left out) and each expression's
+        /// value escaped as text.
+        /// </summary>
+        private void AppendContent(Pieces pieces, string text)
+        {
+            int at = 0;
+            while (true)
+            {
+                int start = text.IndexOf(EnclosedStart, at);
+                string literal = start < 0 ? text[at..] : text[at..start];
+                if (!string.IsNullOrWhiteSpace(literal) || (start < 0 && at == 0))
+                    pieces.Literal(EscapeText(Braces(literal)));
+                if (start < 0)
+                    return;
+                int end = text.IndexOf(EnclosedEnd, start);
+                int n = int.Parse(text.AsSpan(start + 1, end - start - 1), CultureInfo.InvariantCulture);
+                pieces.Expression(x.CompatIn(XmlModifyHelper, "xml_modify_escape", [EnclosedValue(n), PgLiteral.False], c, source));
+                at = end + 1;
+            }
+        }
+
+        /// <summary>The XML text a constructor writes, in parts: literal text and SQL expressions.</summary>
+        private sealed class Pieces
+        {
+            private readonly List<PgExpr> _parts = [];
+            private readonly StringBuilder _literal = new();
+
+            public void Literal(string s) => _literal.Append(s);
+
+            public void Literal(char ch) => _literal.Append(ch);
+
+            public void Expression(PgExpr e)
+            {
+                Flush();
+                _parts.Add(e);
+            }
+
+            private void Flush()
+            {
+                if (_literal.Length > 0)
+                    _parts.Add(PgLiteral.String(_literal.ToString()));
+                _literal.Clear();
+            }
+
+            /// <summary>One string literal when there is no expression; else the parts joined with ||.</summary>
+            public PgExpr Build()
+            {
+                Flush();
+                return _parts.Count == 0 ? PgLiteral.String("")
+                    : _parts.Count == 1 ? _parts[0]
+                    : _parts.Aggregate((l, r) => new PgBinary("||", l, r));
+            }
+        }
+
+        /// <summary>The end of <c>attribute name {…}</c> or <c>text {…}</c> at the start of <paramref name="s"/>.</summary>
+        private int ComputedEnd(string s)
+        {
+            var m = ComputedConstructor().Match(s);
+            if (!m.Success)
+                throw Report("xml modify() inserting something other than element, attribute or text constructors");
+            return m.Length;
+        }
+
+        /// <summary><c>attribute name {value}</c>: its name and value; null for another kind of node.</summary>
+        private (string Name, PgExpr Value)? AttributeConstructor(string item)
+        {
+            string trimmed = item.Trim();
+            var m = ComputedConstructor().Match(trimmed);
+            if (!m.Success || m.Groups["kind"].Value != "attribute")
+                return null;
+            if (m.Length != trimmed.Length)
+                throw Report($"the xml modify() constructor '{Braces(trimmed)}'");
+            string name = m.Groups["name"].Value;
+            if (!NcName().IsMatch(name))
+                throw Report($"xml modify() inserting the attribute {name} (only an attribute named without a prefix is translated)");
+            return (name, EnclosedValue(int.Parse(m.Groups["n"].Value, CultureInfo.InvariantCulture)));
+        }
+
+        /// <summary>An element constructor's text, or a text constructor's escaped value.</summary>
+        private PgExpr ContentNode(string item)
+        {
+            string trimmed = item.Trim();
+            if (trimmed.StartsWith('<'))
+            {
+                if (ConstructorEnd(trimmed) != trimmed.Length)
+                    throw Report($"the xml modify() constructor '{Braces(trimmed)}'");
+                return Constructor(trimmed);
+            }
+            var m = ComputedConstructor().Match(trimmed);
+            if (!m.Success || m.Length != trimmed.Length || m.Groups["kind"].Value != "text")
+                throw Report($"the xml modify() constructor '{Braces(trimmed)}'");
+            return x.CompatIn(XmlModifyHelper, "xml_modify_escape",
+                [EnclosedValue(int.Parse(m.Groups["n"].Value, CultureInfo.InvariantCulture)), PgLiteral.False], c, source);
+        }
+
+        /// <summary>The items of a sequence (a, b, …): split at commas outside element constructors.</summary>
+        private List<string> TopLevelItems(string s)
+        {
+            var items = new List<string>();
+            int start = 0;
+            int i = 0;
+            while (i < s.Length)
+            {
+                if (s[i] == '<')
+                {
+                    i += ConstructorEnd(s[i..]);
+                    continue;
+                }
+                if (s[i] == ',')
+                {
+                    items.Add(s[start..i]);
+                    start = i + 1;
+                }
+                i++;
+            }
+            items.Add(s[start..]);
+            if (items.Any(string.IsNullOrWhiteSpace))
+                throw Report("xml modify() inserting the empty sequence");
+            return items;
+        }
+
+        /// <summary>The position of the parenthesis that closes the one at <paramref name="open"/>.</summary>
+        private int Closing(string s, int open)
+        {
+            int depth = 0;
+            for (int i = open; i < s.Length; i++)
+            {
+                if (s[i] == '<')
+                {
+                    i += ConstructorEnd(s[i..]) - 1;
+                    continue;
+                }
+                if (s[i] == '(')
+                    depth++;
+                else if (s[i] == ')' && --depth == 0)
+                    return i;
+            }
+            throw Report("an xml modify() sequence that does not end");
         }
 
         /// <summary>The length of the element constructor at the start of <paramref name="s"/>.</summary>
@@ -142,11 +420,11 @@ public sealed partial class ExpressionTranslator
         /// whitespace between tags) dropped, CDATA as escaped text, attributes in double quotes,
         /// elements without content as <c>&lt;a/&gt;</c>.
         /// </summary>
-        private string Constructor(string xml)
+        private PgExpr Constructor(string xml)
         {
             if (xml.Contains('{') || xml.Contains('}'))
-                throw Report("an xml modify() element constructor with enclosed expressions");
-            var sb = new StringBuilder();
+                throw Report("an xml modify() element constructor with braces that are not an enclosed expression");
+            var sb = new Pieces();
             var names = new Stack<string>();
             var text = new StringBuilder();
             bool significant = false;
@@ -157,7 +435,7 @@ public sealed partial class ExpressionTranslator
             {
                 if (open)
                 {
-                    sb.Append('>');
+                    sb.Literal('>');
                     open = false;
                 }
             }
@@ -167,7 +445,7 @@ public sealed partial class ExpressionTranslator
                 if (text.Length > 0 && significant)
                 {
                     Content();
-                    sb.Append(EscapeText(text.ToString()));
+                    AppendContent(sb, text.ToString());
                 }
                 text.Clear();
                 significant = false;
@@ -198,7 +476,10 @@ public sealed partial class ExpressionTranslator
                             if (reader.Prefix.Length > 0 || reader.NamespaceURI.Length > 0)
                                 throw Report("an xml modify() element constructor with namespace prefixes or declarations");
                             Content();
-                            sb.Append('<').Append(reader.LocalName);
+                            if (reader.LocalName.Contains(EnclosedStart))
+                                throw Report("an xml modify() element constructor whose name is computed");
+                            sb.Literal('<');
+                            sb.Literal(reader.LocalName);
                             bool empty = reader.IsEmptyElement;
                             if (reader.MoveToFirstAttribute())
                             {
@@ -206,13 +487,22 @@ public sealed partial class ExpressionTranslator
                                 {
                                     if (reader.Prefix.Length > 0 || reader.LocalName == "xmlns")
                                         throw Report("an xml modify() element constructor with namespace prefixes or declarations");
-                                    sb.Append(' ').Append(reader.LocalName).Append("=\"").Append(EscapeAttribute(reader.Value)).Append('"');
+                                    sb.Literal(' ');
+                                    sb.Literal(reader.LocalName);
+                                    sb.Literal("=\"");
+                                    if (WholePlaceholder(reader.Value) is int n)
+                                        sb.Expression(x.CompatIn(XmlModifyHelper, "xml_modify_escape", [EnclosedValue(n), PgLiteral.True], c, source));
+                                    else if (reader.Value.Contains(EnclosedStart))
+                                        throw Report("an xml modify() attribute that mixes text and enclosed expressions (SQL Server refuses it, 9313)");
+                                    else
+                                        sb.Literal(EscapeAttribute(Braces(reader.Value)));
+                                    sb.Literal('"');
                                 }
                                 while (reader.MoveToNextAttribute());
                                 reader.MoveToElement();
                             }
                             if (empty)
-                                sb.Append("/>");
+                                sb.Literal("/>");
                             else
                             {
                                 names.Push(reader.LocalName);
@@ -224,21 +514,25 @@ public sealed partial class ExpressionTranslator
                             names.Pop();
                             if (open)
                             {
-                                sb.Append("/>");
+                                sb.Literal("/>");
                                 open = false;
                             }
                             else
-                                sb.Append("</").Append(reader.LocalName).Append('>');
+                            {
+                                sb.Literal("</");
+                                sb.Literal(reader.LocalName);
+                                sb.Literal('>');
+                            }
                             break;
                         case XmlNodeType.Comment:
                             Flush();
                             Content();
-                            sb.Append("<!--").Append(reader.Value).Append("-->");
+                            sb.Literal("<!--" + reader.Value + "-->");
                             break;
                         case XmlNodeType.ProcessingInstruction:
                             Flush();
                             Content();
-                            sb.Append("<?").Append(reader.Name).Append(reader.Value.Length > 0 ? " " + reader.Value : "").Append("?>");
+                            sb.Literal("<?" + reader.Name + (reader.Value.Length > 0 ? " " + reader.Value : "") + "?>");
                             break;
                         default:
                             throw Report($"an xml modify() element constructor with {reader.NodeType}");
@@ -253,7 +547,7 @@ public sealed partial class ExpressionTranslator
             }
             if (roots != 1)
                 throw Report("xml modify() inserting something other than one element constructor");
-            return sb.ToString();
+            return sb.Build();
         }
 
         // ---- replace value of ----
@@ -463,7 +757,11 @@ public sealed partial class ExpressionTranslator
             else if (char.IsAsciiDigit(ch) || (ch == '.' && _pos + 1 < _text.Length && char.IsAsciiDigit(_text[_pos + 1])))
                 result = NumberLiteral();
             else if (ch == '/' || (ch == '(' && _text[(_pos + 1)..].TrimStart().StartsWith('/')))
+            {
+                if (_inConstructor)
+                    throw Report("an xml modify() enclosed expression with a path (SQL Server inserts the nodes it finds; data() or string() of it inserts its value)");
                 result = NodeValue(PathText());
+            }
             else if (ch == '(')
             {
                 _pos++;
@@ -733,6 +1031,12 @@ public sealed partial class ExpressionTranslator
 
         [GeneratedRegex(@"^replace\s+value\s+of\s")]
         private static partial Regex ReplaceStart();
+
+        [GeneratedRegex(@"^delete\s")]
+        private static partial Regex DeleteStart();
+
+        [GeneratedRegex(@"^(?<kind>attribute|text)\s*(?<name>[^\s\uE000]*)\s*\uE000(?<n>\d+)\uE001")]
+        private static partial Regex ComputedConstructor();
 
         [GeneratedRegex(@"^(?:(?:as\s+(?<place>first|last)\s+)?into|(?<place>before|after))\s+(?<target>.+)$", RegexOptions.Singleline)]
         private static partial Regex InsertPlace();

@@ -55,10 +55,10 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
         'g') WITH ORDINALITY AS t(m, n)
 $$;
 
--- Where the k-th element (node_kind 'element', counted from 0 in document order) or the k-th
--- text node inside the root ('text') is in the text: its start tag (or text) and, for an element
--- that is not empty (<a/>), its end tag; for a text node, the tokens around it. Positions count
--- characters from 1.
+-- Where the k-th element (node_kind 'element', counted from 0 in document order), the k-th
+-- text node inside the root ('text'), comment ('comment') or processing instruction ('pi') is in
+-- the text: its start tag (or text, comment, instruction) and, for an element that is not empty
+-- (<a/>), its end tag; for a text node, the tokens around it. Positions count characters from 1.
 CREATE OR REPLACE FUNCTION mssql_compat.xml_modify_locate(doc text, node_kind text, k bigint,
     OUT start_at int, OUT start_tag text, OUT end_at int, OUT end_tag text, OUT before_tok text, OUT after_tok text)
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
@@ -92,6 +92,15 @@ BEGIN
                 end_at := pos;
                 end_tag := t;
                 RETURN;
+            END IF;
+        ELSIF left(t, 4) = '<!--' OR (left(t, 2) = '<?' AND t !~ '^<\?xml[\s?]') THEN
+            IF node_kind = (CASE WHEN left(t, 4) = '<!--' THEN 'comment' ELSE 'pi' END) THEN
+                IF seen = k THEN
+                    start_at := pos;
+                    start_tag := t;
+                    RETURN;
+                END IF;
+                seen := seen + 1;
             END IF;
         ELSIF left(t, 2) NOT IN ('<?', '<!') THEN
             IF node_kind = 'element' AND found_depth IS NULL THEN
@@ -141,17 +150,32 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
     SELECT regexp_replace(start_tag, '\s*/>$', '>') || content || '</' || substring(start_tag FROM '^<([^\s/>]+)') || '>'
 $$;
 
--- insert <node> (as first | as last) into | before | after (target)[1]. place is 'first',
--- 'last', 'before' or 'after'; node_ns is the namespace of the node's unprefixed element names
--- (the prolog's default element namespace, or ''), declared on it when the namespace in scope
--- where it goes differs.
-CREATE OR REPLACE FUNCTION mssql_compat.xml_modify_insert(doc xml, target text, ns text[], node text, node_ns text, place text) RETURNS xml
+-- Elements with nothing inside written as SQL Server writes them: <a></a> as <a/>.
+CREATE OR REPLACE FUNCTION mssql_compat.xml_modify_collapse(t text) RETURNS text
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+DECLARE
+    before_change text;
+BEGIN
+    LOOP
+        before_change := t;
+        t := regexp_replace(t, '<([^\s/>!?]+)((?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|''[^'']*''))*)\s*></\1>', '<\1\2/>', 'g');
+        EXIT WHEN t = before_change;
+    END LOOP;
+    RETURN t;
+END $$;
+
+-- insert (node, node, …) …: the nodes in order, each an element (its text, starting with '<') or
+-- a text node (escaped text); an empty one (an enclosed expression that gave nothing) is left out.
+-- Each element declares node_ns when the namespace in scope where it goes differs.
+CREATE OR REPLACE FUNCTION mssql_compat.xml_modify_insert_nodes(doc xml, target text, ns text[], nodes text[], node_ns text, place text) RETURNS xml
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
     t text;
     k bigint;
     in_scope text;
     head text;
+    item text;
+    node text := '';
     loc record;
 BEGIN
     IF doc IS NULL THEN
@@ -160,13 +184,20 @@ BEGIN
     IF NOT xpath_exists('(' || target || ')[1]/self::*', doc, ns) THEN
         RETURN doc;
     END IF;
-    k := (xpath('count((' || target || ')[1]/preceding::*) + count((' || target || ')[1]/ancestor::*)', doc, ns))[1]::text::bigint;
     in_scope := mssql_compat.xml_modify_string('(' || target || ')[1]' || CASE WHEN place IN ('before', 'after') THEN '/..' ELSE '' END
         || '/namespace::*[name()='''']', doc, ns);
-    IF coalesce(in_scope, '') <> coalesce(node_ns, '') THEN
-        head := substring(node FROM '^<[^\s/>]+');
-        node := head || ' xmlns="' || mssql_compat.xml_modify_escape(coalesce(node_ns, ''), true) || '"' || substr(node, length(head) + 1);
+    FOREACH item IN ARRAY nodes LOOP
+        CONTINUE WHEN item IS NULL OR item = '';
+        IF left(item, 1) = '<' AND coalesce(in_scope, '') <> coalesce(node_ns, '') THEN
+            head := substring(item FROM '^<[^\s/>]+');
+            item := head || ' xmlns="' || mssql_compat.xml_modify_escape(coalesce(node_ns, ''), true) || '"' || substr(item, length(head) + 1);
+        END IF;
+        node := node || mssql_compat.xml_modify_collapse(item);
+    END LOOP;
+    IF node = '' THEN
+        RETURN doc;
     END IF;
+    k := (xpath('count((' || target || ')[1]/preceding::*) + count((' || target || ')[1]/ancestor::*)', doc, ns))[1]::text::bigint;
     t := doc::text;
     loc := mssql_compat.xml_modify_locate(t, 'element', k);
     IF place = 'before' THEN
@@ -180,6 +211,139 @@ BEGIN
     ELSE
         RETURN overlay(t PLACING node FROM loc.end_at FOR 0)::xml;
     END IF;
+END $$;
+
+-- insert <node> (as first | as last) into | before | after (target)[1]. place is 'first',
+-- 'last', 'before' or 'after'; node_ns is the namespace of the node's unprefixed element names
+-- (the prolog's default element namespace, or ''), declared on it when the namespace in scope
+-- where it goes differs.
+CREATE OR REPLACE FUNCTION mssql_compat.xml_modify_insert(doc xml, target text, ns text[], node text, node_ns text, place text) RETURNS xml
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT mssql_compat.xml_modify_insert_nodes(doc, target, ns, ARRAY[node], node_ns, place)
+$$;
+
+-- insert attribute name {value} (, …) (as first | as last)? into (target)[1]: the attributes
+-- added to the element's start tag, first or last. An attribute it has already is SQL Server's
+-- well-formedness error (6308); a NULL value is an empty one.
+CREATE OR REPLACE FUNCTION mssql_compat.xml_modify_insert_attributes(doc xml, target text, ns text[], names text[], vals text[], place text) RETURNS xml
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+DECLARE
+    t text;
+    k bigint;
+    loc record;
+    head text;
+    rest text;
+    existing text[];
+    added text := '';
+    i int;
+BEGIN
+    IF doc IS NULL THEN
+        RAISE EXCEPTION 'Mutator ''modify()'' cannot be called on a null value.' USING ERRCODE = 'null_value_not_allowed';
+    END IF;
+    IF NOT xpath_exists('(' || target || ')[1]/self::*', doc, ns) THEN
+        RETURN doc;
+    END IF;
+    k := (xpath('count((' || target || ')[1]/preceding::*) + count((' || target || ')[1]/ancestor::*)', doc, ns))[1]::text::bigint;
+    t := doc::text;
+    loc := mssql_compat.xml_modify_locate(t, 'element', k);
+    head := substring(loc.start_tag FROM '^<[^\s/>]+');
+    rest := substr(loc.start_tag, length(head) + 1);
+    existing := ARRAY(SELECT m[1] FROM regexp_matches(rest, '\s([^\s=/>]+)\s*=', 'g') AS m);
+    FOR i IN 1 .. coalesce(array_length(names, 1), 0) LOOP
+        IF names[i] = ANY (existing) THEN
+            RAISE EXCEPTION 'XML well-formedness check: Duplicate attribute ''%''. Rewrite your XQuery so it returns well-formed XML.', names[i];
+        END IF;
+        existing := existing || names[i];
+        added := added || ' ' || names[i] || '="' || mssql_compat.xml_modify_escape(coalesce(vals[i], ''), true) || '"';
+    END LOOP;
+    IF place = 'first' THEN
+        RETURN overlay(t PLACING head || added || rest FROM loc.start_at FOR length(loc.start_tag))::xml;
+    END IF;
+    RETURN overlay(t PLACING head || regexp_replace(rest, '\s*(/?>)$', '') || added || substring(rest FROM '/?>$')
+        FROM loc.start_at FOR length(loc.start_tag))::xml;
+END $$;
+
+-- delete (target): every node the path finds, one at a time in document order (an element with
+-- what is inside it, an attribute, a text node, a comment or a processing instruction). Text on
+-- both sides of a deleted node runs together, and an element left with nothing inside is written
+-- <a/>, as SQL Server writes it; deleting the root element leaves an empty document.
+CREATE OR REPLACE FUNCTION mssql_compat.xml_modify_delete(doc xml, target text, ns text[]) RETURNS xml
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+DECLARE
+    t text;
+    before_change text;
+    first_node text;
+    matches bigint;
+    i bigint;
+    k bigint;
+    loc record;
+    attribute_name text;
+    head text;
+    rest text;
+    tag text;
+    a text[];
+    removed boolean;
+    changed boolean := false;
+BEGIN
+    IF doc IS NULL THEN
+        RAISE EXCEPTION 'Mutator ''modify()'' cannot be called on a null value.' USING ERRCODE = 'null_value_not_allowed';
+    END IF;
+    -- The nodes the path finds in the document as it is, deleted last first, so a node still to
+    -- delete is at the same place in the path's result when its turn comes.
+    matches := (xpath('count(' || target || ')', doc, ns))[1]::text::bigint;
+    FOR i IN REVERSE matches .. 1 LOOP
+        first_node := '(' || target || ')[' || i || ']';
+        CONTINUE WHEN NOT xpath_exists(first_node, doc, ns);
+        t := doc::text;
+        before_change := t;
+        IF xpath_exists(first_node || '/self::text()', doc, ns) THEN
+            t := mssql_compat.xml_modify_replace(doc, first_node, ns, 'text', NULL, '')::text;
+        ELSIF xpath_exists(first_node || '/self::*', doc, ns) THEN
+            k := (xpath('count(' || first_node || '/preceding::*) + count(' || first_node || '/ancestor::*)', doc, ns))[1]::text::bigint;
+            loc := mssql_compat.xml_modify_locate(t, 'element', k);
+            t := overlay(t PLACING '' FROM loc.start_at
+                FOR coalesce(loc.end_at + length(loc.end_tag), loc.start_at + length(loc.start_tag)) - loc.start_at);
+        ELSIF xpath_exists(first_node || '/self::comment()', doc, ns) THEN
+            k := (xpath('count(' || first_node || '/preceding::comment())', doc, ns))[1]::text::bigint;
+            loc := mssql_compat.xml_modify_locate(t, 'comment', k);
+            t := overlay(t PLACING '' FROM loc.start_at FOR length(loc.start_tag));
+        ELSIF xpath_exists(first_node || '/self::processing-instruction()', doc, ns) THEN
+            k := (xpath('count(' || first_node || '/preceding::processing-instruction())', doc, ns))[1]::text::bigint;
+            loc := mssql_compat.xml_modify_locate(t, 'pi', k);
+            t := overlay(t PLACING '' FROM loc.start_at FOR length(loc.start_tag));
+        ELSIF (xpath('count(' || first_node || ' | ' || first_node || '/../@*) = count(' || first_node || '/../@*)', doc, ns))[1]::text = 'true' THEN
+            attribute_name := mssql_compat.xml_modify_string('name(' || first_node || ')', doc, ns);
+            k := (xpath('count(' || first_node || '/../preceding::*) + count(' || first_node || '/../ancestor::*)', doc, ns))[1]::text::bigint;
+            loc := mssql_compat.xml_modify_locate(t, 'element', k);
+            head := substring(loc.start_tag FROM '^<[^\s/>]+');
+            rest := substr(loc.start_tag, length(head) + 1);
+            tag := head;
+            removed := false;
+            FOR a IN SELECT m FROM regexp_matches(rest, '(\s+)([^\s=/>]+)(\s*=\s*)("[^"]*"|''[^'']*'')', 'g') AS m LOOP
+                IF a[2] = attribute_name AND NOT removed THEN
+                    removed := true;
+                ELSE
+                    tag := tag || a[1] || a[2] || a[3] || a[4];
+                END IF;
+            END LOOP;
+            tag := tag || substring(rest FROM '\s*/?>$');
+            t := overlay(t PLACING tag FROM loc.start_at FOR length(loc.start_tag));
+        ELSE
+            RAISE EXCEPTION 'xml modify(): delete of a node that is not an element, attribute, text node, comment or processing instruction';
+        END IF;
+        IF t = before_change THEN
+            RAISE EXCEPTION 'xml modify(): the node to delete was not found in the document''s text';
+        END IF;
+        changed := true;
+        doc := t::xml;
+        -- No element left (the root was deleted): nothing more to find, and xpath cannot read it.
+        EXIT WHEN t !~ '<[^!?/]';
+    END LOOP;
+    IF NOT changed THEN
+        RETURN doc;
+    END IF;
+    -- An element left with nothing inside: <a></a> as <a/>.
+    RETURN mssql_compat.xml_modify_collapse(doc::text)::xml;
 END $$;
 
 -- replace value of (target)[1] with new_value. target_kind is 'text' (a text node), 'element'

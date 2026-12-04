@@ -60,6 +60,9 @@ public sealed record PgCreateTrigger(string Name, PgName Table, string Timing, s
     public string? OldTable { get; init; }
 
     public bool ForEachRow { get; init; }
+
+    /// <summary>The function's arguments (TG_ARGV), each written as a string literal.</summary>
+    public IReadOnlyList<string> Arguments { get; init; } = [];
 }
 
 /// <summary><c>TRUNCATE TABLE name [RESTART IDENTITY]</c>.</summary>

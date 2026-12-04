@@ -1,0 +1,43 @@
+CREATE TABLE dbo.Doc (Id int NOT NULL PRIMARY KEY, X xml NULL, S nvarchar(50) NULL, I int NULL);
+GO
+-- delete: every node the path finds.
+CREATE PROCEDURE dbo.Prune @id int AS
+BEGIN
+    UPDATE dbo.Doc SET X.modify('delete /r/a') WHERE Id = @id;
+    UPDATE dbo.Doc SET X.modify('delete /r/b/@k') WHERE Id = @id;
+    UPDATE dbo.Doc SET X.modify('delete (/r/c/text())[1]') WHERE Id = @id;
+    UPDATE dbo.Doc SET X.modify('declare default element namespace "urn:x"; delete /r/comment()') WHERE Id = @id;
+END;
+GO
+-- insert: sequences, enclosed expressions, attributes and text.
+CREATE PROCEDURE dbo.Grow @id int, @note nvarchar(50) AS
+BEGIN
+    DECLARE @x xml = (SELECT X FROM dbo.Doc WHERE Id = @id);
+    SET @x.modify('insert (<a/>, <b>t</b>) as first into (/r)[1]');
+    SET @x.modify('insert <n k="{sql:variable("@note")}">x{sql:variable("@id")}y</n> into (/r)[1]');
+    SET @x.modify('insert attribute m {sql:variable("@note")} into (/r/n)[1]');
+    SET @x.modify('insert (attribute p {"1"}, attribute q {"2"}) as first into (/r/n)[1]');
+    SET @x.modify('insert text {"hi"} after (/r/n)[1]');
+    SET @x.modify('insert <e>{{braces}}</e> into (/r)[1]');
+    UPDATE dbo.Doc SET X = @x WHERE Id = @id;
+END;
+GO
+-- Still reported (S2P3040).
+CREATE PROCEDURE dbo.Unsupported @id int AS
+BEGIN
+    DECLARE @x xml = (SELECT X FROM dbo.Doc WHERE Id = @id);
+    SET @x.modify('insert <n k="a{sql:column("I")}"/> into (/r)[1]');
+END;
+GO
+CREATE PROCEDURE dbo.Unsupported2 @id int AS
+BEGIN
+    DECLARE @x xml = (SELECT X FROM dbo.Doc WHERE Id = @id);
+    SET @x.modify('insert <n>{/r/a}</n> into (/r)[1]');
+END;
+GO
+CREATE PROCEDURE dbo.Unsupported3 @id int AS
+BEGIN
+    DECLARE @x xml = (SELECT X FROM dbo.Doc WHERE Id = @id);
+    SET @x.modify('insert attribute k {"v"} before (/r/a)[1]');
+END;
+GO
