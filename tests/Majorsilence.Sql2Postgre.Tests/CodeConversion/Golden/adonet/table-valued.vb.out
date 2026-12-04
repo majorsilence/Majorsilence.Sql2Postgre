@@ -1,0 +1,25 @@
+Imports System.Data
+Imports Npgsql
+Imports NpgsqlTypes
+
+Public Class Orders
+    Public Sub Insert(connection As NpgsqlConnection, orders As DataTable, lines As DataTable, ids As DataTable, more As IDataReader)
+        Using command As New NpgsqlCommand("public.insertorders", connection) With {.CommandType = CommandType.StoredProcedure}
+            ' In an initializer, with the type's name.
+            command.Parameters.Add(New NpgsqlParameter("@Orders", NpgsqlDbType.Unknown) With {.Value = PostgresTableValue.From(orders)})
+            ' Add(…).Value.
+            command.Parameters.Add("@Lines", NpgsqlDbType.Unknown).Value = PostgresTableValue.From(lines)
+            ' AddWithValue, then the type.
+            Dim p = command.Parameters.AddWithValue("@Ids", PostgresTableValue.From(ids))
+            p.NpgsqlDbType = NpgsqlDbType.Unknown
+            ' A variable, its value set later.
+            Dim q As New NpgsqlParameter("@More", NpgsqlDbType.Unknown) With {.Value = PostgresTableValue.From(more)}
+            command.Parameters.Add(q)
+            command.ExecuteNonQuery()
+        End Using
+    End Sub
+
+    Public Sub Configure(parameter As NpgsqlParameter)
+        parameter.NpgsqlDbType = NpgsqlDbType.Unknown
+    End Sub
+End Class

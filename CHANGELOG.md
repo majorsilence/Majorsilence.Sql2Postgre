@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Table-valued parameters from application code** (WP A.8): `sql2pg code` makes
+  `SqlDbType.Structured` parameters `NpgsqlDbType.Unknown` and wraps their values in
+  `PostgresTableValue.From(…)`, a class it adds to the project (C# or VB) that writes a
+  `DataTable` or data reader as the text of the converted routine's composite array; `TypeName`
+  is removed. S2P8003 is now a Warning where this is done, and stays an Error where the value
+  cannot be found, for `SqlDataRecord` / `SqlMetaData`, and for Dapper's `AsTableValuedParameter`.
+- **Stored procedure calls** (WP A.4, fixed in WP A.8): a command declared in a `using (…)`
+  statement (`Using … End Using` in VB) no longer shares its parameters with a later command of the
+  same name, which made the converter fail on the file; and a parameter built in a variable and
+  added with `Parameters.Add(p)` is renamed to the converted routine's parameter too.
 - **SqlBulkCopy converts** (WP A.7): `sql2pg code` renames `SqlBulkCopy` and its companion types to
   `PostgresBulkCopy`, a class of the same shape over Npgsql's binary COPY that it adds to the
   project (C# or VB). S2P8004 is now a Warning (it was an Error) that says what differs.

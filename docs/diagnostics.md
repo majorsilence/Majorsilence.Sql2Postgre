@@ -294,7 +294,8 @@ and identity are not kept; a caller supplies every value.
   to a routine, it becomes `ARRAY(SELECT ROW(…)::type FROM it)`, through a helper variable for a
   CALL, which allows no subquery.
 - **From other SQL**, pass `ARRAY[ROW(…)::type, …]`.
-- **From application code**, pass an array of a mapped composite (S2P8003).
+- **From application code**, the converted code passes the rows as `PostgresTableValue.From(rows)`
+  with `NpgsqlDbType.Unknown` (S2P8003).
 
 ### S2P2006 SequenceTypeChanged (Info)
 
@@ -1974,17 +1975,38 @@ timeout, which surfaces in Npgsql as an `NpgsqlException` with a `TimeoutExcepti
 Test the SQLSTATE of the same PostgreSQL error (PostgreSQL manual, appendix A) or the exception
 type.
 
-### S2P8003 TableValuedParameter (Error)
+### S2P8003 TableValuedParameter (Warning or Error)
 
 `SqlDbType.Structured`, a table-valued parameter. The converted routine takes an array of the
-table type's composite type (S2P2005), so the code that builds the `DataTable` changes:
+table type's composite type (S2P2005). The converter adds `PostgresTableValue` to the project
+(`PostgresTableValue.cs` or `.vb`, in the folder of the `.csproj`/`.vbproj`, once) and, for each
+such parameter:
 
-1. Write a class with the type's columns, mapping each property to its field (`[PgName("orderreference")]`).
-2. Map the class to the type: `dataSourceBuilder.MapComposite<OrderRow>("public.orderlist")`.
-3. Pass a `OrderRow[]` as the parameter's value.
+- `SqlDbType.Structured` becomes `NpgsqlDbType.Unknown`: Npgsql sends the value as text of no
+  type, and PostgreSQL reads it as the routine's parameter type.
+- The value becomes `PostgresTableValue.From(value)`, where it is set: `Value = x` in an
+  initializer, `p.Value = x`, `Parameters.Add(…, SqlDbType.Structured).Value = x`,
+  `AddWithValue(name, x)` with the type set after, or `new SqlParameter(name, x)`. `From` writes
+  the rows of a `DataTable`, a data reader or `IDataRecord`s as the text of the composite array,
+  columns by position as SqlClient sends them.
+- `TypeName` is removed: `NpgsqlParameter` has none, and the routine's parameter gives the type.
 
-From SQL, pass `ARRAY[ROW(…)::public.orderlist, …]`. The converter does not rewrite the
-`DataTable` code itself.
+Warning: what differs from SqlClient. The table type's defaults, identity and keys are not applied
+(the composite type has none), so give every column a value; and a value is read by its column
+type's input function, from the text `From` writes.
+
+Error, where the code must change:
+
+- the converter cannot see where the value is set (the parameter comes from elsewhere): pass
+  `PostgresTableValue.From(rows)` as the value;
+- `SqlDataRecord` and `SqlMetaData` belong to SqlClient: build the rows in a `DataTable`, columns
+  in the table type's order;
+- Dapper's `AsTableValuedParameter`: Dapper sends every value with a type. Add an
+  `NpgsqlParameter` with `NpgsqlDbType.Unknown` and `PostgresTableValue.From(table)` yourself.
+
+From SQL, pass `ARRAY[ROW(…)::public.orderlist, …]`. A table-valued parameter in a text command
+must name a routine that takes it (`SELECT … FROM public.f(@ids)`): text of no type read as a
+table (`FROM @ids`) has no type to be read as.
 
 ### S2P8004 SqlBulkCopy (Warning)
 

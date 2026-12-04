@@ -206,6 +206,31 @@ public class EngineTests
             Assert.That(CodeHelpers.Source(CodeHelpers.BulkCopy, "VB"), Does.Contain("Public NotInheritable Class PostgresBulkCopy"));
         });
 
+    /// <summary>WP A.8: the table-valued parameter class, in both languages; a file with two Structured parameters needs it once.</summary>
+    [Test]
+    public void TableValuedParametersAddTheTableValueClass()
+    {
+        const string Code = """
+            using System.Data;
+            using Microsoft.Data.SqlClient;
+            class Calls
+            {
+                void Run(SqlCommand c, DataTable a, DataTable b)
+                {
+                    c.Parameters.Add("@A", SqlDbType.Structured).Value = a;
+                    c.Parameters.Add(new SqlParameter("@B", SqlDbType.Structured) { Value = b });
+                }
+            }
+            """;
+        var result = new CodeConverter(new CodeConversionOptions(new ConversionOptions())).ConvertFile("Calls.cs", Code);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Helpers, Is.EqualTo(new[] { CodeHelpers.TableValue }));
+            Assert.That(CodeHelpers.Source(CodeHelpers.TableValue, "C#"), Does.Contain("public static class PostgresTableValue"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.TableValue, "VB"), Does.Contain("Public Module PostgresTableValue"));
+        });
+    }
+
     [Test]
     public async Task CodeVerbNeedsOutOrInPlace()
     {

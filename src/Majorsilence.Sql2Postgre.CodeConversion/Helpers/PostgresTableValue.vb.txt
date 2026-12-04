@@ -1,0 +1,99 @@
+' Added by sql2pg code: table-valued parameters (SqlDbType.Structured) for PostgreSQL.
+' The converted routine takes an array of the table type's composite type. The converter made
+' each such parameter NpgsqlDbType.Unknown, so Npgsql sends the value as text of no type and
+' PostgreSQL reads it as the routine's parameter type, and wrapped the value in
+' PostgresTableValue.From, which writes the rows as that array's text. Columns go by position,
+' as SqlClient sends them. Differences from SqlClient:
+' - The table type's defaults, identity and keys are not applied: give every column a value.
+' - A value is written as text and read by the column type's input function, so it must be one
+'   PostgreSQL reads (a DateTime for a date column loses its time, as in SQL Server).
+Option Strict On
+Imports System
+Imports System.Collections.Generic
+Imports System.Data
+Imports System.Globalization
+Imports System.Text
+
+Public Module PostgresTableValue
+    ''' <summary>
+    ''' The rows of a DataTable, a data reader, or a sequence of IDataRecord, as a PostgreSQL
+    ''' array literal of row values. Nothing gives an empty array. A deleted row throws
+    ''' DeletedRowInaccessibleException, as SqlClient does.
+    ''' </summary>
+    Public Function From(rows As Object) As String
+        Dim literal As New StringBuilder("{")
+        Dim first As Boolean = True
+        Dim addRow = Sub(values As Object())
+                         If Not first Then literal.Append(","c)
+                         first = False
+                         Dim row As New StringBuilder("(")
+                         For i As Integer = 0 To values.Length - 1
+                             If i > 0 Then row.Append(","c)
+                             If values(i) IsNot Nothing AndAlso Not TypeOf values(i) Is DBNull Then row.Append(Quoted(ValueText(values(i))))
+                         Next
+                         literal.Append(Quoted(row.Append(")"c).ToString()))
+                     End Sub
+
+        If rows Is Nothing OrElse TypeOf rows Is DBNull Then
+            ' An empty array.
+        ElseIf TypeOf rows Is DataTable Then
+            For Each row As DataRow In DirectCast(rows, DataTable).Rows
+                addRow(row.ItemArray)
+            Next
+        ElseIf TypeOf rows Is IDataReader Then
+            Dim reader = DirectCast(rows, IDataReader)
+            While reader.Read()
+                addRow(RecordValues(reader))
+            End While
+        ElseIf TypeOf rows Is IEnumerable(Of IDataRecord) Then
+            For Each record In DirectCast(rows, IEnumerable(Of IDataRecord))
+                addRow(RecordValues(record))
+            Next
+        ElseIf TypeOf rows Is IEnumerable(Of DataRow) Then
+            For Each row In DirectCast(rows, IEnumerable(Of DataRow))
+                addRow(row.ItemArray)
+            Next
+        Else
+            Throw New ArgumentException($"A table-valued parameter takes a DataTable, a data reader or IDataRecords, not {rows.GetType().Name}.", NameOf(rows))
+        End If
+        Return literal.Append("}"c).ToString()
+    End Function
+
+    Private Function RecordValues(record As IDataRecord) As Object()
+        Dim result(record.FieldCount - 1) As Object
+        record.GetValues(result)
+        Return result
+    End Function
+
+    ''' <summary>A double-quoted element of a row or array literal: backslash and quote escaped.</summary>
+    Private Function Quoted(text As String) As String
+        Return """" & text.Replace("\", "\\").Replace("""", "\""") & """"
+    End Function
+
+    ''' <summary>The value as text PostgreSQL's input function for the column's type reads.</summary>
+    Private Function ValueText(value As Object) As String
+        If TypeOf value Is String Then Return DirectCast(value, String)
+        If TypeOf value Is Char Then Return DirectCast(value, Char).ToString()
+        If TypeOf value Is Boolean Then Return If(DirectCast(value, Boolean), "t", "f")
+        If TypeOf value Is DateTime Then
+            Dim d = DirectCast(value, DateTime)
+            Return If(d.TimeOfDay = TimeSpan.Zero, d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), d.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture))
+        End If
+        If TypeOf value Is DateTimeOffset Then Return DirectCast(value, DateTimeOffset).ToString("yyyy-MM-dd HH:mm:ss.FFFFFFFzzz", CultureInfo.InvariantCulture)
+        If TypeOf value Is DateOnly Then Return DirectCast(value, DateOnly).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+        If TypeOf value Is TimeOnly Then Return DirectCast(value, TimeOnly).ToString("HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture)
+        If TypeOf value Is TimeSpan Then Return DirectCast(value, TimeSpan).ToString("c", CultureInfo.InvariantCulture)
+        If TypeOf value Is Byte() Then Return "\x" & Convert.ToHexString(DirectCast(value, Byte()))
+        If TypeOf value Is Guid Then Return DirectCast(value, Guid).ToString("D")
+        If TypeOf value Is Double Then
+            Dim x = DirectCast(value, Double)
+            Return If(Double.IsNaN(x), "NaN", If(Double.IsPositiveInfinity(x), "Infinity", If(Double.IsNegativeInfinity(x), "-Infinity", x.ToString("R", CultureInfo.InvariantCulture))))
+        End If
+        If TypeOf value Is Single Then
+            Dim x = DirectCast(value, Single)
+            Return If(Single.IsNaN(x), "NaN", If(Single.IsPositiveInfinity(x), "Infinity", If(Single.IsNegativeInfinity(x), "-Infinity", x.ToString("R", CultureInfo.InvariantCulture))))
+        End If
+        If TypeOf value Is IFormattable Then Return DirectCast(value, IFormattable).ToString(Nothing, CultureInfo.InvariantCulture)
+        Return If(value.ToString(), "")
+    End Function
+End Module

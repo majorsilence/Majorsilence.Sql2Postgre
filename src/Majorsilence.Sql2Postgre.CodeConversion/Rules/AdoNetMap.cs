@@ -51,6 +51,8 @@ internal static class AdoNetMap
         ["SqlInfoMessageEventHandler"] = (DiagnosticCodes.SqlClientOnly, "PRINT/RAISERROR messages arrive through NpgsqlConnection.Notice (NoticeEventArgs.Notice), not InfoMessage."),
         ["SqlError"] = (DiagnosticCodes.SqlExceptionMember, "SqlError (one of SqlException.Errors) has no Npgsql counterpart: PostgresException carries one error with its SqlState, Detail and Hint."),
         ["SqlErrorCollection"] = (DiagnosticCodes.SqlExceptionMember, "SqlException.Errors has no Npgsql counterpart: PostgresException carries one error."),
+        ["SqlDataRecord"] = (DiagnosticCodes.TableValuedParameter, "SqlDataRecord (Microsoft.Data.SqlClient.Server) belongs to SqlClient: build the table-valued parameter's rows in a DataTable, columns in the table type's order, and pass PostgresTableValue.From(table)."),
+        ["SqlMetaData"] = (DiagnosticCodes.TableValuedParameter, "SqlMetaData (Microsoft.Data.SqlClient.Server) belongs to SqlClient: build the table-valued parameter's rows in a DataTable, columns in the table type's order, and pass PostgresTableValue.From(table)."),
         ["SqlAuthenticationMethod"] = (DiagnosticCodes.SqlClientOnly, "Azure AD / Entra authentication methods have no Npgsql enum: configure authentication in the connection string or a password provider."),
     };
 

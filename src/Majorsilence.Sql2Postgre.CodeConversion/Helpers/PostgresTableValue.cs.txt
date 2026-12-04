@@ -1,0 +1,98 @@
+// Added by sql2pg code: table-valued parameters (SqlDbType.Structured) for PostgreSQL.
+// The converted routine takes an array of the table type's composite type. The converter made
+// each such parameter NpgsqlDbType.Unknown, so Npgsql sends the value as text of no type and
+// PostgreSQL reads it as the routine's parameter type, and wrapped the value in
+// PostgresTableValue.From, which writes the rows as that array's text. Columns go by position,
+// as SqlClient sends them. Differences from SqlClient:
+// - The table type's defaults, identity and keys are not applied: give every column a value.
+// - A value is written as text and read by the column type's input function, so it must be one
+//   PostgreSQL reads (a DateTime for a date column loses its time, as in SQL Server).
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Globalization;
+using System.Text;
+
+public static class PostgresTableValue
+{
+    /// <summary>
+    /// The rows of a DataTable, a data reader, or a sequence of IDataRecord, as a PostgreSQL
+    /// array literal of row values. Null gives an empty array. A deleted row throws
+    /// DeletedRowInaccessibleException, as SqlClient does.
+    /// </summary>
+    public static string From(object? rows)
+    {
+        var array = new StringBuilder("{");
+        bool first = true;
+        void Row(IReadOnlyList<object?> values)
+        {
+            if (!first)
+                array.Append(',');
+            first = false;
+            var row = new StringBuilder("(");
+            for (int i = 0; i < values.Count; i++)
+            {
+                if (i > 0)
+                    row.Append(',');
+                if (values[i] is { } value && value is not DBNull)
+                    row.Append(Quoted(Text(value)));
+            }
+            array.Append(Quoted(row.Append(')').ToString()));
+        }
+
+        switch (rows)
+        {
+            case null or DBNull:
+                break;
+            case DataTable table:
+                foreach (DataRow row in table.Rows)
+                    Row(row.ItemArray);
+                break;
+            case IDataReader reader:
+                while (reader.Read())
+                    Row(Values(reader));
+                break;
+            case IEnumerable<IDataRecord> records:
+                foreach (var record in records)
+                    Row(Values(record));
+                break;
+            case IEnumerable<DataRow> dataRows:
+                foreach (var row in dataRows)
+                    Row(row.ItemArray);
+                break;
+            default:
+                throw new ArgumentException($"A table-valued parameter takes a DataTable, a data reader or IDataRecords, not {rows.GetType().Name}.", nameof(rows));
+        }
+        return array.Append('}').ToString();
+    }
+
+    private static object?[] Values(IDataRecord record)
+    {
+        var values = new object?[record.FieldCount];
+        record.GetValues(values!);
+        return values;
+    }
+
+    /// <summary>A double-quoted element of a row or array literal: backslash and quote escaped.</summary>
+    private static string Quoted(string text) => "\"" + text.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+
+    /// <summary>The value as text PostgreSQL's input function for the column's type reads.</summary>
+    private static string Text(object value) => value switch
+    {
+        string s => s,
+        char c => c.ToString(),
+        bool b => b ? "t" : "f",
+        DateTime d => d.TimeOfDay == TimeSpan.Zero ? d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : d.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture),
+        DateTimeOffset o => o.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFFzzz", CultureInfo.InvariantCulture),
+        DateOnly d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        TimeOnly t => t.ToString("HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture),
+        TimeSpan t => t.ToString("c", CultureInfo.InvariantCulture),
+        byte[] bytes => "\\x" + Convert.ToHexString(bytes),
+        Guid g => g.ToString("D"),
+        double x => double.IsNaN(x) ? "NaN" : double.IsPositiveInfinity(x) ? "Infinity" : double.IsNegativeInfinity(x) ? "-Infinity" : x.ToString("R", CultureInfo.InvariantCulture),
+        float x => float.IsNaN(x) ? "NaN" : float.IsPositiveInfinity(x) ? "Infinity" : float.IsNegativeInfinity(x) ? "-Infinity" : x.ToString("R", CultureInfo.InvariantCulture),
+        IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
+        _ => value.ToString() ?? "",
+    };
+}

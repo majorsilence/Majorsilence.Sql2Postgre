@@ -133,17 +133,64 @@ public sealed class AdoNetRule : ICodeRule
             if (AdoNetMap.DbTypes.TryGetValue(member, out var npgsql) && npgsql is not null)
                 Consume(access, $"NpgsqlDbType.{npgsql}", $"SqlDbType.{member} → NpgsqlDbType.{npgsql}");
             else if (member == "Structured")
-            {
-                C.Report(DiagnosticCodes.TableValuedParameter, Severity.Error, access,
-                    "SqlDbType.Structured (a table-valued parameter): the converted routine takes an array of the table type's composite type. "
-                    + "Map a class to it (dataSourceBuilder.MapComposite<T>(\"schema.type\")) and pass a T[] instead of the DataTable.");
-                Consumed.Add(access.Span);
-            }
+                Structured(access, StructuredSite(access));
             else
             {
                 C.Report(DiagnosticCodes.SqlClientOnly, Severity.Error, access, $"SqlDbType.{member} has no NpgsqlDbType counterpart.");
                 Consumed.Add(access.Span);
             }
+        }
+
+        /// <summary>Dapper's <c>AsTableValuedParameter</c>: Dapper gives every value a type, so it cannot send the rows as text of no type.</summary>
+        protected void DapperTableValuedParameter(SyntaxNode at)
+        {
+            C.Helpers.Add(CodeHelpers.TableValue);
+            C.Report(DiagnosticCodes.TableValuedParameter, Severity.Error, at,
+                "Dapper's AsTableValuedParameter: the converted routine takes an array of the table type's composite type, which PostgreSQL reads from text of no type, "
+                + "and Dapper sends every value with a type. Add the parameter yourself: an NpgsqlParameter with NpgsqlDbType.Unknown and the value PostgresTableValue.From(table) "
+                + "(in an NpgsqlCommand, or from a Dapper SqlMapper.ICustomQueryParameter). Columns go by position.");
+        }
+
+        /// <summary>Where a Structured parameter's value and TypeName are set (<see cref="TableValuedParameters"/>).</summary>
+        protected abstract TableValuedParameters.Site StructuredSite(SyntaxNode access);
+
+        private readonly HashSet<int> _wrapped = [];
+        private readonly HashSet<TextSpan> _removed = [];
+
+        /// <summary>
+        /// A table-valued parameter (WP A.8): <c>NpgsqlDbType.Unknown</c>, so Npgsql sends the value
+        /// as text of no type and the server reads it as the routine's composite array; the value
+        /// wrapped in <c>PostgresTableValue.From(…)</c>; <c>TypeName</c> removed.
+        /// </summary>
+        private void Structured(SyntaxNode access, TableValuedParameters.Site site)
+        {
+            Consume(access, "NpgsqlDbType.Unknown", "SqlDbType.Structured → NpgsqlDbType.Unknown (a table-valued parameter, sent as text)");
+            C.Helpers.Add(CodeHelpers.TableValue);
+            foreach (var value in site.Values)
+            {
+                if (!_wrapped.Add(value.SpanStart))
+                    continue;
+                C.Edit(new TextSpan(value.SpanStart, 0), CodeHelpers.TableValue + ".From(", "table-valued parameter rows as the text of a composite array");
+                C.Edit(new TextSpan(value.Span.End, 0), ")", "table-valued parameter rows as the text of a composite array");
+            }
+            foreach (var (span, name) in site.TypeNames)
+                if (_removed.Add(span))
+                {
+                    C.Edit(span, "", $"TypeName {name} removed");
+                    Consumed.Add(span);
+                }
+            string file = CodeHelpers.FileName(CodeHelpers.TableValue, C.Language.Name);
+            string typeName = site.TypeNames.Count == 0 ? ""
+                : $" TypeName ({string.Join(", ", site.TypeNames.Select(t => t.Name).Distinct())}) is removed: NpgsqlParameter has none, and the routine's parameter gives the type.";
+            if (site.Values.Count > 0)
+                C.Report(DiagnosticCodes.TableValuedParameter, Severity.Warning, access,
+                    $"SqlDbType.Structured (a table-valued parameter) becomes NpgsqlDbType.Unknown, and its value PostgresTableValue.From(…), a class the converter adds to the project ({file}): "
+                    + "the rows go as text, which PostgreSQL reads as the converted routine's array of the table type's composite type. Columns go by position, as SqlClient sends them; "
+                    + "the table type's defaults, identity and keys are not applied." + typeName);
+            else
+                C.Report(DiagnosticCodes.TableValuedParameter, Severity.Error, access,
+                    $"SqlDbType.Structured (a table-valued parameter) becomes NpgsqlDbType.Unknown, but the converter cannot see where the parameter's value is set: "
+                    + $"pass the rows (a DataTable, a data reader or IDataRecords) as PostgresTableValue.From(rows), from the class the converter adds to the project ({file})." + typeName);
         }
 
         /// <summary>The SQLSTATE test for <c>ex.Number == n</c> (or <c>!=</c>), or null for a number with no PostgreSQL counterpart.</summary>
@@ -171,6 +218,9 @@ public sealed class AdoNetRule : ICodeRule
 
     private sealed class CSharp(CodeContext context) : Walker(context)
     {
+        protected override TableValuedParameters.Site StructuredSite(SyntaxNode access) =>
+            TableValuedParameters.CSharp((CSS.MemberAccessExpressionSyntax)access, C.Text);
+
         public void Run(CSS.CompilationUnitSyntax root)
         {
             CSS.UsingDirectiveSyntax? npgsqlUsing = null;
@@ -250,6 +300,11 @@ public sealed class AdoNetRule : ICodeRule
                     ExceptionMember(id.Parent, id.Identifier.ValueText);
                     continue;
                 }
+                if (member && id.Identifier.ValueText == "AsTableValuedParameter" && C.Imports.Contains("Dapper"))
+                {
+                    DapperTableValuedParameter(id);
+                    continue;
+                }
                 if (!Imported)
                     continue;
                 if (member || initializerTarget)
@@ -288,6 +343,9 @@ public sealed class AdoNetRule : ICodeRule
 
     private sealed class VisualBasic(CodeContext context) : Walker(context)
     {
+        protected override TableValuedParameters.Site StructuredSite(SyntaxNode access) =>
+            TableValuedParameters.VisualBasic((VBS.MemberAccessExpressionSyntax)access, C.Text);
+
         public void Run(VBS.CompilationUnitSyntax root)
         {
             VBS.ImportsStatementSyntax? npgsqlImport = null;
@@ -367,6 +425,11 @@ public sealed class AdoNetRule : ICodeRule
                     && exceptionVariables.Contains(receiver.Identifier.ValueText))
                 {
                     ExceptionMember(id.Parent, Pascal(id.Identifier.ValueText));
+                    continue;
+                }
+                if (member && id.Identifier.ValueText.Equals("AsTableValuedParameter", StringComparison.OrdinalIgnoreCase) && C.Imports.Contains("Dapper"))
+                {
+                    DapperTableValuedParameter(id);
                     continue;
                 }
                 if (!Imported)

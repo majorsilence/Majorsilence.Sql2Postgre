@@ -1948,6 +1948,32 @@ converted project and renames the types to it.
   compiled and run before conversion on SQL Server and after it on PostgreSQL, with the same
   output (mappings, batches, NotifyAfter, NULLs, KeepIdentity, a data reader, a refused mapping).
 
+#### WP A.8 — Table-valued parameters from application code (M)
+
+WP 4.5 converted a routine's table-valued parameter to an array of the table type's composite
+type, and left `SqlDbType.Structured` in application code reported (S2P8003, Error): the code had
+to map a class to the composite and build an array of it. Most code builds the rows in a
+`DataTable`, so the converter now passes them unchanged, as text the server reads as the array.
+
+- **PostgresTableValue** (C# and VB, added to the project as PostgresBulkCopy is):
+  `PostgresTableValue.From(rows)` writes a `DataTable` (its rows not deleted), a data reader or a
+  sequence of `IDataRecord` as a PostgreSQL array literal of row values, columns by position as
+  SqlClient sends them. Each value is written in a form PostgreSQL's input functions read
+  whatever the column's type (invariant numbers, ISO dates and times, `\x` hex for bytes);
+  null rows give an empty array.
+- **The converter**, for each `Structured` parameter: `SqlDbType.Structured` →
+  `NpgsqlDbType.Unknown` (Npgsql sends the value as text of no type, and the server takes the
+  type from the routine's parameter); the value wrapped in `PostgresTableValue.From(…)` where it
+  is set (`Value = x` in an initializer or by assignment, `Add(…, Structured).Value = x`,
+  `AddWithValue(name, x)` with the type set after, the value constructor); `TypeName` removed,
+  since `NpgsqlParameter` has none. S2P8003 is a Warning that says what differs; it stays an
+  Error where the value cannot be found, and for `SqlDataRecord` / `SqlMetaData`, which belong to
+  SqlClient. Dapper's `AsTableValuedParameter` stays reported.
+- Tests: golden files (C#, VB); a program in C# and in VB, compiled and run before conversion on
+  SQL Server and after converting the database and the code on PostgreSQL, with the same output
+  (a procedure and a function taking table types; NULLs, empty strings, quotes and backslashes,
+  dates, decimals, a deleted row, an empty table, a data reader).
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

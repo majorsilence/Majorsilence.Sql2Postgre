@@ -70,6 +70,7 @@ What was done and measured, as it lands. The plan is in
 - WP 4.3 — xml methods (value, exist, query over XMLTABLE; nodes() in CROSS/OUTER APPLY; XQuery prolog namespaces and default element namespace to XPath 1.0 prefixes; modify() S2P3040, XQuery beyond XPath 1.0 S2P3041), plus CONVERT reading year-first strings under other date styles as SQL Server does; 1 golden file, 7 xml both-engines cases, 5 new CONVERT cases. Corpus: 0 apply / copy / verify failures on all six databases; 8 new AdventureWorks agreement queries over its XML views, all at 100; AdventureWorks views 20 converted, 0 Manual (was 8 Manual). AdventureWorks' S2P3001 left is hierarchyid (WP 4.4), CONTAINSTABLE (WP 4.7) and a UDF in a computed column.
 - WP 4.2 — system-versioned temporal tables (period and history in both readers; period and history row triggers; FOR SYSTEM_TIME in all five forms over both tables; SYSTEM_VERSIONING and PERIOD switches in routines; S2P2020, S2P4014, S2P5075); 1 golden file and a both-engines run of updates, deletes, every FOR SYSTEM_TIME form and a load around switched-off versioning. Corpus: 0 apply / copy / verify failures and no S2P9001 on all six databases. WideWorldImporters: 17 temporal tables converted, 37 FOR SYSTEM_TIME reads translated, S2P5070 85 → 17 (DROP TRIGGER of dynamically made triggers), Manual procedures 31 → 24.
 - WP 4.1 — DDL inside routines (index DDL, NOCHECK/CHECK CONSTRAINT, ADD/DROP of columns and constraints, ALTER COLUMN, DROP PROCEDURE/FUNCTION → DROP ROUTINE; S2P5071–S2P5074); 1 golden file and a both-engines run of three procedures, each run twice. Corpus: 0 apply / copy / verify failures and no S2P9001 on all six databases; the compile scan now fails on S2P9001 and breaks S2P5070 down by statement. S2P5070: WideWorldImportersDW 37 → 0, WideWorldImporters 105 → 85. The 85 left are 68 temporal-table statements (WP 4.2) and 17 DROP TRIGGER of triggers made by dynamic SQL. Manual procedures are unchanged, because their other errors remain: dynamic DDL in WideWorldImporters, and catalog functions in WideWorldImportersDW (WP 4.10).
+- WP A.8 — Table-valued parameters from application code (`SqlDbType.Structured` → `NpgsqlDbType.Unknown`, the value wrapped in `PostgresTableValue.From(…)` where it is set, `TypeName` removed; `PostgresTableValue`, C# and VB, written once per project folder, writes a `DataTable`, data reader or `IDataRecord`s as the text of the routine's composite array; S2P8003 a Warning, an Error where the value cannot be seen, for `SqlDataRecord` / `SqlMetaData` and for Dapper's `AsTableValuedParameter`; two fixes to WP A.4's stored procedure calls, below); 2 golden files added, 1 changed; 1 engine test; a C# and a VB program run before conversion on SQL Server and after converting the database and the code on PostgreSQL with the same output (3 cases). Unit: 664. Code-conversion integration: 13 of 13 on 18; with WP 4.5's TVP test, 14 of 14 on 15 and on 19. The corpus does not run the code converter, which is all this WP changes.
 - WP A.7 — SqlBulkCopy over binary COPY (`SqlBulkCopy` and its companion types renamed to `PostgresBulkCopy`, a class of the same shape over Npgsql's `BeginBinaryImport` that `sql2pg code` writes once per project folder in C# or VB; mappings by name or ordinal, batches, `NotifyAfter`, `KeepIdentity` with the identity continued, a `DataTable`, `DataRow[]` or data reader; S2P8004 is a Warning that says what differs); 2 golden files added, 1 changed; 2 engine tests; a C# and a VB program run before conversion on SQL Server and after it on PostgreSQL with the same output (3 cases, on 15, 18 and 19). Unit: 661. Code-conversion integration on 18: 10 of 10.
 - WP A.6 — Entity Framework Core (UseNpgsql, column types, default and computed SQL, identity, SQL Server-only calls removed, naming loop in OnModelCreating, EF.Functions and migrations reported, project file package swap); 4 golden files and a both-engines DbContext run. Stage A complete: the C# and VB samples give the same output on PostgreSQL after conversion.
 - WP A.5 — Dapper and Dapper.Contrib (`[Table]` names, S2P8030/S2P8031); 2 golden files and a both-engines run of Dapper queries, a procedure call and Contrib CRUD.
@@ -387,6 +388,17 @@ truncation, real against exact numbers, real-to-numeric casts, windowed AVG of d
   with lower-case converted names, PascalCase entities fail on Insert ("column "Name" … does
   not exist"). Contrib has no column mapping and no public way to add an adapter, so this is
   reported (S2P8030) rather than fixed.
+- WP A.8 departs from the plan (WP 4.5's application-code item) in these places:
+  - No record class and no `MapComposite<T>`: the rows are sent as text of no type
+    (`NpgsqlDbType.Unknown`), which the server reads as the routine's parameter type, so the code
+    that fills the `DataTable` stays as it is.
+  - Dapper's `AsTableValuedParameter` is still reported: Dapper sends every value with a type.
+  - It fixes two faults in WP A.4's stored procedure calls that a TVP program showed:
+    - a command declared in `using (var c = …) { }` took the whole method as its scope, so a later
+      command of the same name had its parameters renamed twice and the converter failed on the
+      file (S2P9001); the scope is now the using statement (`Using` block in VB);
+    - a parameter built in a variable and added with `Parameters.Add(p)` was not renamed, so the
+      CALL named it as written (`"Ids"`) and PostgreSQL found no such procedure.
 - WP A.6 departs from the plan in these places:
   - `ToTable`, `HasColumnName`, `[Table]` and `[Column]` names are not rewritten one by one.
     The naming loop at the end of OnModelCreating lower-cases every name the model ends up with,
@@ -895,6 +907,15 @@ truncation, real against exact numbers, real-to-numeric casts, windowed AVG of d
     gives `?` in SQL Server; the translation keeps the characters, and hashing or converting the
     result to bytes fails (`to_codepage`, SQLSTATE 22P05) rather than hashing different bytes.
 
+- WP A.8 findings (Microsoft.Data.SqlClient, SQL Server 2022; Npgsql 10; PostgreSQL 15–19):
+  - SqlClient refuses a `DataTable` with a deleted row: `DeletedRowInaccessibleException` when the
+    command runs. `PostgresTableValue.From` reads the rows the same way, so it throws the same.
+  - In a text command (`SELECT … FROM dbo.f(@ids)`) SqlClient requires `TypeName` ("The table
+    type parameter '@Ids' must have a valid type name"); for a stored procedure it does not.
+  - Npgsql's `NpgsqlDbType.Unknown` sends the value's text with no type (OID 0); PostgreSQL
+    resolves it to the routine's parameter type in `CALL p(x => $1)` and `f($1)`, and reads an
+    array of row literals (`{"(\"a\",\"\",)"}`) with the composite's input function: an unquoted
+    empty field is NULL, `""` an empty string.
 - WP A.7 findings (Microsoft.Data.SqlClient, SQL Server 2022; Npgsql 10):
   - SqlBulkCopy refuses mappings that name some source columns and give the ordinals of others
     ("Mappings must be either all name or all ordinal based."), and the same on the destination

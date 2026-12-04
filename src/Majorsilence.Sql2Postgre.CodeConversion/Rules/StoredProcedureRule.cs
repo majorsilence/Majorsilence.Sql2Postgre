@@ -48,6 +48,7 @@ public sealed class StoredProcedureRule : ICodeRule
             return;
         var procedures = new Procedures(context.Options);
         var seenDirections = new HashSet<int>();
+        var renamed = new HashSet<int>();
         foreach (var site in sites)
         {
             if (procedures.Resolve(site.Value) is not { } target)
@@ -70,7 +71,7 @@ public sealed class StoredProcedureRule : ICodeRule
                     Name(context, site, $"SELECT * FROM {target.Name.Qualified}({string.Join(", ", args)})");
                     foreach (var marker in site.Markers)
                         context.Edit(marker, "CommandType.Text", "a procedure converted to a function is read with SELECT");
-                    RenameParameters(context, site, shape);
+                    RenameParameters(context, site, renamed, shape);
                     break;
                 case { Cursors.Count: > 0 } shape:
                     Name(context, site, target.Name.Qualified);
@@ -79,7 +80,7 @@ public sealed class StoredProcedureRule : ICodeRule
                     break;
                 default:
                     Name(context, site, target.Name.Qualified);
-                    RenameParameters(context, site, target.Shape);
+                    RenameParameters(context, site, renamed, target.Shape);
                     if (site.Parameters is null)
                         context.Report(DiagnosticCodes.ProcedureShapeUnknown, Severity.Warning, site.Name,
                             $"The parameters passed to {site.Value} cannot be seen here: Npgsql names CALL arguments after the parameters exactly, so they must be named as the converted procedure's ({string.Join(", ", target.Shape.Parameters.Select(p => p.PgName))}).");
@@ -96,14 +97,18 @@ public sealed class StoredProcedureRule : ICodeRule
         c.Edit(site.Name, c.Language.StringLiteral(text, site.Name), "stored procedure call");
 
     /// <summary>The parameters the code passes, renamed to the converted routine's parameter names.</summary>
-    private static void RenameParameters(CodeContext c, Site site, Translation.Sql.ProcedureShape shape)
+    private static void RenameParameters(CodeContext c, Site site, HashSet<int> renamed, Translation.Sql.ProcedureShape shape)
     {
         bool cs = c.Root is CSS.CompilationUnitSyntax;
         foreach (var passed in site.Parameters ?? [])
         {
+            // A parameter two calls' scopes both see is renamed once, by the first.
+            if (renamed.Contains(passed.Node.SpanStart))
+                continue;
             if (shape.Parameters.FirstOrDefault(p => p.SourceName.Equals(passed.Name, StringComparison.OrdinalIgnoreCase)) is not { } parameter
                 || parameter.PgName == passed.Name)
                 continue;
+            renamed.Add(passed.Node.SpanStart);
             string pg = parameter.PgName;
             string identifier = cs ? (CS.SyntaxFacts.GetKeywordKind(pg) != CS.SyntaxKind.None ? "@" + pg : pg)
                 : (VB.SyntaxFacts.GetKeywordKind(pg) != VB.SyntaxKind.None ? $"[{pg}]" : pg);
@@ -147,7 +152,10 @@ public sealed class StoredProcedureRule : ICodeRule
             foreach (var marker in root.DescendantNodes().OfType<CSS.AssignmentExpressionSyntax>().Where(a => IsStoredProcedure(a.Right.ToString())
                          && (a.Left is CSS.IdentifierNameSyntax { Identifier.ValueText: "CommandType" } || a.Left is CSS.MemberAccessExpressionSyntax { Name.Identifier.ValueText: "CommandType" })))
             {
-                var scope = (SyntaxNode?)marker.FirstAncestorOrSelf<CSS.BlockSyntax>() ?? root;
+                // A command declared by a using statement lives in that statement; otherwise in its block.
+                var scope = marker.FirstAncestorOrSelf<CSS.UsingStatementSyntax>() is { Declaration: { } declared } usingStatement && declared.Span.Contains(marker.Span)
+                    ? usingStatement
+                    : (SyntaxNode?)marker.FirstAncestorOrSelf<CSS.BlockSyntax>() ?? root;
                 string? variable = null;
                 SyntaxNode? name = null;
                 if (marker.Parent is CSS.InitializerExpressionSyntax { Parent: CSS.BaseObjectCreationExpressionSyntax creation })
@@ -216,6 +224,10 @@ public sealed class StoredProcedureRule : ICodeRule
                     || v.Identifier.ValueText != variable || call.ArgumentList.Arguments.Count == 0)
                     continue;
                 var first = call.ArgumentList.Arguments[0].Expression;
+                // Add(p): the parameter a variable holds, as it was created.
+                if (first is CSS.IdentifierNameSyntax held
+                    && scope.DescendantNodes().OfType<CSS.VariableDeclaratorSyntax>().FirstOrDefault(d => d.Identifier.ValueText == held.Identifier.ValueText)?.Initializer?.Value is CSS.BaseObjectCreationExpressionSyntax created)
+                    first = created;
                 if (first is CSS.BaseObjectCreationExpressionSyntax { ArgumentList.Arguments: [var p, ..] })
                     first = p.Expression;
                 if (first is CSS.LiteralExpressionSyntax literal && literal.IsKind(CS.SyntaxKind.StringLiteralExpression))
@@ -267,7 +279,10 @@ public sealed class StoredProcedureRule : ICodeRule
             }).Where(x => x.Marker is not null).ToList();
             foreach (var (marker, variable, creation) in markers)
             {
-                var scope = (SyntaxNode?)marker.FirstAncestorOrSelf<VBS.MethodBlockBaseSyntax>() ?? root;
+                // A command declared by a Using block lives in that block; otherwise in its method.
+                var scope = marker.FirstAncestorOrSelf<VBS.UsingStatementSyntax>() is { Parent: VBS.UsingBlockSyntax usingBlock }
+                    ? usingBlock
+                    : (SyntaxNode?)marker.FirstAncestorOrSelf<VBS.MethodBlockBaseSyntax>() ?? root;
                 SyntaxNode? name = creation?.ArgumentList?.Arguments.OfType<VBS.SimpleArgumentSyntax>().FirstOrDefault()?.Expression
                                    ?? (variable is null ? null : CommandText(scope, variable));
                 if (name is null || Literal(name, root) is not { } literal)
@@ -321,6 +336,11 @@ public sealed class StoredProcedureRule : ICodeRule
                     || !parameters.Equals("Parameters", StringComparison.OrdinalIgnoreCase) || !v.Identifier.ValueText.Equals(variable, StringComparison.OrdinalIgnoreCase))
                     continue;
                 var first = (call.ArgumentList?.Arguments.FirstOrDefault() as VBS.SimpleArgumentSyntax)?.Expression;
+                // Add(p): the parameter a variable holds, as it was created.
+                if (first is VBS.IdentifierNameSyntax held
+                    && scope.DescendantNodes().OfType<VBS.VariableDeclaratorSyntax>().FirstOrDefault(d => d.Names.Any(n => n.Identifier.ValueText.Equals(held.Identifier.ValueText, StringComparison.OrdinalIgnoreCase))) is { } declarator
+                    && (declarator.Initializer?.Value ?? (declarator.AsClause as VBS.AsNewClauseSyntax)?.NewExpression) is VBS.ObjectCreationExpressionSyntax created)
+                    first = created;
                 if (first is VBS.ObjectCreationExpressionSyntax { ArgumentList.Arguments: [VBS.SimpleArgumentSyntax p, ..] })
                     first = p.Expression;
                 if (first is VBS.LiteralExpressionSyntax literal && literal.IsKind(VB.SyntaxKind.StringLiteralExpression))
