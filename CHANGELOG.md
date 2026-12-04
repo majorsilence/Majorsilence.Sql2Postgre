@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The data-load simulation on SQL Server too** (WP 4.30): a corpus test runs WideWorldImporters'
+  data-load simulation on both engines from the same backup (three days, the same arguments) and
+  compares what it adds: each count within half to twice SQL Server's (the simulation is random),
+  and the same business rules on both.
+  - Fixed: the test containers' SQL Server is capped at 3 GB (`MSSQL_MEMORY_LIMIT_MB`). Uncapped,
+    the simulation filled Docker Desktop's VM, which stopped with every container in it; that was
+    the test-host crash WP 4.28 could not explain.
 - **SQL Server Audit over pgaudit** (WP 4.29, `pgaudit` approved as a permitted extension):
   `CREATE` / `ALTER` / `DROP SERVER AUDIT`, `SERVER AUDIT SPECIFICATION` and `DATABASE AUDIT
   SPECIFICATION` in a routine or its dynamic SQL convert, so WideWorldImporters'

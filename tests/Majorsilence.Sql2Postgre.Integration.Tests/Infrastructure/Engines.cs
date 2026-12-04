@@ -13,6 +13,17 @@ public static class Engines
 {
     public const string SqlServerImage = "mcr.microsoft.com/mssql/server:2022-latest";
 
+    /// <summary>
+    /// SQL Server sizes its memory from what the machine has, and memory-optimized tables grow
+    /// with no limit. Unlimited, WideWorldImporters' data-load simulation filled Docker Desktop's
+    /// VM, which stopped (with every container in it) and took the test host down. Capped, SQL
+    /// Server stays inside it (the simulation peaks at about 1.7 GB).
+    /// </summary>
+    public const string SqlServerMemoryLimitMb = "3072";
+
+    private static MsSqlBuilder SqlServerBuilder(string image) =>
+        new MsSqlBuilder(image).WithEnvironment("MSSQL_MEMORY_LIMIT_MB", SqlServerMemoryLimitMb);
+
     public static string PostgresVersion =>
         Environment.GetEnvironmentVariable("SQL2PG_PG_VERSION") is { Length: > 0 } v ? v : "18";
 
@@ -52,7 +63,7 @@ public static class Engines
         try
         {
             string image = await BuildAsync("mssql-fts", "sql2pg-mssql-fts:2022", new Dictionary<string, string>());
-            var container = new MsSqlBuilder(image).Build();
+            var container = SqlServerBuilder(image).Build();
             await container.StartAsync();
             return (container, null);
         }
@@ -231,7 +242,7 @@ public static class Engines
         PostgreSqlContainer? pg = null;
         try
         {
-            sql = new MsSqlBuilder(SqlServerImage).Build();
+            sql = SqlServerBuilder(SqlServerImage).Build();
             pg = new PostgreSqlBuilder($"postgres:{PostgresVersion}").Build();
             await Task.WhenAll(sql.StartAsync(), pg.StartAsync());
             return new State(sql, pg, null);

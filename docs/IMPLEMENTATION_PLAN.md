@@ -1848,6 +1848,28 @@ audits). With `pgaudit` enabled they convert, so the sample is Manual 0.
   audits, and the server log shows what pgaudit logged; a corpus scan of WideWorldImporters with
   `pgaudit`.
 
+#### WP 4.30 — The data-load simulation on SQL Server too (S)
+
+WP 4.28 ran WideWorldImporters' data-load simulation on PostgreSQL only: running the original
+procedures in the SQL Server container stopped the test host, and the cause was not found.
+
+- **Cause.** Docker Desktop's VM (8 GB here, shared by every container) stopped, with every
+  container in it. SQL Server sizes its memory from what the machine has, and the simulation
+  writes to memory-optimized tables; SQL Server's own log shows no error before the stop. The test
+  containers now cap SQL Server at 3 GB (`MSSQL_MEMORY_LIMIT_MB`); the simulation peaks at about
+  1.7 GB. Each row written to a memory-optimized table is a commit that waits on the disk, which
+  took hours on Docker Desktop: the test sets `DELAYED_DURABILITY = FORCED` (when the log reaches
+  the disk, not what is written), and three days take about a minute.
+- **Comparison.** A corpus test restores WideWorldImporters into a database of its own, migrates
+  it, and runs `Configuration_ApplyDataLoadSimulationProcedures` and
+  `DailyProcessToCreateHistory` for 2016-06-01 to 06-03 (60 orders a day) on both engines. The
+  simulation draws customers, items and quantities at random, so the rows differ: each count
+  (orders, order days, lines, invoices, invoice lines, customer and stock transactions, purchase
+  orders) from the converted procedures must be within half to twice SQL Server's, and both must
+  keep the same rules (every order and invoice has lines, every invoice a customer transaction, no
+  bad quantities, no negative stock, nothing after the last day). The counts go to
+  `tests/corpus/results/`.
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package
