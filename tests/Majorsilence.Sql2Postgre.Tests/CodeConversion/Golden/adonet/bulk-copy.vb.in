@@ -1,0 +1,17 @@
+Imports System.Data
+Imports Microsoft.Data.SqlClient
+
+Public Class Loader
+    Public Sub Load(connectionString As String, rows As DataTable)
+        Using bulk As New SqlBulkCopy(connectionString, SqlBulkCopyOptions.TableLock)
+            bulk.DestinationTableName = "dbo.Item"
+            bulk.ColumnMappings.Add("Name", "Name")
+            AddHandler bulk.SqlRowsCopied, New SqlRowsCopiedEventHandler(AddressOf OnCopied)
+            bulk.WriteToServer(rows)
+        End Using
+    End Sub
+
+    Private Sub OnCopied(sender As Object, e As SqlRowsCopiedEventArgs)
+        Console.WriteLine(e.RowsCopied)
+    End Sub
+End Class

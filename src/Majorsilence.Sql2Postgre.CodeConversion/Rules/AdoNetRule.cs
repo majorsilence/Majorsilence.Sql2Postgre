@@ -94,6 +94,15 @@ public sealed class AdoNetRule : ICodeRule
                 C.Edit(identifier, "NpgsqlDbType", "SqlDbType → NpgsqlDbType");
                 UsesDbType = true;
             }
+            else if (AdoNetMap.BulkCopyTypes.TryGetValue(name, out var bulk))
+            {
+                C.Edit(identifier, bulk, $"{name} → {bulk}");
+                if (C.Helpers.Add(CodeHelpers.BulkCopy))
+                    C.Report(DiagnosticCodes.SqlBulkCopy, Severity.Warning, identifier,
+                        $"SqlBulkCopy becomes PostgresBulkCopy, a class the converter adds to the project ({CodeHelpers.FileName(CodeHelpers.BulkCopy, C.Language.Name)}) "
+                        + "with the same members over Npgsql's binary COPY. Unlike SqlBulkCopy, COPY checks constraints and fires triggers whatever the options say, "
+                        + "and writes NULL as NULL where SqlBulkCopy without KeepNulls writes the column's default.");
+            }
             else if (AdoNetMap.Unsupported.TryGetValue(name, out var why))
                 C.Report(why.Code, Severity.Error, identifier, why.Why);
             else if (AdoNetMap.SqlTypes.Contains(name) && C.Imports.Contains("System.Data.SqlTypes"))

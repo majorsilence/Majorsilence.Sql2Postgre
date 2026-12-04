@@ -7,6 +7,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- WithCulture: ".cs" in PostgresBulkCopy.cs.txt is not Czech. -->
+    <EmbeddedResource Include="Helpers/*.txt" LogicalName="Majorsilence.Sql2Postgre.CodeConversion.Helpers.%(Filename)%(Extension)" WithCulture="false" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="Microsoft.CodeAnalysis.VisualBasic" />
   </ItemGroup>

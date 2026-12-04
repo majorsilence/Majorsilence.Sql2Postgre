@@ -23,6 +23,9 @@ public sealed class CodeContext(string path, ICodeLanguage language, SyntaxTree 
     public List<CodeEdit> Edits { get; } = [];
     public List<Diagnostic> Diagnostics { get; } = [];
 
+    /// <summary>The helper classes (<see cref="CodeHelpers"/>) the converted file uses, which the project must get.</summary>
+    public SortedSet<string> Helpers { get; } = new(StringComparer.Ordinal);
+
     /// <summary>The namespaces the file imports.</summary>
     public IReadOnlyList<string> Imports => _imports ??= Language.Imports(Root);
     private IReadOnlyList<string>? _imports;
@@ -77,7 +80,10 @@ public sealed class CodeConverter(CodeConversionOptions options, IReadOnlyList<I
             foreach (var rule in _rules)
                 rule.Apply(context);
             string converted = EditEngine.Apply(text, context.Edits);
-            return new CodeFileResult(relativePath, language.Name, converted, context.Edits.ToList(), context.Diagnostics.ToList());
+            return new CodeFileResult(relativePath, language.Name, converted, context.Edits.ToList(), context.Diagnostics.ToList())
+            {
+                Helpers = context.Helpers.ToList(),
+            };
         }
         catch (Exception ex) when (ex is OverlappingEditsException or InvalidOperationException or ArgumentException)
         {

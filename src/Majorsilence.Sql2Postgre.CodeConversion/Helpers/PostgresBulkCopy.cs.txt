@@ -1,0 +1,341 @@
+// Added by sql2pg code: SqlBulkCopy over Npgsql's binary COPY (COPY … FROM STDIN (FORMAT BINARY)).
+// The converter rewrote SqlBulkCopy and its companion types to the ones below, which keep the
+// members applications use. Differences from SqlBulkCopy:
+// - COPY checks constraints and fires triggers whatever the options say (SqlBulkCopy does neither
+//   unless CheckConstraints or FireTriggers is given).
+// - A NULL is written as NULL even without KeepNulls (SqlBulkCopy writes the column's default).
+// - TableLock, UseInternalTransaction and the streaming and encryption options change nothing.
+// - Setting Abort in SqlRowsCopied throws OperationCanceledException (SqlClient's
+//   OperationAbortedException cannot be created outside it).
+// Names are matched to the converted table's: the destination as given, else without brackets,
+// in lower case, and with dbo read as public; a column by name ignoring case and underscores.
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Data;
+using System.Data.Common;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+
+[Flags]
+public enum PostgresBulkCopyOptions
+{
+    Default = 0,
+    KeepIdentity = 1,
+    CheckConstraints = 2,
+    TableLock = 4,
+    KeepNulls = 8,
+    FireTriggers = 16,
+    UseInternalTransaction = 32,
+    AllowEncryptedValueModifications = 64,
+}
+
+public sealed class PostgresBulkCopyColumnMapping
+{
+    public PostgresBulkCopyColumnMapping() { }
+    public PostgresBulkCopyColumnMapping(string sourceColumn, string destinationColumn) { SourceColumn = sourceColumn; DestinationColumn = destinationColumn; }
+    public PostgresBulkCopyColumnMapping(int sourceColumnOrdinal, int destinationOrdinal) { SourceOrdinal = sourceColumnOrdinal; DestinationOrdinal = destinationOrdinal; }
+    public PostgresBulkCopyColumnMapping(string sourceColumn, int destinationOrdinal) { SourceColumn = sourceColumn; DestinationOrdinal = destinationOrdinal; }
+    public PostgresBulkCopyColumnMapping(int sourceColumnOrdinal, string destinationColumn) { SourceOrdinal = sourceColumnOrdinal; DestinationColumn = destinationColumn; }
+
+    public string? SourceColumn { get; set; }
+    public int SourceOrdinal { get; set; } = -1;
+    public string? DestinationColumn { get; set; }
+    public int DestinationOrdinal { get; set; } = -1;
+}
+
+public sealed class PostgresBulkCopyColumnMappingCollection : Collection<PostgresBulkCopyColumnMapping>
+{
+    public new PostgresBulkCopyColumnMapping Add(PostgresBulkCopyColumnMapping mapping) { base.Add(mapping); return mapping; }
+    public PostgresBulkCopyColumnMapping Add(string sourceColumn, string destinationColumn) => Add(new PostgresBulkCopyColumnMapping(sourceColumn, destinationColumn));
+    public PostgresBulkCopyColumnMapping Add(int sourceColumnOrdinal, int destinationOrdinal) => Add(new PostgresBulkCopyColumnMapping(sourceColumnOrdinal, destinationOrdinal));
+    public PostgresBulkCopyColumnMapping Add(string sourceColumn, int destinationOrdinal) => Add(new PostgresBulkCopyColumnMapping(sourceColumn, destinationOrdinal));
+    public PostgresBulkCopyColumnMapping Add(int sourceColumnOrdinal, string destinationColumn) => Add(new PostgresBulkCopyColumnMapping(sourceColumnOrdinal, destinationColumn));
+}
+
+public sealed class PostgresRowsCopiedEventArgs : EventArgs
+{
+    public PostgresRowsCopiedEventArgs(long rowsCopied) { RowsCopied = rowsCopied; }
+    public long RowsCopied { get; }
+    public bool Abort { get; set; }
+}
+
+public delegate void PostgresRowsCopiedEventHandler(object sender, PostgresRowsCopiedEventArgs e);
+
+public sealed class PostgresBulkCopy : IDisposable, IAsyncDisposable
+{
+    private readonly NpgsqlConnection _connection;
+    private readonly NpgsqlTransaction? _transaction;
+    private readonly PostgresBulkCopyOptions _options;
+    private readonly bool _ownsConnection;
+
+    public PostgresBulkCopy(NpgsqlConnection connection) : this(connection, PostgresBulkCopyOptions.Default, null) { }
+
+    public PostgresBulkCopy(NpgsqlConnection connection, PostgresBulkCopyOptions copyOptions, NpgsqlTransaction? externalTransaction)
+    {
+        _connection = connection;
+        _options = copyOptions;
+        _transaction = externalTransaction;
+    }
+
+    public PostgresBulkCopy(string connectionString) : this(connectionString, PostgresBulkCopyOptions.Default) { }
+
+    public PostgresBulkCopy(string connectionString, PostgresBulkCopyOptions copyOptions)
+    {
+        _connection = new NpgsqlConnection(connectionString);
+        _options = copyOptions;
+        _ownsConnection = true;
+    }
+
+    public string DestinationTableName { get; set; } = "";
+    public int BatchSize { get; set; }
+    public int BulkCopyTimeout { get; set; } = 30;
+    public int NotifyAfter { get; set; }
+    public bool EnableStreaming { get; set; }
+    public PostgresBulkCopyColumnMappingCollection ColumnMappings { get; } = new();
+    public event PostgresRowsCopiedEventHandler? SqlRowsCopied;
+
+    /// <summary>The rows written by the last WriteToServer.</summary>
+    public int RowsCopied { get; private set; }
+
+    public void WriteToServer(DataTable table) => WriteToServer(table, 0);
+
+    public void WriteToServer(DataTable table, DataRowState rowState) =>
+        Copy(Columns(table), Rows(table.Rows.Cast<DataRow>(), rowState), CancellationToken.None).GetAwaiter().GetResult();
+
+    public void WriteToServer(DataRow[] rows) =>
+        Copy(rows.Length == 0 ? Array.Empty<string>() : Columns(rows[0].Table), Rows(rows, 0), CancellationToken.None).GetAwaiter().GetResult();
+
+    public void WriteToServer(IDataReader reader) => Copy(Columns(reader), Rows(reader), CancellationToken.None).GetAwaiter().GetResult();
+
+    public void WriteToServer(DbDataReader reader) => WriteToServer((IDataReader)reader);
+
+    public Task WriteToServerAsync(DataTable table, CancellationToken cancellationToken = default) =>
+        Copy(Columns(table), Rows(table.Rows.Cast<DataRow>(), 0), cancellationToken);
+
+    public Task WriteToServerAsync(DataTable table, DataRowState rowState, CancellationToken cancellationToken = default) =>
+        Copy(Columns(table), Rows(table.Rows.Cast<DataRow>(), rowState), cancellationToken);
+
+    public Task WriteToServerAsync(DataRow[] rows, CancellationToken cancellationToken = default) =>
+        Copy(rows.Length == 0 ? Array.Empty<string>() : Columns(rows[0].Table), Rows(rows, 0), cancellationToken);
+
+    public Task WriteToServerAsync(IDataReader reader, CancellationToken cancellationToken = default) => Copy(Columns(reader), Rows(reader), cancellationToken);
+
+    public Task WriteToServerAsync(DbDataReader reader, CancellationToken cancellationToken = default) => WriteToServerAsync((IDataReader)reader, cancellationToken);
+
+    public void Close() => Dispose();
+
+    public void Dispose()
+    {
+        if (_ownsConnection)
+            _connection.Dispose();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_ownsConnection)
+            await _connection.DisposeAsync().ConfigureAwait(false);
+    }
+
+    private static IReadOnlyList<string> Columns(DataTable table) => table.Columns.Cast<DataColumn>().Select(c => c.ColumnName).ToList();
+
+    private static IReadOnlyList<string> Columns(IDataReader reader) => Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToList();
+
+    private static IEnumerable<object?[]> Rows(IEnumerable<DataRow> rows, DataRowState state)
+    {
+        foreach (var row in rows)
+            if (state == 0 || row.RowState == state)
+                yield return row.ItemArray;
+    }
+
+    private static IEnumerable<object?[]> Rows(IDataReader reader)
+    {
+        while (reader.Read())
+        {
+            var values = new object?[reader.FieldCount];
+            reader.GetValues(values!);
+            yield return values;
+        }
+    }
+
+    private sealed record Target(string Name, string Type, bool Identity, bool Generated);
+
+    private async Task Copy(IReadOnlyList<string> sourceColumns, IEnumerable<object?[]> rows, CancellationToken ct)
+    {
+        if (_connection.State != ConnectionState.Open)
+            await _connection.OpenAsync(ct).ConfigureAwait(false);
+        string table = await TableAsync(ct).ConfigureAwait(false);
+        var targets = await TargetsAsync(table, ct).ConfigureAwait(false);
+        var pairs = Pairs(sourceColumns, targets);
+        if (!_options.HasFlag(PostgresBulkCopyOptions.KeepIdentity))
+            pairs = pairs.Where(p => !p.Target.Identity).ToList();
+        if (pairs.Count == 0)
+            throw new InvalidOperationException($"No column of the source is copied to {table}.");
+        string copy = $"COPY {table} ({string.Join(", ", pairs.Select(p => Quote(p.Target.Name)))}) FROM STDIN (FORMAT BINARY)";
+
+        RowsCopied = 0;
+        NpgsqlBinaryImporter? importer = null;
+        int inBatch = 0;
+        try
+        {
+            foreach (var row in rows)
+            {
+                if (importer is null)
+                {
+                    importer = await _connection.BeginBinaryImportAsync(copy, ct).ConfigureAwait(false);
+                    importer.Timeout = BulkCopyTimeout <= 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(BulkCopyTimeout);
+                }
+                await importer.StartRowAsync(ct).ConfigureAwait(false);
+                foreach (var (source, target) in pairs)
+                {
+                    object? value = source < row.Length ? row[source] : null;
+                    if (value is null || value is DBNull)
+                        await importer.WriteNullAsync(ct).ConfigureAwait(false);
+                    else
+                        await importer.WriteAsync(value, target.Type, ct).ConfigureAwait(false);
+                }
+                RowsCopied++;
+                if (BatchSize > 0 && ++inBatch == BatchSize)
+                {
+                    await importer.CompleteAsync(ct).ConfigureAwait(false);
+                    await importer.DisposeAsync().ConfigureAwait(false);
+                    importer = null;
+                    inBatch = 0;
+                }
+                if (NotifyAfter > 0 && RowsCopied % NotifyAfter == 0 && SqlRowsCopied is { } notify)
+                {
+                    var e = new PostgresRowsCopiedEventArgs(RowsCopied);
+                    notify(this, e);
+                    if (e.Abort)
+                        throw new OperationCanceledException("The bulk copy was aborted (SqlRowsCopied set Abort).");
+                }
+            }
+            if (importer is not null)
+                await importer.CompleteAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (importer is not null)
+                await importer.DisposeAsync().ConfigureAwait(false);
+        }
+
+        // Identity values written by hand: the sequence continues after them, as SQL Server's identity does.
+        foreach (var (_, target) in pairs.Where(p => p.Target.Identity))
+        {
+            if (await ScalarAsync("SELECT pg_get_serial_sequence(@t, @c)", ct, ("t", table), ("c", target.Name)).ConfigureAwait(false) is not string sequence)
+                continue;
+            await ExecuteAsync($"SELECT setval(CAST(@s AS regclass), m) FROM (SELECT max({Quote(target.Name)})::bigint AS m FROM {table}) AS x "
+                + $"WHERE m IS NOT NULL AND m >= (SELECT last_value FROM {sequence})", ct, ("s", sequence)).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The destination table, as PostgreSQL names it.</summary>
+    private async Task<string> TableAsync(CancellationToken ct)
+    {
+        string name = DestinationTableName.Trim();
+        var parts = name.Split('.').Select(p => p.Trim().Trim('[', ']', '"')).ToList();
+        var candidates = new List<string> { name };
+        if (parts.Count == 2)
+        {
+            candidates.Add(Quote(parts[0]) + "." + Quote(parts[1]));
+            candidates.Add(Quote(parts[0].ToLowerInvariant()) + "." + Quote(parts[1].ToLowerInvariant()));
+            if (parts[0].Equals("dbo", StringComparison.OrdinalIgnoreCase))
+                candidates.Add("public." + Quote(parts[1].ToLowerInvariant()));
+        }
+        else if (parts.Count == 1)
+        {
+            candidates.Add(Quote(parts[0]));
+            candidates.Add(Quote(parts[0].ToLowerInvariant()));
+        }
+        foreach (string candidate in candidates)
+        {
+            object? found;
+            try
+            {
+                found = await ScalarAsync("SELECT to_regclass(@n)::text", ct, ("n", candidate)).ConfigureAwait(false);
+            }
+            catch (PostgresException)
+            {
+                continue;
+            }
+            if (found is string table)
+                return table;
+        }
+        throw new InvalidOperationException($"Cannot access destination table '{DestinationTableName}'.");
+    }
+
+    private async Task<List<Target>> TargetsAsync(string table, CancellationToken ct)
+    {
+        var targets = new List<Target>();
+        await using var cmd = new NpgsqlCommand(
+            "SELECT a.attname, tn.nspname || '.' || t.typname, a.attidentity <> '', a.attgenerated <> '' "
+            + "FROM pg_attribute AS a JOIN pg_type AS t ON t.oid = a.atttypid JOIN pg_namespace AS tn ON tn.oid = t.typnamespace "
+            + "WHERE a.attrelid = to_regclass(@t) AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum", _connection, _transaction);
+        cmd.Parameters.AddWithValue("t", table);
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            targets.Add(new Target(reader.GetString(0), reader.GetString(1), reader.GetBoolean(2), reader.GetBoolean(3)));
+        return targets;
+    }
+
+    /// <summary>Each copied column: its position in the source row and the destination column.</summary>
+    private List<(int Source, Target Target)> Pairs(IReadOnlyList<string> sourceColumns, List<Target> targets)
+    {
+        var writable = targets.Where(t => !t.Generated).ToList();
+        if (ColumnMappings.Count == 0)
+            return sourceColumns.Select((_, i) => i).Where(i => i < writable.Count).Select(i => (i, writable[i])).ToList();
+        // As SqlBulkCopy: each side names all its columns or gives all their ordinals.
+        if (ColumnMappings.Any(m => m.SourceColumn is null) && ColumnMappings.Any(m => m.SourceColumn is not null)
+            || ColumnMappings.Any(m => m.DestinationColumn is null) && ColumnMappings.Any(m => m.DestinationColumn is not null))
+            throw new InvalidOperationException("Mappings must be either all name or all ordinal based.");
+        var pairs = new List<(int, Target)>();
+        foreach (var m in ColumnMappings)
+        {
+            int source = m.SourceColumn is { } sourceName
+                ? Index(sourceColumns, sourceName) ?? throw new InvalidOperationException($"The given ColumnMapping does not match up with any column in the source or destination ({sourceName}).")
+                : m.SourceOrdinal;
+            Target target = m.DestinationColumn is { } destinationName
+                ? writable.FirstOrDefault(t => Same(t.Name, destinationName)) ?? throw new InvalidOperationException($"The given ColumnMapping does not match up with any column in the source or destination ({destinationName}).")
+                : m.DestinationOrdinal >= 0 && m.DestinationOrdinal < writable.Count ? writable[m.DestinationOrdinal]
+                : throw new InvalidOperationException($"The given ColumnMapping does not match up with any column in the source or destination ({m.DestinationOrdinal}).");
+            pairs.Add((source, target));
+        }
+        return pairs;
+    }
+
+    private static int? Index(IReadOnlyList<string> names, string name)
+    {
+        for (int i = 0; i < names.Count; i++)
+            if (string.Equals(names[i], name, StringComparison.OrdinalIgnoreCase))
+                return i;
+        return null;
+    }
+
+    /// <summary>A SQL Server name and the converted one: the same ignoring case, brackets and underscores.</summary>
+    private static bool Same(string postgres, string sqlServer) =>
+        string.Equals(Plain(postgres), Plain(sqlServer), StringComparison.OrdinalIgnoreCase);
+
+    private static string Plain(string name) => name.Trim().Trim('[', ']', '"').Replace("_", "", StringComparison.Ordinal);
+
+    private static string Quote(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+
+    private async Task<object?> ScalarAsync(string sql, CancellationToken ct, params (string Name, object Value)[] parameters)
+    {
+        await using var cmd = new NpgsqlCommand(sql, _connection, _transaction);
+        foreach (var (n, v) in parameters)
+            cmd.Parameters.AddWithValue(n, v);
+        object? result = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        return result is DBNull ? null : result;
+    }
+
+    private async Task ExecuteAsync(string sql, CancellationToken ct, params (string Name, object Value)[] parameters)
+    {
+        await using var cmd = new NpgsqlCommand(sql, _connection, _transaction);
+        foreach (var (n, v) in parameters)
+            cmd.Parameters.AddWithValue(n, v);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+}

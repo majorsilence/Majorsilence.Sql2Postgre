@@ -49,6 +49,18 @@ public sealed partial class Sql2PgCli
             await File.WriteAllTextAsync(target, result.NewText, encoding, ct);
         }
 
+        // Helper classes the converted code uses (PostgresBulkCopy): once per project folder and language.
+        foreach (var (folder, language, helper) in results
+                     .SelectMany(r => r.Helpers.Select(h => (Folder: CodeHelpers.ProjectFolder(root, r.Path), r.Language, Helper: h)))
+                     .Distinct())
+        {
+            string relative = Path.Combine(folder, CodeHelpers.FileName(helper, language));
+            string target = Path.Combine(inPlace ? root : outDir!.FullName, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            await File.WriteAllTextAsync(target, CodeHelpers.Source(helper, language), new UTF8Encoding(false), ct);
+            await output.WriteLineAsync($"Added {relative}: {helper}, which the converted code uses.");
+        }
+
         int changed = results.Count(r => r.Changed);
         await output.WriteLineAsync($"{results.Count} file(s) read from {root}; {changed} changed with {results.Sum(r => r.Edits.Count)} edit(s).");
         foreach (var r in results.Where(r => r.Diagnostics.Any(d => d.Severity != Severity.Info)))

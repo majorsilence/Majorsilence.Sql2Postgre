@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **SqlBulkCopy converts** (WP A.7): `sql2pg code` renames `SqlBulkCopy` and its companion types to
+  `PostgresBulkCopy`, a class of the same shape over Npgsql's binary COPY that it adds to the
+  project (C# or VB). S2P8004 is now a Warning (it was an Error) that says what differs.
 - **Graph tables** (WP 4.31): `CREATE TABLE … AS NODE | AS EDGE` convert, from SQL Server's
   catalog or a script, with SQL Server's ids kept (S2P1108).
   - `$node_id`, `$edge_id`, `$from_id` and `$to_id` are text columns of those names holding SQL

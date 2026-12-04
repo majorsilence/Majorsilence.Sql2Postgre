@@ -495,7 +495,7 @@ public static class DiagnosticCodes
     /// <summary>A table-valued parameter (SqlDbType.Structured).</summary>
     public const string TableValuedParameter = "S2P8003";
 
-    /// <summary>SqlBulkCopy: the Npgsql replacement (binary COPY) has a different shape.</summary>
+    /// <summary>SqlBulkCopy becomes PostgresBulkCopy, a class the converter adds to the project over binary COPY (WP A.7).</summary>
     public const string SqlBulkCopy = "S2P8004";
 
     /// <summary>Integrated Security in a connection string: PostgreSQL signs in differently.</summary>

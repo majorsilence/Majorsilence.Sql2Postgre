@@ -169,6 +169,43 @@ public class EngineTests
         }
     }
 
+    /// <summary>WP A.7: code that uses SqlBulkCopy gets PostgresBulkCopy, once, in its project's folder and language.</summary>
+    [Test]
+    public async Task CodeVerbAddsTheBulkCopyClassToTheProject()
+    {
+        string dir = Path.Combine(TestContext.CurrentContext.WorkDirectory, $"codebulk-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(dir, "in", "App", "Data"));
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />\n");
+        const string Loader = "using Microsoft.Data.SqlClient;\nclass Loader { void Load(SqlConnection c) { using var b = new SqlBulkCopy(c); } }\n";
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "Data", "Loader.cs"), Loader);
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "Data", "Loader2.cs"), Loader.Replace("Loader", "Loader2", StringComparison.Ordinal));
+        var output = new StringWriter();
+        int code = await new Sql2PgCli(output, new StringWriter()).InvokeAsync(["code", Path.Combine(dir, "in"), "--out", Path.Combine(dir, "out")]);
+        try
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(code, Is.EqualTo(ExitCodes.Success), output.ToString());
+                Assert.That(File.ReadAllText(Path.Combine(dir, "out", "App", "PostgresBulkCopy.cs")), Is.EqualTo(CodeHelpers.Source(CodeHelpers.BulkCopy, "C#")));
+                Assert.That(Directory.GetFiles(Path.Combine(dir, "out"), "PostgresBulkCopy.*", SearchOption.AllDirectories), Has.Length.EqualTo(1));
+                Assert.That(File.ReadAllText(Path.Combine(dir, "out", "App", "Data", "Loader.cs")), Does.Contain("new PostgresBulkCopy(c)"));
+                Assert.That(output.ToString(), Does.Contain("Added " + Path.Combine("App", "PostgresBulkCopy.cs")));
+            });
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Test]
+    public void BothLanguagesHaveTheBulkCopyClass() =>
+        Assert.Multiple(() =>
+        {
+            Assert.That(CodeHelpers.Source(CodeHelpers.BulkCopy, "C#"), Does.Contain("public sealed class PostgresBulkCopy"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.BulkCopy, "VB"), Does.Contain("Public NotInheritable Class PostgresBulkCopy"));
+        });
+
     [Test]
     public async Task CodeVerbNeedsOutOrInPlace()
     {

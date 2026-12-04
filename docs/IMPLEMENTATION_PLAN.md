@@ -1927,6 +1927,27 @@ DML stayed S2P3040.
 - Tests: the both-engines grid gains 40 cases (59 before), each compared with SQL Server's
   document; a golden file.
 
+#### WP A.7 — SqlBulkCopy over binary COPY (M)
+
+Stage A reported `SqlBulkCopy` (S2P8004, Error): Npgsql's binary COPY has another shape. Bulk
+loads are common in applications, so the converter now adds a class of SqlBulkCopy's shape to the
+converted project and renames the types to it.
+
+- **PostgresBulkCopy** (C# and VB, the converter's own source, embedded in it): the constructors,
+  `DestinationTableName`, `ColumnMappings`, `BatchSize`, `BulkCopyTimeout`, `NotifyAfter` and
+  `SqlRowsCopied`, `WriteToServer` / `WriteToServerAsync` of a `DataTable`, `DataRow[]` or data
+  reader, over `BeginBinaryImport`. Each value is written with the destination column's type. What
+  SqlBulkCopy does is kept where it can be: position mapping without mappings, all-name or
+  all-ordinal mappings on each side, identity columns left to PostgreSQL unless `KeepIdentity`,
+  and the identity continued after values kept. Names match the converted table's.
+- **The converter** renames `SqlBulkCopy` and its companion types, and writes the class once per
+  project folder (the folder of the `.csproj`/`.vbproj`, else the input's root), in the project's
+  language. S2P8004 is a Warning that says what differs: COPY checks constraints and fires
+  triggers, and writes NULL where SqlBulkCopy without `KeepNulls` writes the default.
+- Tests: golden files (C#, VB); the `code` verb writing the class once; a program in C# and in VB
+  compiled and run before conversion on SQL Server and after it on PostgreSQL, with the same
+  output (mappings, batches, NotifyAfter, NULLs, KeepIdentity, a data reader, a refused mapping).
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

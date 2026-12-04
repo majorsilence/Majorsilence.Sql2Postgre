@@ -1,0 +1,20 @@
+using System.Data;
+using Npgsql;
+
+class Loader
+{
+    public void Load(NpgsqlConnection connection, NpgsqlTransaction transaction, DataTable rows)
+    {
+        using var bulk = new PostgresBulkCopy(connection, PostgresBulkCopyOptions.KeepIdentity | PostgresBulkCopyOptions.FireTriggers, transaction)
+        {
+            DestinationTableName = "dbo.Item",
+            BatchSize = 500,
+            NotifyAfter = 100,
+        };
+        bulk.ColumnMappings.Add(new PostgresBulkCopyColumnMapping("Name", "Name"));
+        bulk.SqlRowsCopied += OnCopied;
+        bulk.WriteToServer(rows);
+    }
+
+    private void OnCopied(object sender, PostgresRowsCopiedEventArgs e) => System.Console.WriteLine(e.RowsCopied);
+}

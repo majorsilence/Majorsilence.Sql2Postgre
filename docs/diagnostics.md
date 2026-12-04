@@ -1986,11 +1986,32 @@ table type's composite type (S2P2005), so the code that builds the `DataTable` c
 From SQL, pass `ARRAY[ROW(…)::public.orderlist, …]`. The converter does not rewrite the
 `DataTable` code itself.
 
-### S2P8004 SqlBulkCopy (Error)
+### S2P8004 SqlBulkCopy (Warning)
 
-`SqlBulkCopy` has no Npgsql class of the same shape. The fast path is binary COPY:
-`connection.BeginBinaryImport("COPY t (a, b) FROM STDIN (FORMAT BINARY)")`, then `StartRow` and
-`Write` for each row, and `Complete`.
+`SqlBulkCopy` has no Npgsql class of the same shape, so the converter adds one to the project:
+`PostgresBulkCopy` (`PostgresBulkCopy.cs` or `.vb`, in the folder of the `.csproj`/`.vbproj`, once),
+over Npgsql's binary COPY (`BeginBinaryImport`). `SqlBulkCopy`, `SqlBulkCopyOptions`,
+`SqlBulkCopyColumnMapping`, `SqlRowsCopiedEventArgs` and `SqlRowsCopiedEventHandler` are renamed to
+its types, which keep the members applications use: the constructors (connection, options and
+transaction; or a connection string), `DestinationTableName`, `ColumnMappings` (by name or ordinal,
+all one way on each side, as SqlBulkCopy requires), `BatchSize` (one COPY per batch),
+`BulkCopyTimeout`, `NotifyAfter` with `SqlRowsCopied` (and `Abort`), and `WriteToServer` /
+`WriteToServerAsync` of a `DataTable` (with a row state), `DataRow[]` or data reader.
+
+As SqlBulkCopy: without mappings, columns go by position; an identity column gets the value
+PostgreSQL gives it unless `KeepIdentity`, and with `KeepIdentity` the identity continues after
+the values written. Names are matched to the converted table: the destination as given, else
+without brackets, in lower case, and `dbo` as `public`; a column ignoring case and underscores.
+
+Differences:
+
+- COPY checks constraints and fires triggers whatever the options say; SqlBulkCopy does neither
+  unless `CheckConstraints` or `FireTriggers` is given.
+- A NULL is written as NULL; SqlBulkCopy without `KeepNulls` writes the column's default.
+- `TableLock`, `UseInternalTransaction`, `EnableStreaming` and the encryption option change
+  nothing.
+- `Abort` throws `OperationCanceledException`; SqlClient throws `OperationAbortedException`, which
+  only SqlClient can create.
 
 ### S2P8005 IntegratedSecurity (Warning)
 

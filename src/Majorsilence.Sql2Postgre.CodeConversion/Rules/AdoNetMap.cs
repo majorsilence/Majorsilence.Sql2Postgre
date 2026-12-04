@@ -28,13 +28,23 @@ internal static class AdoNetMap
         ["SqlException"] = "NpgsqlException",
     };
 
+    /// <summary>
+    /// SqlBulkCopy and its companion types: PostgresBulkCopy and its companions, which the converter
+    /// adds to the project (<see cref="CodeHelpers.BulkCopy"/>) over Npgsql's binary COPY.
+    /// </summary>
+    public static readonly Dictionary<string, string> BulkCopyTypes = new(StringComparer.Ordinal)
+    {
+        ["SqlBulkCopy"] = "PostgresBulkCopy",
+        ["SqlBulkCopyOptions"] = "PostgresBulkCopyOptions",
+        ["SqlBulkCopyColumnMapping"] = "PostgresBulkCopyColumnMapping",
+        ["SqlBulkCopyColumnMappingCollection"] = "PostgresBulkCopyColumnMappingCollection",
+        ["SqlRowsCopiedEventArgs"] = "PostgresRowsCopiedEventArgs",
+        ["SqlRowsCopiedEventHandler"] = "PostgresRowsCopiedEventHandler",
+    };
+
     /// <summary>SqlClient types with no Npgsql counterpart of the same shape, and why.</summary>
     public static readonly Dictionary<string, (string Code, string Why)> Unsupported = new(StringComparer.Ordinal)
     {
-        ["SqlBulkCopy"] = (DiagnosticCodes.SqlBulkCopy,
-            "SqlBulkCopy has no Npgsql class of the same shape: use NpgsqlConnection.BeginBinaryImport (COPY … FROM STDIN (FORMAT BINARY)), writing each row with StartRow and Write."),
-        ["SqlBulkCopyOptions"] = (DiagnosticCodes.SqlBulkCopy, "SqlBulkCopyOptions belongs to SqlBulkCopy (see the same line for its replacement)."),
-        ["SqlBulkCopyColumnMapping"] = (DiagnosticCodes.SqlBulkCopy, "SqlBulkCopyColumnMapping belongs to SqlBulkCopy: with COPY, the column list is part of the COPY command."),
         ["SqlDependency"] = (DiagnosticCodes.SqlClientOnly, "SqlDependency (query notifications) has no Npgsql equivalent: use LISTEN/NOTIFY with a trigger that calls pg_notify."),
         ["SqlCredential"] = (DiagnosticCodes.SqlClientOnly, "SqlCredential has no Npgsql equivalent: put Username and Password in the connection string, or use a password provider."),
         ["SqlInfoMessageEventArgs"] = (DiagnosticCodes.SqlClientOnly, "PRINT/RAISERROR messages arrive through NpgsqlConnection.Notice (NoticeEventArgs.Notice), not InfoMessage."),
