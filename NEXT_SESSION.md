@@ -1,7 +1,7 @@
-# Handoff: what is left after WP 4.29
+# Handoff: what is left after WP 4.32 and WP A.7
 
 Paste this to a new session, or point it at this file. It picks up where the previous session stopped
-(2026-12-03, `main` at the WP 4.29 commit).
+(2026-12-03, `main` at the WP A.7 commit).
 
 ## Read first
 
@@ -11,7 +11,7 @@ Paste this to a new session, or point it at this file. It picks up where the pre
    - Nothing is dropped silently; an untranslated statement keeps a diagnostic code and stays as
      a comment.
    - A CHANGELOG entry under `## Unreleased` for every change.
-2. `docs/IMPLEMENTATION_PLAN.md`, the "Stage 4 — the long tail" section: WPs 4.1–4.29, and
+2. `docs/IMPLEMENTATION_PLAN.md`, the "Stage 4 — the long tail" section: WPs 4.1–4.32; the "Stage A" section: WPs A.1–A.7; and
    "Waiting for the maintainer".
 3. `BACKLOG.md`: what each finished WP did, where it departs from the plan, and the engine
    behaviour it established.
@@ -74,17 +74,22 @@ Paste this to a new session, or point it at this file. It picks up where the pre
 | 4.26 | COMPRESS and DECOMPRESS | 4285e74 |
 | 4.27 | HASHBYTES over SQL Server's bytes | 2b9cb19 |
 | 4.28 | WideWorldImporters' data-load simulation | 07d27a8 |
-| 4.29 | SQL Server Audit over pgaudit | (this commit) |
+| 4.29 | SQL Server Audit over pgaudit | 405bfde |
+| 4.30 | The data-load simulation on SQL Server too | cd32e51 |
+| 4.31 | Graph tables, and PREDICT reported | 503acc8 |
+| 4.32 | More of XML DML | 503acc8 |
+| A.7 | SqlBulkCopy over binary COPY | 0105f2d |
 
-Stages 0–3 and Stage A (the C#/VB code converter) were already done.
+Stages 0–3 and Stage A's WPs A.1–A.6 (the C#/VB code converter) were already done.
 
 Last full run, all passing:
 
-- unit: 655;
-- integration: 859 on each of 15–19 (on 15 and 16, one MERGE … OUTPUT case is skipped by
+- unit: 661;
+- integration: 919 on each of 15–19 (on 15 and 16, one MERGE … OUTPUT case is skipped by
   design);
-- corpus: 224 on each version, 0 apply / copy / verify failures, no S2P9001, 206 of 207
-  agreement queries at 100.
+- corpus: 234 on each version, 0 apply / copy / verify failures, no S2P9001, 206 of 207
+  agreement queries at 100 (on 18, six scans timed out once on a strained Docker VM and passed
+  on rerun).
 
 ## Next: nothing in the plan is open
 
@@ -92,9 +97,11 @@ Every work package in `docs/IMPLEMENTATION_PLAN.md` is done. What is left needs 
 is optional (pick with them; none is written into the plan yet, so write the WP in first):
 
 - **`.dacpac` input** stays on hold (see below).
-- **Run the data-load simulation against SQL Server too.** WP 4.28 ran three simulated days on
-  PostgreSQL only: running the original procedures in the SQL Server container crashed the test
-  host (before and after the change; cause not found). Compare row counts when that is fixed.
+- **Stage A's remaining reports** (application code), each a candidate WP A.8 and on:
+  - table-valued parameters, `SqlDbType.Structured` (S2P8003, Error);
+  - `SqlTypes` (`SqlString`, `GetSqlInt32` …, S2P8007, Error);
+  - Entity Framework: SQL Server-only `EF.Functions` calls and existing migrations;
+  - SQL built at run time (string concatenation), which the converter cannot read.
 
 ### What is left in the corpus (for later WPs)
 
@@ -114,10 +121,9 @@ On PostgreSQL 18, from the scan after WP 4.29: none of the six databases has a M
   of building `sql2pg-postgis:19`.
 - **`.dacpac` input** through the `Microsoft.SqlServer.DacFx` package: a dependency only, in its
   own optional project, with its license reviewed first. Never copy its source.
-- **Graph tables** (`AS NODE`, `AS EDGE`, `MATCH`) and **PREDICT**: reported today (S2P3001),
-  not in the corpus.
-- **More of XML DML**: `delete`, `insert` of several nodes or with enclosed expressions,
-  decimal `div` (S2P3040). None is in the corpus.
+- **Graph paths**: `SHORTEST_PATH`, `LAST_NODE` and `STRING_AGG … WITHIN GROUP (GRAPH PATH)`
+  (S2P3052) would need a recursive query. `PREDICT` (S2P3053) has no PostgreSQL counterpart.
+- **XML DML still reported** (S2P3040): namespace prefixes in inserted XML, and decimal `div`.
 
 ## Commands
 
@@ -185,6 +191,13 @@ SQL2PG_PG_VERSION=18 dotnet test tests/Majorsilence.Sql2Postgre.Corpus.Tests
   the `sql2pg.built-from` label), so runs no longer leave untagged images behind; the first run
   after a Dockerfile change rebuilds once and replaces the old image.
 
+- **SQL Server's memory.** The test containers cap SQL Server at 3 GB (`MSSQL_MEMORY_LIMIT_MB`,
+  `Engines.SqlServerBuilder`). Uncapped, a heavy workload filled Docker Desktop's VM, which then
+  stopped with every container in it. Memory-optimized durable tables need
+  `DELAYED_DURABILITY = FORCED` there to run at a usable speed.
+- **Helper classes for converted code** (WP A.7) are embedded resources in
+  `CodeConversion/Helpers/*.cs.txt` / `*.vb.txt`, read through `CodeHelpers`. The item needs
+  `WithCulture="false"`: otherwise MSBuild reads `.cs` as the Czech culture and leaves the C# one out.
 - **Probe SQL Server before encoding a rule.** Write a throwaway NUnit test in the integration
   project that runs a matrix of statements against `Engines.SqlServerAsync()` and writes the
   results to the scratchpad. Delete it before committing. Write what it establishes into BACKLOG.
