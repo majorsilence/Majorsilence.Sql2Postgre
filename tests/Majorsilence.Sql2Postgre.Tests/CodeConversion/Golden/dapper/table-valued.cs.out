@@ -1,0 +1,25 @@
+using System.Data;
+using Dapper;
+using Npgsql;
+
+class Items
+{
+    public int Add(NpgsqlConnection connection, DataTable items, DataTable ids)
+    {
+        connection.Execute("public.additems", new { Items = PostgresDapperTableValue.From(items) }, commandType: CommandType.StoredProcedure);
+        connection.Execute("public.additems", new { Items = PostgresDapperTableValue.From(items) }, commandType: CommandType.StoredProcedure);
+
+        var more = new DataTable();
+        var parameters = new DynamicParameters();
+        parameters.Add("Items", PostgresDapperTableValue.From(more));
+        connection.Execute("public.additems", parameters, commandType: CommandType.StoredProcedure);
+
+        var other = new DynamicParameters(new { Ids = PostgresDapperTableValue.From(ids) });
+        var count = connection.QuerySingle<int>("SELECT CAST(count(*) AS integer) FROM public.itemsfor(@Ids) AS itemsfor", param: new { Ids = PostgresDapperTableValue.From(ids) });
+
+        connection.Execute("public.additems", new { items }, commandType: CommandType.StoredProcedure);
+        connection.Execute("public.additems", new { Items = SqlMapper.AsTableValuedParameter(items, "dbo.ItemList") }, commandType: CommandType.StoredProcedure);
+        connection.Execute("public.additems", new { Name = "not a table" }, commandType: CommandType.StoredProcedure);
+        return count;
+    }
+}

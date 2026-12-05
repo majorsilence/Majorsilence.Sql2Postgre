@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Dapper table-valued parameters** (WP A.10): `sql2pg code` turns `rows.AsTableValuedParameter(…)`
+  into `PostgresDapperTableValue.From(rows)`, from a class it adds to the project (C# or VB) next to
+  `PostgresTableValue`: a Dapper parameter that adds itself as an `NpgsqlParameter` of
+  `NpgsqlDbType.Unknown` holding the rows as text. A `DataTable` passed in a Dapper call's
+  anonymous object, which Dapper sends as a table-valued parameter, is wrapped the same way.
+  S2P8003 is a Warning there (it was an Error), and stays an Error for
+  `SqlMapper.AsTableValuedParameter(rows, …)` and a `DataTable` under an implicit member name.
+- **Stored procedure calls** (WP A.4, fixed in WP A.10): Dapper's `DynamicParameters` filled outside
+  the block of the call (before a `using` or `if` block, say) are renamed to the converted
+  procedure's parameters too.
 - **SqlTypes from application code** (WP A.9): `sql2pg code` no longer reports `SqlString`,
   `SqlInt32` and the other `System.Data.SqlTypes`, which are .NET's own. SqlDataReader's
   `GetSql…` getters stay as they are, served by `PostgresSqlTypes`, a class it adds to the project

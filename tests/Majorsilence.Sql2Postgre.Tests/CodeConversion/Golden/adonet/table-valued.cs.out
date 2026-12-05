@@ -37,5 +37,5 @@ class Orders
     }
 
     public void WithDapper(NpgsqlConnection connection, DataTable ids) =>
-        connection.Execute("public.touch", new { Ids = ids.AsTableValuedParameter("dbo.IdList") }, commandType: CommandType.StoredProcedure);
+        connection.Execute("public.touch", new { Ids = PostgresDapperTableValue.From(ids) }, commandType: CommandType.StoredProcedure);
 }

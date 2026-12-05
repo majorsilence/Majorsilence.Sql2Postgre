@@ -1991,6 +1991,15 @@ such parameter:
   columns by position as SqlClient sends them.
 - `TypeName` is removed: `NpgsqlParameter` has none, and the routine's parameter gives the type.
 
+With Dapper (in a file that imports it), `rows.AsTableValuedParameter(…)` becomes
+`PostgresDapperTableValue.From(rows)`, from a second class the converter adds
+(`PostgresDapperTableValue.cs` or `.vb`): a Dapper parameter that adds itself to the command as an
+`NpgsqlParameter` of `NpgsqlDbType.Unknown` holding `PostgresTableValue.From(rows)`. A `DataTable`
+passed as a value, which Dapper sends as a table-valued parameter, is wrapped the same way where
+the syntax shows it is one: a member of the anonymous object given to a `Query…` or `Execute…`
+call or to `new DynamicParameters(…)`, holding a variable declared as `DataTable` or made with
+`new DataTable(…)`.
+
 Warning: what differs from SqlClient. The table type's defaults, identity and keys are not applied
 (the composite type has none), so give every column a value; and a value is read by its column
 type's input function, from the text `From` writes.
@@ -2001,8 +2010,10 @@ Error, where the code must change:
   `PostgresTableValue.From(rows)` as the value;
 - `SqlDataRecord` and `SqlMetaData` belong to SqlClient: build the rows in a `DataTable`, columns
   in the table type's order;
-- Dapper's `AsTableValuedParameter`: Dapper sends every value with a type. Add an
-  `NpgsqlParameter` with `NpgsqlDbType.Unknown` and `PostgresTableValue.From(table)` yourself.
+- Dapper's static form, `SqlMapper.AsTableValuedParameter(rows, …)`: write
+  `rows.AsTableValuedParameter()`, which converts;
+- a `DataTable` passed to Dapper under an implicit member name (`new { table }`): name the member
+  (`new { table = table }`), which converts.
 
 From SQL, pass `ARRAY[ROW(…)::public.orderlist, …]`. A table-valued parameter in a text command
 must name a routine that takes it (`SELECT … FROM public.f(@ids)`): text of no type read as a

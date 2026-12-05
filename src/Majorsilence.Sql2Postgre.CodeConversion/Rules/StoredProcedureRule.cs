@@ -193,8 +193,9 @@ public sealed class StoredProcedureRule : ICodeRule
                             : new Passed(i.Expression.ToString().Split('.')[^1], i.Expression, PassedKind.Implicit)).ToList()
                         : param is null ? [] : null;
                     var scope = (SyntaxNode?)call.FirstAncestorOrSelf<CSS.BlockSyntax>() ?? root;
+                    // DynamicParameters are often filled before the block the call is in: look in the whole method.
                     if (names is null && param?.Expression is CSS.IdentifierNameSyntax dynamicParameters)
-                        names = DynamicParameters(scope, dynamicParameters.Identifier.ValueText);
+                        names = DynamicParameters((SyntaxNode?)call.FirstAncestorOrSelf<CSS.MemberDeclarationSyntax>() ?? scope, dynamicParameters.Identifier.ValueText);
                     sites.Add(new Site(literal.Node, literal.Value, [marker.Expression], scope, names));
                 }
             }

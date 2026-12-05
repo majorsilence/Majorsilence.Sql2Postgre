@@ -492,7 +492,7 @@ public static class DiagnosticCodes
     /// <summary>A SqlException member or error number with no Npgsql counterpart.</summary>
     public const string SqlExceptionMember = "S2P8002";
 
-    /// <summary>A table-valued parameter (SqlDbType.Structured): sent through PostgresTableValue, a class the converter adds to the project (WP A.8).</summary>
+    /// <summary>A table-valued parameter (SqlDbType.Structured, Dapper's AsTableValuedParameter): sent through PostgresTableValue and PostgresDapperTableValue, classes the converter adds to the project (WP A.8, A.10).</summary>
     public const string TableValuedParameter = "S2P8003";
 
     /// <summary>SqlBulkCopy becomes PostgresBulkCopy, a class the converter adds to the project over binary COPY (WP A.7).</summary>

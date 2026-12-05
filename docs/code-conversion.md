@@ -102,13 +102,15 @@ types in full:
     COPY;
   - table-valued parameters (S2P8003, Warning): `SqlDbType.Structured` → `NpgsqlDbType.Unknown`,
     the value wrapped in `PostgresTableValue.From(…)`, which writes a `DataTable` or data reader as
-    the text of the converted routine's composite array; `TypeName` is removed;
+    the text of the converted routine's composite array; `TypeName` is removed. With Dapper,
+    `rows.AsTableValuedParameter(…)` (and a `DataTable` in a call's anonymous object) becomes
+    `PostgresDapperTableValue.From(rows)`, a parameter that adds itself the same way;
   - SqlTypes (S2P8007): `SqlString`, `SqlInt32` and the rest are .NET's own and stay. The
     reader's `GetSql…` getters stay too, served by `PostgresSqlTypes` (extension methods on any
     data reader); parameter values in a file that uses SqlTypes go through
     `PostgresSqlTypes.Value(…)`, since Npgsql writes no SqlTypes value.
-- **Reported:** SqlClient-only features (S2P8008), `SqlDataRecord` and Dapper's
-  `AsTableValuedParameter` (S2P8003, Error).
+- **Reported:** SqlClient-only features (S2P8008), `SqlDataRecord` and Dapper's static
+  `SqlMapper.AsTableValuedParameter(…)` (S2P8003, Error).
 
 ## SQL in code
 

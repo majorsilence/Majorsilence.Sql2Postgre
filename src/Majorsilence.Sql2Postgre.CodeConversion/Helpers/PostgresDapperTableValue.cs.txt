@@ -1,0 +1,35 @@
+// Added by sql2pg code: Dapper table-valued parameters for PostgreSQL.
+// The converted routine takes an array of the table type's composite type, which PostgreSQL reads
+// from text of no type. Dapper gives every value it adds a type, so the converter replaced
+// rows.AsTableValuedParameter(...) (and a DataTable passed as a value) with
+// PostgresDapperTableValue.From(rows): a parameter that adds itself to the command, as an
+// NpgsqlParameter of NpgsqlDbType.Unknown whose value is PostgresTableValue.From(rows) (see
+// PostgresTableValue for the differences from SqlClient).
+#nullable enable
+using System.Data;
+using Dapper;
+using Npgsql;
+using NpgsqlTypes;
+
+public static class PostgresDapperTableValue
+{
+    /// <summary>The rows (a DataTable, a data reader or IDataRecords) as a Dapper parameter the converted routine reads as its table-type array.</summary>
+    public static SqlMapper.ICustomQueryParameter From(object? rows) => new TableValueParameter(rows);
+
+    private sealed class TableValueParameter : SqlMapper.ICustomQueryParameter
+    {
+        private readonly object? _rows;
+
+        public TableValueParameter(object? rows) => _rows = rows;
+
+        public void AddParameter(IDbCommand command, string name)
+        {
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = name;
+            parameter.Value = PostgresTableValue.From(_rows);
+            if (parameter is NpgsqlParameter npgsql)
+                npgsql.NpgsqlDbType = NpgsqlDbType.Unknown;
+            command.Parameters.Add(parameter);
+        }
+    }
+}

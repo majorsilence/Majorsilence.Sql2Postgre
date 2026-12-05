@@ -232,6 +232,27 @@ public class EngineTests
     }
 
     [Test]
+    public void DapperTableValuedParametersAddBothClasses()
+    {
+        const string Code = """
+            using System.Data;
+            using Dapper;
+            class Calls
+            {
+                void Run(IDbConnection c, DataTable ids) => c.Execute("dbo.P", new { Ids = ids.AsTableValuedParameter("dbo.IdList") }, commandType: CommandType.StoredProcedure);
+            }
+            """;
+        var result = new CodeConverter(new CodeConversionOptions(new ConversionOptions())).ConvertFile("Calls.cs", Code);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Helpers, Is.EquivalentTo(new[] { CodeHelpers.TableValue, CodeHelpers.DapperTableValue }));
+            Assert.That(result.NewText, Does.Contain("new { Ids = PostgresDapperTableValue.From(ids) }"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.DapperTableValue, "C#"), Does.Contain("public static class PostgresDapperTableValue"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.DapperTableValue, "VB"), Does.Contain("Public Module PostgresDapperTableValue"));
+        });
+    }
+
+    [Test]
     public void SqlTypesGettersAddTheSqlTypesClass()
     {
         // A reader from elsewhere (no SqlClient import): the getter still needs the class.

@@ -213,14 +213,43 @@ public sealed class AdoNetRule : ICodeRule
             }
         }
 
-        /// <summary>Dapper's <c>AsTableValuedParameter</c>: Dapper gives every value a type, so it cannot send the rows as text of no type.</summary>
-        protected void DapperTableValuedParameter(SyntaxNode at)
+        /// <summary>
+        /// Dapper's table-valued parameters (WP A.10, <see cref="DapperTableValues"/>):
+        /// <c>rows.AsTableValuedParameter(…)</c> and a DataTable passed as a value become
+        /// <c>PostgresDapperTableValue.From(rows)</c>, a parameter that adds itself as an
+        /// NpgsqlParameter of <c>NpgsqlDbType.Unknown</c> holding the rows as text.
+        /// </summary>
+        protected void DapperTableValuedParameters(IEnumerable<DapperTableValues.Site> sites)
         {
-            C.Helpers.Add(CodeHelpers.TableValue);
-            C.Report(DiagnosticCodes.TableValuedParameter, Severity.Error, at,
-                "Dapper's AsTableValuedParameter: the converted routine takes an array of the table type's composite type, which PostgreSQL reads from text of no type, "
-                + "and Dapper sends every value with a type. Add the parameter yourself: an NpgsqlParameter with NpgsqlDbType.Unknown and the value PostgresTableValue.From(table) "
-                + "(in an NpgsqlCommand, or from a Dapper SqlMapper.ICustomQueryParameter). Columns go by position.");
+            string files = $"{CodeHelpers.FileName(CodeHelpers.DapperTableValue, C.Language.Name)} and {CodeHelpers.FileName(CodeHelpers.TableValue, C.Language.Name)}";
+            foreach (var site in sites)
+            {
+                if (site.Kind == DapperTableValues.Kind.Refused)
+                {
+                    C.Report(DiagnosticCodes.TableValuedParameter, Severity.Error, site.At, "Dapper table-valued parameter: " + site.Why);
+                    continue;
+                }
+                var rows = site.Rows!;
+                if (IsConsumed(rows.Span) || !_wrapped.Add(rows.SpanStart))
+                    continue;
+                C.Helpers.Add(CodeHelpers.TableValue);
+                C.Helpers.Add(CodeHelpers.DapperTableValue);
+                C.Edit(new TextSpan(rows.SpanStart, 0), CodeHelpers.DapperTableValue + ".From(", "Dapper table-valued parameter rows as text of no type");
+                if (site.Kind == DapperTableValues.Kind.Call)
+                {
+                    C.Edit(site.Tail, ")", "AsTableValuedParameter → PostgresDapperTableValue.From");
+                    Consumed.Add(site.Tail);
+                }
+                else
+                    C.Edit(new TextSpan(rows.Span.End, 0), ")", "Dapper table-valued parameter rows as text of no type");
+                string what = site.Kind == DapperTableValues.Kind.Call
+                    ? "Dapper's AsTableValuedParameter becomes PostgresDapperTableValue.From(…)"
+                    : "A DataTable Dapper sends as a table-valued parameter is passed as PostgresDapperTableValue.From(…)";
+                C.Report(DiagnosticCodes.TableValuedParameter, Severity.Warning, site.At,
+                    $"{what}, from classes the converter adds to the project ({files}): a parameter that adds itself as an NpgsqlParameter of NpgsqlDbType.Unknown, "
+                    + "with the rows as text, which PostgreSQL reads as the converted routine's array of the table type's composite type. Columns go by position, as SqlClient sends them; "
+                    + "the table type's defaults, identity and keys are not applied, and the type name is not needed.");
+            }
         }
 
         /// <summary>Where a Structured parameter's value and TypeName are set (<see cref="TableValuedParameters"/>).</summary>
@@ -373,10 +402,7 @@ public sealed class AdoNetRule : ICodeRule
                     continue;
                 }
                 if (member && id.Identifier.ValueText == "AsTableValuedParameter" && C.Imports.Contains("Dapper"))
-                {
-                    DapperTableValuedParameter(id);
                     continue;
-                }
                 if (member && (Imported || C.Imports.Contains("System.Data.SqlTypes")) && SqlTypesGetter(id.Identifier))
                     continue;
                 if (!Imported)
@@ -389,6 +415,8 @@ public sealed class AdoNetRule : ICodeRule
                 else
                     TypeName(id.Identifier);
             }
+            if (C.Imports.Contains("Dapper"))
+                DapperTableValuedParameters(DapperTableValues.CSharp(root));
             SqlTypesParameterValues(SqlTypesValues.CSharp(root));
             NpgsqlTypesImport(npgsqlUsing, "using NpgsqlTypes;", C.Imports.Contains("NpgsqlTypes"));
         }
@@ -504,10 +532,7 @@ public sealed class AdoNetRule : ICodeRule
                     continue;
                 }
                 if (member && id.Identifier.ValueText.Equals("AsTableValuedParameter", StringComparison.OrdinalIgnoreCase) && C.Imports.Contains("Dapper"))
-                {
-                    DapperTableValuedParameter(id);
                     continue;
-                }
                 if (member && (Imported || C.Imports.Contains("System.Data.SqlTypes")) && SqlTypesGetter(id.Identifier))
                     continue;
                 if (!Imported)
@@ -521,6 +546,8 @@ public sealed class AdoNetRule : ICodeRule
                 else
                     TypeName(id.Identifier);
             }
+            if (C.Imports.Contains("Dapper"))
+                DapperTableValuedParameters(DapperTableValues.VisualBasic(root));
             SqlTypesParameterValues(SqlTypesValues.VisualBasic(root));
             NpgsqlTypesImport(npgsqlImport, "Imports NpgsqlTypes", C.Imports.Contains("NpgsqlTypes"));
         }

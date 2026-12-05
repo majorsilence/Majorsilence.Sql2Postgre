@@ -2006,6 +2006,34 @@ parameter. The converter now keeps such code working unchanged.
   `GetSqlValue(s)`, SqlTypes values and nulls as parameters, a `DataTable` of SqlTypes to
   PostgresBulkCopy and to a table-valued parameter).
 
+#### WP A.10 — Dapper table-valued parameters (S)
+
+WP A.8 left Dapper's table-valued parameters reported (S2P8003, Error): Dapper gives each value it
+adds a type, and the rows must go as text of no type. Dapper lets a parameter add itself
+(`SqlMapper.ICustomQueryParameter`), so a small class can add it the way WP A.8 does.
+
+- **PostgresDapperTableValue** (C# and VB, added to the project with PostgresTableValue):
+  `PostgresDapperTableValue.From(rows)` is a Dapper parameter that adds an `NpgsqlParameter` with
+  `NpgsqlDbType.Unknown` and the value `PostgresTableValue.From(rows)`.
+- **The converter**, in a file that imports Dapper:
+  - `rows.AsTableValuedParameter(…)` → `PostgresDapperTableValue.From(rows)` (the type name is
+    dropped: the routine's parameter gives the type);
+  - a `DataTable` passed as a value, which Dapper sends as a table-valued parameter, is wrapped the
+    same way where the syntax shows it is one (a variable declared as `DataTable` or made with
+    `new DataTable(…)`): a member of the anonymous object passed to a `Query…` or `Execute…`
+    call or to `new DynamicParameters(…)`. (SqlClient refuses a `DataTable` given to
+    `DynamicParameters.Add` without `AsTableValuedParameter`.)
+  - WP A.4's procedure calls look for `DynamicParameters.Add` in the whole method, not only in
+    the block of the call.
+  - S2P8003 is a Warning that says what differs (columns by position, the table type's defaults,
+    identity and keys not applied); it stays an Error for the static form
+    (`SqlMapper.AsTableValuedParameter(rows, …)`) and for a `DataTable` passed under an implicit
+    member name (`new { table }`).
+- Tests: golden files (C#, VB); a program in C# and in VB, compiled with Dapper and run before
+  conversion on SQL Server and after converting the database and the code on PostgreSQL with the
+  same output (a procedure and a function taking table types; `AsTableValuedParameter` in an
+  anonymous object and in `DynamicParameters`, a `DataTable` in an anonymous object).
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package
