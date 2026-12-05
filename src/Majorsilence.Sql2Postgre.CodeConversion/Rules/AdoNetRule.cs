@@ -105,13 +105,11 @@ public sealed class AdoNetRule : ICodeRule
             }
             else if (AdoNetMap.Unsupported.TryGetValue(name, out var why))
                 C.Report(why.Code, Severity.Error, identifier, why.Why);
-            else if (AdoNetMap.SqlTypes.Contains(name) && C.Imports.Contains("System.Data.SqlTypes"))
-                C.Report(DiagnosticCodes.SqlTypes, Severity.Error, identifier,
-                    $"{name} (System.Data.SqlTypes) is SqlClient's: use the plain .NET type and DBNull checks.");
         }
 
-        /// <summary>A member name (<c>x.Name</c>): SqlDbType property, SqlTypes readers, members with no counterpart.</summary>
-        protected void MemberName(SyntaxToken identifier)
+        /// <summary>A member name (<c>x.Name</c>): SqlDbType and SqlValue properties, members with no counterpart.</summary>
+        /// <param name="assigned">The member is set (<c>x.Name = …</c>, or in an initializer).</param>
+        protected void MemberName(SyntaxToken identifier, bool assigned)
         {
             string name = identifier.ValueText;
             if (name == "SqlDbType")
@@ -119,11 +117,85 @@ public sealed class AdoNetRule : ICodeRule
                 C.Edit(identifier, "NpgsqlDbType", "SqlParameter.SqlDbType → NpgsqlParameter.NpgsqlDbType");
                 UsesDbType = true;
             }
-            else if (name.StartsWith("GetSql", StringComparison.Ordinal) && name.Length > 6 && char.IsUpper(name[6]))
-                C.Report(DiagnosticCodes.SqlTypes, Severity.Error, identifier,
-                    $"{name} returns a System.Data.SqlTypes value, which is SqlClient's: use the plain getter ({name.Replace("GetSql", "Get")}) and IsDBNull.");
+            else if (name.Equals("SqlValue", C.Language.Name == "VB" ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            {
+                if (assigned)
+                {
+                    C.Edit(identifier, "Value", "SqlParameter.SqlValue → NpgsqlParameter.Value");
+                    SqlValueSet = true;
+                }
+                else
+                    C.Report(DiagnosticCodes.SqlTypes, Severity.Error, identifier,
+                        "SqlParameter.SqlValue has no Npgsql counterpart: read Value (a plain .NET value, or DBNull.Value) and make the SqlTypes value from it.");
+            }
             else if (AdoNetMap.UnsupportedMembers.TryGetValue(name, out var why))
                 C.Report(DiagnosticCodes.SqlClientOnly, Severity.Error, identifier, why);
+        }
+
+        protected bool SqlValueSet;
+        private bool _gettersReported;
+        private bool _valuesReported;
+
+        /// <summary>The file uses System.Data.SqlTypes: imports or names it, calls a GetSql… getter, or sets SqlValue.</summary>
+        protected bool UsesSqlTypes => _gettersReported || SqlValueSet || C.Imports.Contains("System.Data.SqlTypes")
+                                        || C.Text.ToString().Contains("SqlTypes.", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// SqlDataReader's <c>GetSql…</c> getters (WP A.9): the call stays as it is, and the
+        /// PostgresSqlTypes class the converter adds gives any data reader the same getters as
+        /// extension methods. A getter of a newer SqlClient type (GetSqlJson, …) stays reported.
+        /// False when the member is not a getter.
+        /// </summary>
+        protected bool SqlTypesGetter(SyntaxToken identifier)
+        {
+            string name = identifier.ValueText;
+            var comparison = C.Language.Name == "VB" ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!name.StartsWith("GetSql", comparison) || name.Length <= 6)
+                return false;
+            if (AdoNetMap.SqlTypesGetters.FirstOrDefault(g => g.Equals(name, comparison)) is { } getter)
+            {
+                C.Helpers.Add(CodeHelpers.SqlTypes);
+                if (!_gettersReported)
+                {
+                    _gettersReported = true;
+                    C.Report(DiagnosticCodes.SqlTypes, Severity.Warning, identifier,
+                        $"{getter} is SqlDataReader's: PostgresSqlTypes, a class the converter adds to the project ({CodeHelpers.FileName(CodeHelpers.SqlTypes, C.Language.Name)}), "
+                        + "gives any data reader the same GetSql… methods, so the calls stay as they are. A SqlString has the default culture and compare options, not the column's collation; "
+                        + "a SqlDecimal the value's precision and scale, not the column's; GetSqlValue picks the type from the PostgreSQL column "
+                        + "(a converted tinyint gives SqlInt16, a converted money SqlDecimal).");
+                }
+                return true;
+            }
+            if (!Imported || !char.IsUpper(name[6]))
+                return false;
+            C.Report(DiagnosticCodes.SqlTypes, Severity.Error, identifier,
+                $"{name} returns a SqlClient value type Npgsql has no counterpart for: use the plain getter ({name.Replace("GetSql", "Get")}) and IsDBNull.");
+            return true;
+        }
+
+        /// <summary>
+        /// Parameter values in a file that uses SqlTypes, wrapped in <c>PostgresSqlTypes.Value(…)</c>
+        /// (Npgsql writes no SqlTypes value). A value already wrapped as a table-valued parameter's
+        /// rows, or inside rewritten code, is left alone.
+        /// </summary>
+        protected void SqlTypesParameterValues(IEnumerable<SyntaxNode> values)
+        {
+            if (!Imported || !UsesSqlTypes)
+                return;
+            foreach (var value in values)
+            {
+                if (IsConsumed(value.Span) || !_wrapped.Add(value.SpanStart))
+                    continue;
+                C.Helpers.Add(CodeHelpers.SqlTypes);
+                C.Edit(new TextSpan(value.SpanStart, 0), CodeHelpers.SqlTypes + ".Value(", "a SqlTypes parameter value as the plain value SqlClient sends");
+                C.Edit(new TextSpan(value.Span.End, 0), ")", "a SqlTypes parameter value as the plain value SqlClient sends");
+                if (_valuesReported)
+                    continue;
+                _valuesReported = true;
+                C.Report(DiagnosticCodes.SqlTypes, Severity.Info, value,
+                    $"Npgsql writes no System.Data.SqlTypes value, so the parameter values in this file go through PostgresSqlTypes.Value(…) ({CodeHelpers.FileName(CodeHelpers.SqlTypes, C.Language.Name)}): "
+                    + "a SqlTypes value becomes the plain value SqlClient sends (its Null DBNull.Value); other values pass unchanged.");
+            }
         }
 
         /// <summary><c>SqlDbType.X</c>: the whole member access becomes <c>NpgsqlDbType.Y</c>.</summary>
@@ -305,15 +377,19 @@ public sealed class AdoNetRule : ICodeRule
                     DapperTableValuedParameter(id);
                     continue;
                 }
+                if (member && (Imported || C.Imports.Contains("System.Data.SqlTypes")) && SqlTypesGetter(id.Identifier))
+                    continue;
                 if (!Imported)
                     continue;
                 if (member || initializerTarget)
-                    MemberName(id.Identifier);
+                    MemberName(id.Identifier, initializerTarget
+                        || id.Parent is CSS.MemberAccessExpressionSyntax { Parent: CSS.AssignmentExpressionSyntax set } target && set.Left == target);
                 else if (id.Identifier.ValueText == "SqlDbType" && id.Parent is CSS.MemberAccessExpressionSyntax dbType && dbType.Expression == id)
                     DbTypeMember(dbType, dbType.Name.Identifier.ValueText);
                 else
                     TypeName(id.Identifier);
             }
+            SqlTypesParameterValues(SqlTypesValues.CSharp(root));
             NpgsqlTypesImport(npgsqlUsing, "using NpgsqlTypes;", C.Imports.Contains("NpgsqlTypes"));
         }
 
@@ -432,16 +508,20 @@ public sealed class AdoNetRule : ICodeRule
                     DapperTableValuedParameter(id);
                     continue;
                 }
+                if (member && (Imported || C.Imports.Contains("System.Data.SqlTypes")) && SqlTypesGetter(id.Identifier))
+                    continue;
                 if (!Imported)
                     continue;
                 if (member || initializerTarget)
-                    MemberName(id.Identifier);
+                    MemberName(id.Identifier, initializerTarget
+                        || id.Parent is VBS.MemberAccessExpressionSyntax { Parent: VBS.AssignmentStatementSyntax set } target && set.Left == target);
                 else if (id.Identifier.ValueText.Equals("SqlDbType", StringComparison.OrdinalIgnoreCase)
                          && id.Parent is VBS.MemberAccessExpressionSyntax dbType && dbType.Expression == id)
                     DbTypeMember(dbType, Pascal(dbType.Name.Identifier.ValueText));
                 else
                     TypeName(id.Identifier);
             }
+            SqlTypesParameterValues(SqlTypesValues.VisualBasic(root));
             NpgsqlTypesImport(npgsqlImport, "Imports NpgsqlTypes", C.Imports.Contains("NpgsqlTypes"));
         }
 

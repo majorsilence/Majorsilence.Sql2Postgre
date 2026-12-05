@@ -232,6 +232,40 @@ public class EngineTests
     }
 
     [Test]
+    public void SqlTypesGettersAddTheSqlTypesClass()
+    {
+        // A reader from elsewhere (no SqlClient import): the getter still needs the class.
+        const string Getter = """
+            using System.Data.SqlTypes;
+            class Reads
+            {
+                SqlString Name(dynamic reader) => reader.GetSqlString(0);
+            }
+            """;
+        // SqlTypes alone are .NET's own: nothing to add or report.
+        const string TypesOnly = """
+            using System.Data.SqlTypes;
+            using Microsoft.Data.SqlClient;
+            class Values
+            {
+                SqlInt32 Twice(SqlInt32 x) => x * 2;
+            }
+            """;
+        var converter = new CodeConverter(new CodeConversionOptions(new ConversionOptions()));
+        var getter = converter.ConvertFile("Reads.cs", Getter);
+        var typesOnly = converter.ConvertFile("Values.cs", TypesOnly);
+        Assert.Multiple(() =>
+        {
+            Assert.That(getter.Helpers, Is.EqualTo(new[] { CodeHelpers.SqlTypes }));
+            Assert.That(getter.NewText, Is.EqualTo(Getter));
+            Assert.That(typesOnly.Helpers, Is.Empty);
+            Assert.That(typesOnly.Diagnostics, Is.Empty);
+            Assert.That(CodeHelpers.Source(CodeHelpers.SqlTypes, "C#"), Does.Contain("public static class PostgresSqlTypes"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.SqlTypes, "VB"), Does.Contain("Public Module PostgresSqlTypes"));
+        });
+    }
+
+    [Test]
     public async Task CodeVerbNeedsOutOrInPlace()
     {
         var error = new StringWriter();

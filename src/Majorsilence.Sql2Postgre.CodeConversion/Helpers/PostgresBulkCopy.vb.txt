@@ -15,6 +15,7 @@ Imports System.Collections.Generic
 Imports System.Collections.ObjectModel
 Imports System.Data
 Imports System.Data.Common
+Imports System.Data.SqlTypes
 Imports System.Linq
 Imports System.Threading
 Imports System.Threading.Tasks
@@ -224,7 +225,7 @@ Public NotInheritable Class PostgresBulkCopy
                 End If
                 Await importer.StartRowAsync(ct).ConfigureAwait(False)
                 For Each pair In pairs
-                    Dim value As Object = If(pair.Item1 < row.Length, row(pair.Item1), Nothing)
+                    Dim value As Object = PlainValue(If(pair.Item1 < row.Length, row(pair.Item1), Nothing))
                     If value Is Nothing OrElse TypeOf value Is DBNull Then
                         Await importer.WriteNullAsync(ct).ConfigureAwait(False)
                     Else
@@ -350,6 +351,15 @@ Public NotInheritable Class PostgresBulkCopy
 
     Private Shared Function Plain(name As String) As String
         Return name.Trim().Trim("["c, "]"c, """"c).Replace("_", "")
+    End Function
+
+    ''' <summary>A System.Data.SqlTypes value (SqlString, SqlInt32, ...) as its plain value, its Null as Nothing.</summary>
+    Private Shared Function PlainValue(item As Object) As Object
+        Dim n = TryCast(item, INullable)
+        If n Is Nothing Then Return item
+        If n.IsNull Then Return Nothing
+        Dim result As Object = item.GetType().GetProperty("Value").GetValue(item)
+        Return If(TypeOf result Is Char(), New String(DirectCast(result, Char())), result)
     End Function
 
     Private Shared Function Quote(identifier As String) As String

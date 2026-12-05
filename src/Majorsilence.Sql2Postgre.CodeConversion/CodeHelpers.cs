@@ -2,8 +2,9 @@ namespace Majorsilence.Sql2Postgre.CodeConversion;
 
 /// <summary>
 /// Classes the converter adds to a converted project when the code uses something Npgsql has no
-/// class of the same shape for: <see cref="BulkCopy"/> (PostgresBulkCopy, for SqlBulkCopy) and
-/// <see cref="TableValue"/> (PostgresTableValue, for SqlDbType.Structured). The
+/// class of the same shape for: <see cref="BulkCopy"/> (PostgresBulkCopy, for SqlBulkCopy),
+/// <see cref="TableValue"/> (PostgresTableValue, for SqlDbType.Structured) and
+/// <see cref="SqlTypes"/> (PostgresSqlTypes, for SqlDataReader's SqlTypes getters). The
 /// source, in C# or VB, is written once into the project's folder (the folder of the
 /// .csproj/.vbproj above the file, else the input's root).
 /// </summary>
@@ -14,6 +15,9 @@ public static class CodeHelpers
 
     /// <summary>PostgresTableValue: the rows of a table-valued parameter as the text of a composite array (WP A.8).</summary>
     public const string TableValue = "PostgresTableValue";
+
+    /// <summary>PostgresSqlTypes: SqlDataReader's GetSql… getters for any data reader, and SqlTypes parameter values (WP A.9).</summary>
+    public const string SqlTypes = "PostgresSqlTypes";
 
     private const string Prefix = "Majorsilence.Sql2Postgre.CodeConversion.Helpers.";
 

@@ -121,12 +121,12 @@ internal static class AdoNetMap
         [50000] = ["P0001"], // RAISERROR / THROW with a message
     };
 
-    /// <summary>System.Data.SqlTypes types.</summary>
-    public static readonly HashSet<string> SqlTypes = new(StringComparer.Ordinal)
-    {
-        "SqlString", "SqlInt16", "SqlInt32", "SqlInt64", "SqlByte", "SqlBoolean", "SqlDecimal", "SqlDouble", "SqlSingle",
-        "SqlMoney", "SqlDateTime", "SqlGuid", "SqlBinary", "SqlBytes", "SqlChars", "SqlXml",
-    };
+    /// <summary>SqlDataReader's System.Data.SqlTypes getters, which PostgresSqlTypes gives any data reader (WP A.9).</summary>
+    public static readonly string[] SqlTypesGetters =
+    [
+        "GetSqlString", "GetSqlInt16", "GetSqlInt32", "GetSqlInt64", "GetSqlByte", "GetSqlBoolean", "GetSqlDecimal", "GetSqlDouble", "GetSqlSingle",
+        "GetSqlMoney", "GetSqlDateTime", "GetSqlGuid", "GetSqlBinary", "GetSqlBytes", "GetSqlChars", "GetSqlXml", "GetSqlValue", "GetSqlValues",
+    ];
 
     /// <summary>The SqlException members other than Message, and why each has no direct counterpart.</summary>
     public static readonly Dictionary<string, string> ExceptionMembers = new(StringComparer.Ordinal)

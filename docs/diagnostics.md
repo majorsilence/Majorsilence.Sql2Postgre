@@ -2048,10 +2048,29 @@ Connection string keys with no Npgsql counterpart are dropped: `MultipleActiveRe
 It is a Warning for a named instance (`server\instance`) or LocalDB, which PostgreSQL does not
 have: give the PostgreSQL server's port instead.
 
-### S2P8007 SqlTypes (Error)
+### S2P8007 SqlTypes (Warning, Info or Error)
 
-`System.Data.SqlTypes` values (`SqlString`, `SqlInt32`, …) and the readers that return them
-(`GetSqlString`, …) are SqlClient's. Use the plain .NET types, the plain getters and `IsDBNull`.
+`System.Data.SqlTypes` (`SqlString`, `SqlInt32`, …) is .NET's own and keeps working with Npgsql.
+Two things were SqlClient's, and `sql2pg code` handles both with `PostgresSqlTypes`, a class it adds
+to the project (C# or VB):
+
+- **Warning:** SqlDataReader's getters (`GetSqlString`, `GetSqlInt32`, … `GetSqlValue`,
+  `GetSqlValues`). The class gives any data reader the same getters as extension methods, so the
+  calls stay as they are. What differs:
+  - a `SqlString` has the default culture and compare options, not the column's collation;
+  - a `SqlDecimal` has the value's precision and scale, not the column's;
+  - `GetSqlValue` takes the type from the PostgreSQL column: a converted `tinyint` gives
+    `SqlInt16` (not `SqlByte`) and a converted `money` gives `SqlDecimal` (not `SqlMoney`).
+    `timestamp(3)` and `timestamp(0)` columns give `SqlDateTime`, so a `datetime2(3)` or
+    `datetime2(0)` column does too, where SqlClient gives `DateTime`.
+- **Info:** SqlTypes values as parameters. Npgsql writes none, so in a file that uses SqlTypes each
+  parameter value (other than a literal or `DBNull.Value`) is wrapped in
+  `PostgresSqlTypes.Value(…)`, which gives the plain value SqlClient sends (`Null` →
+  `DBNull.Value`). `SqlValue = x` becomes `Value = …` the same way. A value set where the
+  converter cannot see it is a parameter (a parameter reached through a method call, say) is not
+  wrapped: wrap it yourself.
+- **Error:** reading `SqlParameter.SqlValue` (read `Value`), and getters of newer SqlClient types
+  (`GetSqlJson`, `GetSqlVector`), which have no counterpart.
 
 ### S2P8008 SqlClientOnly (Error)
 

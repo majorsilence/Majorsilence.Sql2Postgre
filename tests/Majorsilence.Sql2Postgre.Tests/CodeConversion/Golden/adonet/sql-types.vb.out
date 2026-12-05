@@ -1,0 +1,33 @@
+Imports System
+Imports System.Data
+Imports System.Data.SqlTypes
+Imports Npgsql
+Imports NpgsqlTypes
+
+Public Class People
+    Public Sub Copy(connection As NpgsqlConnection, name As SqlString, age As SqlInt32)
+        Using read As New NpgsqlCommand("SELECT name, age FROM public.person", connection)
+            Using reader = read.ExecuteReader()
+                While reader.Read()
+                    Dim n As SqlString = reader.GetSqlString(0)
+                    Dim a As SqlInt32 = reader.GetSqlInt32(1)
+                    Dim values(1) As Object
+                    reader.GetSqlValues(values)
+                End While
+            End Using
+        End Using
+
+        Using write As New NpgsqlCommand("INSERT INTO public.person (name, age, note) VALUES (@name, @age, @note)", connection)
+            write.Parameters.AddWithValue("@name", PostgresSqlTypes.Value(name))
+            write.Parameters.Add("@age", NpgsqlDbType.Integer).Value = PostgresSqlTypes.Value(age)
+            write.Parameters.Add(New NpgsqlParameter("@note", PostgresSqlTypes.Value(SqlString.Null)))
+            write.Parameters.Add(New NpgsqlParameter With {.ParameterName = "@born", .Value = PostgresSqlTypes.Value(SqlDateTime.Null)})
+            write.Parameters.AddWithValue("@none", DBNull.Value)
+            Dim p As New NpgsqlParameter("@flag", NpgsqlDbType.Boolean)
+            p.Value = PostgresSqlTypes.Value(SqlBoolean.True)
+            write.Parameters.Add(p)
+            write.Parameters("@age").Value = PostgresSqlTypes.Value(age)
+            write.ExecuteNonQuery()
+        End Using
+    End Sub
+End Class

@@ -11,6 +11,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.SqlTypes;
 using System.Globalization;
 using System.Text;
 
@@ -35,7 +36,7 @@ public static class PostgresTableValue
             {
                 if (i > 0)
                     row.Append(',');
-                if (values[i] is { } value && value is not DBNull)
+                if (Plain(values[i]) is { } value && value is not DBNull)
                     row.Append(Quoted(Text(value)));
             }
             array.Append(Quoted(row.Append(')').ToString()));
@@ -72,6 +73,17 @@ public static class PostgresTableValue
         var values = new object?[record.FieldCount];
         record.GetValues(values!);
         return values;
+    }
+
+    /// <summary>A System.Data.SqlTypes value (SqlString, SqlInt32, ...) as its plain value, its Null as null.</summary>
+    private static object? Plain(object? value)
+    {
+        if (value is not INullable n)
+            return value;
+        if (n.IsNull)
+            return null;
+        object? plain = value.GetType().GetProperty("Value")!.GetValue(value);
+        return plain is char[] chars ? new string(chars) : plain;
     }
 
     /// <summary>A double-quoted element of a row or array literal: backslash and quote escaped.</summary>

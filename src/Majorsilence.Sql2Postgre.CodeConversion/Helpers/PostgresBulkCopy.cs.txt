@@ -15,6 +15,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Data;
 using System.Data.Common;
+using System.Data.SqlTypes;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -191,7 +192,7 @@ public sealed class PostgresBulkCopy : IDisposable, IAsyncDisposable
                 await importer.StartRowAsync(ct).ConfigureAwait(false);
                 foreach (var (source, target) in pairs)
                 {
-                    object? value = source < row.Length ? row[source] : null;
+                    object? value = PlainValue(source < row.Length ? row[source] : null);
                     if (value is null || value is DBNull)
                         await importer.WriteNullAsync(ct).ConfigureAwait(false);
                     else
@@ -319,6 +320,17 @@ public sealed class PostgresBulkCopy : IDisposable, IAsyncDisposable
         string.Equals(Plain(postgres), Plain(sqlServer), StringComparison.OrdinalIgnoreCase);
 
     private static string Plain(string name) => name.Trim().Trim('[', ']', '"').Replace("_", "", StringComparison.Ordinal);
+
+    /// <summary>A System.Data.SqlTypes value (SqlString, SqlInt32, ...) as its plain value, its Null as null.</summary>
+    private static object? PlainValue(object? value)
+    {
+        if (value is not INullable n)
+            return value;
+        if (n.IsNull)
+            return null;
+        object? plain = value.GetType().GetProperty("Value")!.GetValue(value);
+        return plain is char[] chars ? new string(chars) : plain;
+    }
 
     private static string Quote(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
 

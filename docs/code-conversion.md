@@ -95,8 +95,20 @@ types in full:
   `web.config`/`app.config` (whose SqlClient `providerName` becomes `Npgsql`). The files are
   edited in place, and diagnostics name the setting, never its value. Database projects
   (`.sqlproj`, `.dbproj`) are left as they are (S2P8051).
-- **Reported:** `SqlBulkCopy` (S2P8004), table-valued parameters (S2P8003), `SqlTypes` (S2P8007),
-  and SqlClient-only features (S2P8008).
+- **Classes added to the project.** Where Npgsql has nothing of the same shape, the converter
+  writes a class of its own, in C# or VB, once into the project's folder (the folder of the
+  `.csproj`/`.vbproj`, else the input's root):
+  - `SqlBulkCopy` (S2P8004, Warning) → `PostgresBulkCopy`, the same members over Npgsql's binary
+    COPY;
+  - table-valued parameters (S2P8003, Warning): `SqlDbType.Structured` → `NpgsqlDbType.Unknown`,
+    the value wrapped in `PostgresTableValue.From(…)`, which writes a `DataTable` or data reader as
+    the text of the converted routine's composite array; `TypeName` is removed;
+  - SqlTypes (S2P8007): `SqlString`, `SqlInt32` and the rest are .NET's own and stay. The
+    reader's `GetSql…` getters stay too, served by `PostgresSqlTypes` (extension methods on any
+    data reader); parameter values in a file that uses SqlTypes go through
+    `PostgresSqlTypes.Value(…)`, since Npgsql writes no SqlTypes value.
+- **Reported:** SqlClient-only features (S2P8008), `SqlDataRecord` and Dapper's
+  `AsTableValuedParameter` (S2P8003, Error).
 
 ## SQL in code
 

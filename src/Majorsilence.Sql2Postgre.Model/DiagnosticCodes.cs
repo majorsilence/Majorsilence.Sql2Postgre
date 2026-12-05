@@ -504,7 +504,7 @@ public static class DiagnosticCodes
     /// <summary>Connection string keys with no Npgsql counterpart, or a SQL Server instance name.</summary>
     public const string ConnectionStringKeyDropped = "S2P8006";
 
-    /// <summary>System.Data.SqlTypes values.</summary>
+    /// <summary>System.Data.SqlTypes: SqlDataReader's GetSql… getters and SqlTypes parameter values, through PostgresSqlTypes (WP A.9).</summary>
     public const string SqlTypes = "S2P8007";
 
     /// <summary>A SqlClient feature with no Npgsql counterpart (query notifications, InfoMessage, XML readers, …).</summary>

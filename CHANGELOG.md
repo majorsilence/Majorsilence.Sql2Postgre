@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **SqlTypes from application code** (WP A.9): `sql2pg code` no longer reports `SqlString`,
+  `SqlInt32` and the other `System.Data.SqlTypes`, which are .NET's own. SqlDataReader's
+  `GetSql…` getters stay as they are, served by `PostgresSqlTypes`, a class it adds to the project
+  (C# or VB) with the same getters for any data reader; parameter values in a file that uses
+  SqlTypes are wrapped in `PostgresSqlTypes.Value(…)`, and `SqlValue = x` becomes `Value = …`.
+  S2P8007 is a Warning for the getters and Info for the values; reading `SqlValue` and `GetSqlJson`
+  stay Errors. `PostgresBulkCopy` and `PostgresTableValue` take SqlTypes values in a `DataTable`.
+  `docs/code-conversion.md` now describes the classes added for WP A.7 and A.8 too.
 - **Table-valued parameters from application code** (WP A.8): `sql2pg code` makes
   `SqlDbType.Structured` parameters `NpgsqlDbType.Unknown` and wraps their values in
   `PostgresTableValue.From(…)`, a class it adds to the project (C# or VB) that writes a

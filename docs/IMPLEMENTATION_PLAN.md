@@ -1974,6 +1974,38 @@ to map a class to the composite and build an array of it. Most code builds the r
   (a procedure and a function taking table types; NULLs, empty strings, quotes and backslashes,
   dates, decimals, a deleted row, an empty table, a data reader).
 
+#### WP A.9 — SqlTypes from application code (S)
+
+Stage A reported `System.Data.SqlTypes` (S2P8007, Error). The types themselves (`SqlString`,
+`SqlInt32`, …) are .NET's own (System.Data.Common), not SqlClient's, and keep working; what is
+SqlClient's is the reader's `GetSql…` getters, and Npgsql writes no SqlTypes value as a
+parameter. The converter now keeps such code working unchanged.
+
+- **PostgresSqlTypes** (C# and VB, added to the project as PostgresBulkCopy is):
+  - extension methods on `IDataRecord` of SqlDataReader's names: `GetSqlString`, `GetSqlInt16`,
+    `GetSqlInt32`, `GetSqlInt64`, `GetSqlByte`, `GetSqlBoolean`, `GetSqlDecimal`, `GetSqlDouble`,
+    `GetSqlSingle`, `GetSqlMoney`, `GetSqlDateTime`, `GetSqlGuid`, `GetSqlBinary`, `GetSqlBytes`,
+    `GetSqlChars`, `GetSqlXml`, `GetSqlValue`, `GetSqlValues`: NULL gives the type's `Null`;
+    `GetSqlValue` picks the type from the converted column's (`timestamp(3)` and `timestamp(0)`,
+    the converted `datetime` and `smalldatetime`, give `SqlDateTime`);
+  - `PostgresSqlTypes.Value(x)`: a SqlTypes value as the plain value SqlClient sends (`Null` →
+    `DBNull.Value`); anything else unchanged.
+- **The converter**: calls to the getters stay as they are (the extension methods take them) and
+  the class is added, with S2P8007 as a Warning that says what differs. In a file that uses
+  SqlTypes (imports `System.Data.SqlTypes`, names it, or calls a getter), each parameter value
+  other than a literal or `DBNull.Value` is wrapped in `PostgresSqlTypes.Value(…)` (S2P8007,
+  Info): `AddWithValue(name, x)`, `new SqlParameter(name, x)`, `Value = x` in an initializer, and
+  `.Value = x` on a parameter (`Parameters[…]`, `Parameters.Add(…)`, or a variable holding one).
+  `SqlValue = x` becomes `Value = …` the same way; reading `SqlValue` stays reported (Error).
+  The types are no longer reported. `GetSqlJson` and other getters of newer SqlClient types stay
+  reported.
+- PostgresBulkCopy and PostgresTableValue take SqlTypes values in a `DataTable`, as SqlClient
+  does.
+- Tests: golden files (C#, VB); a program in C# and in VB, compiled and run before conversion on
+  SQL Server and after it on PostgreSQL, with the same output (each getter on values and NULLs,
+  `GetSqlValue(s)`, SqlTypes values and nulls as parameters, a `DataTable` of SqlTypes to
+  PostgresBulkCopy and to a table-valued parameter).
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package
