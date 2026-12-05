@@ -540,7 +540,7 @@ public static class DiagnosticCodes
     /// <summary>EF Core model names: OnModelCreating names everything as the converted schema does.</summary>
     public const string EfNaming = "S2P8041";
 
-    /// <summary>An EF.Functions method or model feature (temporal tables) with no PostgreSQL counterpart.</summary>
+    /// <summary>A SQL Server EF.Functions method: through PostgresEfFunctions where an mssql_compat helper or a built-in has its behaviour (WP A.11), else reported, as are temporal tables.</summary>
     public const string EfSqlServerFunction = "S2P8042";
 
     /// <summary>EF Core migrations made for SQL Server: regenerate them.</summary>

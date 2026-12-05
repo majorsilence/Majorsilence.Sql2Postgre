@@ -47,6 +47,9 @@ public sealed record CodeFileResult(string Path, string Language, string NewText
 
     /// <summary>The helper classes (<see cref="CodeHelpers"/>) the converted file uses: the project needs their source.</summary>
     public IReadOnlyList<string> Helpers { get; init; } = [];
+
+    /// <summary>The mssql_compat helpers the converted file needs in the database (<c>sql2pg code</c> writes them to sql2pg-compat.sql).</summary>
+    public IReadOnlyList<string> CompatFunctions { get; init; } = [];
 }
 
 /// <summary>Every file of a code conversion.</summary>

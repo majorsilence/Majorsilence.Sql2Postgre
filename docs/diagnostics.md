@@ -2119,8 +2119,10 @@ procedure and call it, or into the application code.
 ### S2P8013 CompatHelperInCode (Warning)
 
 The translated SQL calls `mssql_compat` helpers (for example `charindex`, `datediff`). `sql2pg
-schema` creates only the helpers the schema needs. Make sure the database has these too, or
-rewrite the expression.
+schema` creates only the helpers the schema needs, so `sql2pg code` writes the ones the converted
+code calls (SQL in code, and EF functions, S2P8042) to `sql2pg-compat.sql` at the output's root:
+`CREATE SCHEMA IF NOT EXISTS` and a `CREATE OR REPLACE FUNCTION` for each, in the compat schema
+the options name. Run it once against the converted database.
 
 ### S2P8020 ProcedureCursors (Error)
 
@@ -2181,16 +2183,35 @@ at the end of `OnModelCreating` (or adds the method):
   datetime and datetime2 are converted to. Npgsql's default for `DateTime` is
   `timestamp with time zone`.
 
-It is a Warning when the loop cannot be added (an expression-bodied OnModelCreating), and under
+An expression-bodied `OnModelCreating` is given a block body to hold it. It is a Warning under
 `NameStyle = SnakeCase`, where the model needs a snake_case convention.
 
-### S2P8042 EfSqlServerFunction (Error)
+### S2P8042 EfSqlServerFunction (Warning or Error)
 
-An `EF.Functions` method that only SQL Server translates (`DateDiffDay` and the other
-`DateDiff…` methods, `DateFromParts`, `IsDate`, `IsNumeric`, `DataLength`, full-text `Contains`
-and `FreeText`), or a temporal table (`IsTemporal`). Write the query with what Npgsql translates.
-For example, `(end.Date - start.Date).Days` for a day difference, or `EF.Functions.ILike` and
-`to_tsvector` search. Keep history with a trigger instead of a temporal table.
+An `EF.Functions` method that only SQL Server translates.
+
+**Warning:** `DateDiffYear`, `DateDiffMonth`, `DateDiffWeek`, `DateDiffDay`, `DateDiffHour`,
+`DateDiffMinute`, `DateDiffSecond`, `DateDiffMillisecond`, `DateDiffMicrosecond`, `IsDate`,
+`IsNumeric` and `DateFromParts` become methods of `PostgresEfFunctions`, a class the converter
+adds to the project (C# or VB), which EF maps to SQL functions:
+
+- `DateDiff("day", a, b)` → `mssql_compat.datediff('day', a, b)`, which counts boundaries crossed
+  as SQL Server does (`DATEDIFF(year, '2024-12-31', '2025-01-01')` is 1; weeks start on Sunday);
+- `IsDate(s)`, `IsNumeric(s)` → `mssql_compat.isdate`, `mssql_compat.isnumeric`; the converter
+  compares them with 1 (`(PostgresEfFunctions.IsDate(s) == 1)`), since they return 1 or 0;
+- `DateFromParts(y, m, d)` → PostgreSQL's `make_date`.
+
+The converter adds `PostgresEfFunctions.Register(modelBuilder)` to each DbContext's
+`OnModelCreating` (making one if there is none); `sql2pg code` converts a project's DbContext
+files again when another of its files uses the class. The `mssql_compat` helpers must exist in
+the database: `sql2pg code` writes them to `sql2pg-compat.sql` (S2P8013). `DateDiff` takes
+`DateTime` and `DateOnly` values; `DateTimeOffset`, `TimeSpan` and `TimeOnly` arguments do not
+compile against it: write those with what Npgsql translates.
+
+**Error:** the others (`DateDiffNanosecond`, the other `…FromParts`, `DataLength`, full-text
+`Contains` and `FreeText`, `AtTimeZone`), and temporal tables (`IsTemporal`). Write the query with
+what Npgsql translates, for example `EF.Functions.ILike` and `to_tsvector` search. Keep history with
+a trigger instead of a temporal table.
 
 ### S2P8043 EfMigrations (Warning)
 

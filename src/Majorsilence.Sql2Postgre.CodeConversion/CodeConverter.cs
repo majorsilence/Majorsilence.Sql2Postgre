@@ -9,7 +9,11 @@ namespace Majorsilence.Sql2Postgre.CodeConversion;
 /// <summary>How code is converted.</summary>
 /// <param name="Schema">The schema conversion options the database was (or will be) converted with: names, types, target version.</param>
 /// <param name="Model">The source database, when <c>--source</c> is given: tables, identity columns, procedures.</param>
-public sealed record CodeConversionOptions(ConversionOptions Schema, DatabaseModel? Model = null);
+/// <summary>What the code converter works from.</summary>
+/// <param name="Schema">The options the database was converted with.</param>
+/// <param name="Model">The source database, for rewrites that depend on the converted schema.</param>
+/// <param name="RegisterEfFunctions">Another file of the project uses PostgresEfFunctions: register it in this file's DbContexts (WP A.11).</param>
+public sealed record CodeConversionOptions(ConversionOptions Schema, DatabaseModel? Model = null, bool RegisterEfFunctions = false);
 
 /// <summary>One file being converted: its tree, and the edits and diagnostics the rules add.</summary>
 public sealed class CodeContext(string path, ICodeLanguage language, SyntaxTree tree, CodeConversionOptions options)
@@ -25,6 +29,9 @@ public sealed class CodeContext(string path, ICodeLanguage language, SyntaxTree 
 
     /// <summary>The helper classes (<see cref="CodeHelpers"/>) the converted file uses, which the project must get.</summary>
     public SortedSet<string> Helpers { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>The mssql_compat helpers (<c>datediff</c>, …) the converted file needs in the database.</summary>
+    public SortedSet<string> CompatFunctions { get; } = new(StringComparer.Ordinal);
 
     /// <summary>The namespaces the file imports.</summary>
     public IReadOnlyList<string> Imports => _imports ??= Language.Imports(Root);
@@ -83,6 +90,7 @@ public sealed class CodeConverter(CodeConversionOptions options, IReadOnlyList<I
             return new CodeFileResult(relativePath, language.Name, converted, context.Edits.ToList(), context.Diagnostics.ToList())
             {
                 Helpers = context.Helpers.ToList(),
+                CompatFunctions = context.CompatFunctions.ToList(),
             };
         }
         catch (Exception ex) when (ex is OverlappingEditsException or InvalidOperationException or ArgumentException)

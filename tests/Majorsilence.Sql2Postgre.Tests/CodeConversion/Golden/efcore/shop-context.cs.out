@@ -33,6 +33,7 @@ public sealed class ShopContext(string connectionString) : DbContext
             person.Property(p => p.Balance).HasColumnType("numeric(19,4)").HasDefaultValueSql("0");
             person.HasIndex(p => p.LastName);
         });
+        PostgresEfFunctions.Register(modelBuilder);
 
         // sql2pg: name tables, columns, keys, indexes and foreign keys as the converted schema does.
         foreach (var entity in modelBuilder.Model.GetEntityTypes())
@@ -58,5 +59,5 @@ public sealed class ShopContext(string connectionString) : DbContext
     }
 
     public int RecentDays(DateTime since) =>
-        People.Count(p => EF.Functions.DateDiffDay(p.CreatedAt, since) < 7);
+        People.Count(p => PostgresEfFunctions.DateDiff("day", p.CreatedAt, since) < 7);
 }

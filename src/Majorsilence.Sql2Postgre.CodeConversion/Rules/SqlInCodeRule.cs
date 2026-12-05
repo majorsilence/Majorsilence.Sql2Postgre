@@ -92,8 +92,12 @@ public sealed partial class SqlInCodeRule : ICodeRule
         if (translation.Diagnostics.Any(d => d.Severity == Severity.Error))
             return;
         if (translation.CompatFunctions.Count > 0)
+        {
+            c.CompatFunctions.UnionWith(translation.CompatFunctions);
             c.Report(DiagnosticCodes.CompatHelperInCode, Severity.Warning, expression,
-                $"The translated SQL calls mssql_compat helpers ({string.Join(", ", translation.CompatFunctions)}): they must exist in the database (sql2pg schema creates the ones the schema needs; create these too).");
+                $"The translated SQL calls mssql_compat helpers ({string.Join(", ", translation.CompatFunctions)}): they must exist in the database. sql2pg schema creates the ones the schema needs; "
+                + $"sql2pg code writes these to {CodeHelpers.CompatScript}: run it once against the database.");
+        }
 
         string sql = translation.Sql;
         if (!text.Value.Contains('\n'))

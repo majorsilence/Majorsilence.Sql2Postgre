@@ -2034,6 +2034,41 @@ adds a type, and the rows must go as text of no type. Dapper lets a parameter ad
   same output (a procedure and a function taking table types; `AsTableValuedParameter` in an
   anonymous object and in `DynamicParameters`, a `DataTable` in an anonymous object).
 
+#### WP A.11 — EF Core's SQL Server functions, and the helpers code needs (M)
+
+WP A.6 reported `EF.Functions` methods with no Npgsql counterpart (S2P8042, Error). The common
+ones have an `mssql_compat` helper or a PostgreSQL built-in with SQL Server's behaviour, and EF
+Core maps a C# method to a SQL function (`HasDbFunction`), so the queries can keep them. And
+SQL in code that calls `mssql_compat` helpers (S2P8013) left creating them to the user, with no
+SQL to do it.
+
+- **PostgresEfFunctions** (C# and VB, added to the project as the other classes are): methods EF
+  maps to SQL functions, and `PostgresEfFunctions.Register(modelBuilder)`, which maps them:
+  - `DateDiff(part, start, end)` (DateTime, DateOnly, nullable or not) →
+    `mssql_compat.datediff(part, start, end)`, which counts boundaries as SQL Server does;
+  - `IsDate(s)`, `IsNumeric(s)` → `mssql_compat.isdate`, `mssql_compat.isnumeric`;
+  - `DateFromParts(y, m, d)` → `make_date`.
+- **The converter**, in a file that imports EF Core:
+  - `EF.Functions.DateDiffYear` … `DateDiffMicrosecond(a, b)` → `PostgresEfFunctions.DateDiff("year", a, b)` …;
+  - `EF.Functions.IsDate(s)` → `(PostgresEfFunctions.IsDate(s) == 1)`, `IsNumeric` the same;
+  - `EF.Functions.DateFromParts(…)` → `PostgresEfFunctions.DateFromParts(…)`;
+  - S2P8042 is a Warning that says what to do (the helpers must exist; DateTimeOffset and time
+    arguments are not covered), and stays an Error for the others (`DateDiffNanosecond`, the
+    other `…FromParts`, `DataLength`, `Contains`, `FreeText`, `AtTimeZone`);
+  - `PostgresEfFunctions.Register(modelBuilder)` is added to the DbContext's `OnModelCreating`
+    (made if there is none). `sql2pg code` converts a project's DbContext files again when another
+    file of the project uses the class, so the call is there wherever the queries are.
+- **The helpers the code needs:** each converted file lists the `mssql_compat` helpers it needs
+  (SQL in code, EF functions), and `sql2pg code` writes `sql2pg-compat.sql` at the output's root:
+  `CREATE SCHEMA IF NOT EXISTS` and `CREATE OR REPLACE FUNCTION` for each, in the options' compat
+  schema. S2P8013 says so.
+- Migrations stay reported (S2P8043): they describe SQL Server's schema step by step, and the
+  converted schema replaces them; regenerating them from the converted model is the way.
+- Tests: golden files (C#, VB); the `code` verb writing `sql2pg-compat.sql` and registering in a
+  DbContext of another file; a DbContext program in C# run before conversion on SQL Server and
+  after it on PostgreSQL with the same output (each DateDiff unit across boundaries, IsDate,
+  IsNumeric, DateFromParts, in Where and Select).
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

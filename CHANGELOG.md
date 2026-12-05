@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **EF Core's SQL Server functions** (WP A.11): `sql2pg code` turns `EF.Functions.DateDiffYear` …
+  `DateDiffMicrosecond`, `IsDate`, `IsNumeric` and `DateFromParts` into methods of
+  `PostgresEfFunctions`, a class it adds to the project (C# or VB), which EF maps to
+  `mssql_compat.datediff`, `isdate`, `isnumeric` and `make_date` with SQL Server's results, and adds
+  `PostgresEfFunctions.Register(modelBuilder)` to the DbContext's `OnModelCreating`, in whichever
+  file of the project it is. S2P8042 is a Warning for these (it was an Error).
+- **The helpers converted code needs** (WP A.11): `sql2pg code` writes `sql2pg-compat.sql` with the
+  `mssql_compat` functions the converted code calls (SQL in code, EF functions), to run once against
+  the database. S2P8013 says so.
+- **An expression-bodied `OnModelCreating`** (WP A.6, fixed in WP A.11) is given a block body to hold
+  the naming loop; it was a Warning before.
 - **Dapper table-valued parameters** (WP A.10): `sql2pg code` turns `rows.AsTableValuedParameter(…)`
   into `PostgresDapperTableValue.From(rows)`, from a class it adds to the project (C# or VB) next to
   `PostgresTableValue`: a Dapper parameter that adds itself as an `NpgsqlParameter` of

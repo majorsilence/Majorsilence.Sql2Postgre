@@ -142,8 +142,9 @@ SQL found in these places is translated from T-SQL and written back where it was
     are bigint, which `(int)command.ExecuteScalar()` cannot unbox.
   - `EXEC proc @a, @b` with parameters becomes `CALL proc(a => @a, b => @b)`, or `SELECT * FROM
     f(…)` for a procedure converted to a function (that needs `--source`).
-  - Procedural T-SQL in a command is reported (S2P8012), as are `mssql_compat` helpers the SQL
-    needs (S2P8013).
+  - Procedural T-SQL in a command is reported (S2P8012). `mssql_compat` helpers the SQL needs
+    are reported (S2P8013) and written to `sql2pg-compat.sql` at the output's root, to run once
+    against the database.
 
 ## Stored procedure calls
 
@@ -200,9 +201,16 @@ In files that import `Microsoft.EntityFrameworkCore`:
   `OnModelCreating` names every table, column, key, index and foreign key as the converted
   schema does: lower case, with schemas through the schema map. It also gives `DateTime`
   properties `timestamp without time zone`, the converted type of datetime and datetime2
-  (S2P8041).
+  (S2P8041). An expression-bodied `OnModelCreating` is given a block body.
+- **SQL Server's EF functions** (S2P8042, Warning): `EF.Functions.DateDiffDay(a, b)` and the other
+  `DateDiff…` methods down to microseconds, `IsDate`, `IsNumeric` and `DateFromParts` become
+  methods of `PostgresEfFunctions`, a class the converter adds to the project, which EF maps to
+  `mssql_compat.datediff`, `isdate`, `isnumeric` and PostgreSQL's `make_date`, with SQL Server's
+  results. `PostgresEfFunctions.Register(modelBuilder)` is added to `OnModelCreating` (in the
+  DbContext's file, wherever the queries are), and the helpers go to `sql2pg-compat.sql`.
 - **Raw SQL** (`FromSqlRaw`, `FromSql`, `ExecuteSql…`) is translated like other SQL in code.
-- **Reported:** `EF.Functions` methods only SQL Server translates, and temporal tables (S2P8042).
+- **Reported:** the other `EF.Functions` methods only SQL Server translates (`DataLength`,
+  full-text `Contains`, `DateDiffNanosecond`, …), and temporal tables (S2P8042).
   Migrations made for SQL Server are reported too; regenerate them instead of converting them
   (S2P8043).
 - **Project files.** `Microsoft.EntityFrameworkCore.SqlServer` becomes

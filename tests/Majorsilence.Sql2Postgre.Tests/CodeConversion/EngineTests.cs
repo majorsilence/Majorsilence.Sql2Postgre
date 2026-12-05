@@ -169,6 +169,44 @@ public class EngineTests
         }
     }
 
+    /// <summary>
+    /// WP A.11: EF functions in one file register PostgresEfFunctions in the DbContext of another
+    /// file of the project, and the mssql_compat helpers the code calls go to sql2pg-compat.sql.
+    /// </summary>
+    [Test]
+    public async Task CodeVerbRegistersEfFunctionsAndWritesTheCompatHelpers()
+    {
+        string dir = Path.Combine(TestContext.CurrentContext.WorkDirectory, $"codeef-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(dir, "in", "App"));
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />\n");
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "ShopContext.cs"),
+            "using Microsoft.EntityFrameworkCore;\npublic sealed class ShopContext : DbContext\n{\n    protected override void OnModelCreating(ModelBuilder modelBuilder)\n    {\n    }\n}\n");
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "Reports.cs"),
+            "using System;\nusing System.Linq;\nusing Microsoft.EntityFrameworkCore;\npublic static class Reports\n{\n"
+            + "    public static int Late(IQueryable<DateTime> placed) => placed.Count(p => EF.Functions.DateDiffDay(p, DateTime.Now) > 2);\n}\n");
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "Repo.cs"),
+            "using Microsoft.Data.SqlClient;\nclass Repo { SqlCommand Find(SqlConnection c) => new SqlCommand(\"SELECT CHARINDEX('a', 'cba', 2)\", c); }\n");
+        var output = new StringWriter();
+        await new Sql2PgCli(output, new StringWriter()).InvokeAsync(["code", Path.Combine(dir, "in"), "--out", Path.Combine(dir, "out")]);
+        try
+        {
+            string compat = File.ReadAllText(Path.Combine(dir, "out", CodeHelpers.CompatScript));
+            Assert.Multiple(() =>
+            {
+                Assert.That(File.ReadAllText(Path.Combine(dir, "out", "App", "ShopContext.cs")), Does.Contain("PostgresEfFunctions.Register(modelBuilder);"), output.ToString());
+                Assert.That(File.ReadAllText(Path.Combine(dir, "out", "App", "Reports.cs")), Does.Contain("PostgresEfFunctions.DateDiff(\"day\", p, DateTime.Now)"));
+                Assert.That(File.Exists(Path.Combine(dir, "out", "App", "PostgresEfFunctions.cs")), Is.True);
+                Assert.That(compat, Does.Contain("CREATE SCHEMA IF NOT EXISTS mssql_compat;"));
+                Assert.That(compat, Does.Contain("FUNCTION mssql_compat.datediff(").And.Contain("FUNCTION mssql_compat.charindex("));
+                Assert.That(output.ToString(), Does.Contain("Wrote " + CodeHelpers.CompatScript));
+            });
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     /// <summary>WP A.7: code that uses SqlBulkCopy gets PostgresBulkCopy, once, in its project's folder and language.</summary>
     [Test]
     public async Task CodeVerbAddsTheBulkCopyClassToTheProject()

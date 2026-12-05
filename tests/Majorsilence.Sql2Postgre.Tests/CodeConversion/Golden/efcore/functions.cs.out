@@ -1,0 +1,60 @@
+using System;
+using System.Linq;
+using Microsoft.EntityFrameworkCore;
+
+public sealed class Order
+{
+    public int Id { get; set; }
+    public DateTime Placed { get; set; }
+    public DateTime? Shipped { get; set; }
+    public string Code { get; set; } = "";
+}
+
+public sealed class ShopContext : DbContext
+{
+    public DbSet<Order> Orders => Set<Order>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Order>().ToTable("Order", "dbo");
+        PostgresEfFunctions.Register(modelBuilder);
+
+        // sql2pg: name tables, columns, keys, indexes and foreign keys as the converted schema does.
+        foreach (var entity in modelBuilder.Model.GetEntityTypes())
+        {
+            if (entity.GetTableName() is { } table)
+                entity.SetTableName(table.ToLowerInvariant());
+            if (entity.GetSchema() is { } schema)
+                entity.SetSchema(schema.ToLowerInvariant() switch { "dbo" => "public", var other => other });
+            foreach (var property in entity.GetProperties())
+            {
+                property.SetColumnName(property.GetColumnName().ToLowerInvariant());
+                // datetime and datetime2 are converted to timestamp (without time zone); Npgsql's default for DateTime is timestamptz.
+                if ((property.ClrType == typeof(System.DateTime) || property.ClrType == typeof(System.DateTime?)) && property.FindAnnotation("Relational:ColumnType") is null)
+                    property.SetColumnType("timestamp without time zone");
+            }
+            foreach (var key in entity.GetKeys())
+                key.SetName(key.GetName()?.ToLowerInvariant());
+            foreach (var foreignKey in entity.GetForeignKeys())
+                foreignKey.SetConstraintName(foreignKey.GetConstraintName()?.ToLowerInvariant());
+            foreach (var index in entity.GetIndexes())
+                index.SetDatabaseName(index.GetDatabaseName()?.ToLowerInvariant());
+        }
+    }
+}
+
+public static class Reports
+{
+    public static object Run(ShopContext db) =>
+        db.Orders
+            .Where(o => PostgresEfFunctions.DateDiff("day", o.Placed, o.Shipped) > 2 && !(PostgresEfFunctions.IsDate(o.Code) == 1))
+            .Select(o => new
+            {
+                Months = PostgresEfFunctions.DateDiff("month", o.Placed, DateTime.Now),
+                Numeric = (PostgresEfFunctions.IsNumeric(o.Code) == 1),
+                Start = PostgresEfFunctions.DateFromParts(o.Placed.Year, 1, 1),
+                Nanos = EF.Functions.DateDiffNanosecond(o.Placed, o.Shipped),
+                Bytes = EF.Functions.DataLength(o.Code),
+            })
+            .ToList();
+}

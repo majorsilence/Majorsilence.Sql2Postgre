@@ -1,0 +1,29 @@
+Imports System
+Imports System.Linq
+Imports Microsoft.EntityFrameworkCore
+
+Public Class ShopContext
+    Inherits DbContext
+
+    Public ReadOnly Property Orders As DbSet(Of Order)
+        Get
+            Return [Set](Of Order)()
+        End Get
+    End Property
+
+    Protected Overrides Sub OnModelCreating(modelBuilder As ModelBuilder)
+        modelBuilder.Entity(Of Order)().ToTable("Order", "dbo")
+    End Sub
+End Class
+
+Public Class Order
+    Public Property Id As Integer
+    Public Property Placed As DateTime
+    Public Property Code As String
+End Class
+
+Public Module Reports
+    Public Function Late(db As ShopContext) As Integer
+        Return db.Orders.Count(Function(o) EF.Functions.DateDiffHour(o.Placed, DateTime.Now) > 48 AndAlso Not EF.Functions.IsNumeric(o.Code))
+    End Function
+End Module

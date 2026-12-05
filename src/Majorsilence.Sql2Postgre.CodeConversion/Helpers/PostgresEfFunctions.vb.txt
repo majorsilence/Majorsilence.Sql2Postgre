@@ -1,0 +1,76 @@
+' Added by sql2pg code: SQL Server's EF.Functions methods for EF Core on PostgreSQL.
+' The converter replaced EF.Functions.DateDiffDay(a, b) and the like with these methods, which EF
+' Core maps to SQL functions: PostgresEfFunctions.Register(modelBuilder), in OnModelCreating, maps
+' them. They run only inside a LINQ query.
+' - DateDiff counts boundaries as SQL Server's DATEDIFF does, through mssql_compat.datediff;
+'   IsDate and IsNumeric go through mssql_compat.isdate and mssql_compat.isnumeric (1 or 0).
+'   These helpers must exist in the database: sql2pg schema creates the ones the schema needs,
+'   and sql2pg code writes the ones the code needs to sql2pg-compat.sql.
+' - DateFromParts is PostgreSQL's make_date.
+Option Strict On
+Imports System
+Imports System.Reflection
+Imports Microsoft.EntityFrameworkCore
+
+Public Module PostgresEfFunctions
+    ''' <summary>
+    ''' Maps the methods to their SQL functions; schema is the compat schema the database was
+    ''' converted with. DateTime values are timestamp (without time zone), as the converted datetime
+    ''' and datetime2 columns are; Npgsql's default for DateTime is timestamptz.
+    ''' </summary>
+    Public Sub Register(modelBuilder As ModelBuilder, Optional schema As String = "mssql_compat")
+        For Each method In GetType(PostgresEfFunctions).GetMethods(BindingFlags.Public Or BindingFlags.Static)
+            Select Case method.Name
+                Case NameOf(DateDiff)
+                    Dim dateDiffFunction = modelBuilder.HasDbFunction(method).HasName("datediff").HasSchema(schema)
+                    For Each parameter In method.GetParameters()
+                        If parameter.ParameterType Is GetType(DateTime) OrElse parameter.ParameterType Is GetType(DateTime?) Then
+                            dateDiffFunction.HasParameter(parameter.Name).HasStoreType("timestamp without time zone")
+                        End If
+                    Next
+                Case NameOf(IsDate)
+                    modelBuilder.HasDbFunction(method).HasName("isdate").HasSchema(schema)
+                Case NameOf(IsNumeric)
+                    modelBuilder.HasDbFunction(method).HasName("isnumeric").HasSchema(schema)
+                Case NameOf(DateFromParts)
+                    modelBuilder.HasDbFunction(method).HasName("make_date").IsBuiltIn().HasStoreType("timestamp without time zone")
+            End Select
+        Next
+    End Sub
+
+    ''' <summary>SQL Server's DATEDIFF: the number of part boundaries (year, month, week, day, hour, minute, second, millisecond, microsecond) crossed from start to end.</summary>
+    Public Function DateDiff(part As String, start As DateTime, [end] As DateTime) As Integer
+        Throw InQueryOnly()
+    End Function
+
+    Public Function DateDiff(part As String, start As DateTime?, [end] As DateTime?) As Integer?
+        Throw InQueryOnly()
+    End Function
+
+    Public Function DateDiff(part As String, start As DateOnly, [end] As DateOnly) As Integer
+        Throw InQueryOnly()
+    End Function
+
+    Public Function DateDiff(part As String, start As DateOnly?, [end] As DateOnly?) As Integer?
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's ISDATE: 1 when the text reads as a date or datetime, else 0.</summary>
+    Public Function IsDate(text As String) As Integer
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's ISNUMERIC: 1 when SQL Server could convert the text to some numeric type, else 0.</summary>
+    Public Function IsNumeric(text As String) As Integer
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's DATEFROMPARTS, PostgreSQL's make_date.</summary>
+    Public Function DateFromParts(year As Integer, month As Integer, day As Integer) As DateTime
+        Throw InQueryOnly()
+    End Function
+
+    Private Function InQueryOnly() As InvalidOperationException
+        Return New InvalidOperationException("PostgresEfFunctions methods are translated to SQL by EF Core: call them only inside a LINQ query, after PostgresEfFunctions.Register(modelBuilder).")
+    End Function
+End Module
