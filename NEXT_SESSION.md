@@ -1,7 +1,7 @@
-# Handoff: what is left after WP A.9
+# Handoff: what is left after WP A.10
 
 Paste this to a new session, or point it at this file. It picks up where the previous session stopped
-(2026-12-05, `main` at the WP A.9 commit).
+(2026-12-05, `main` at the WP A.10 commit).
 
 ## Read first
 
@@ -11,7 +11,7 @@ Paste this to a new session, or point it at this file. It picks up where the pre
    - Nothing is dropped silently; an untranslated statement keeps a diagnostic code and stays as
      a comment.
    - A CHANGELOG entry under `## Unreleased` for every change.
-2. `docs/IMPLEMENTATION_PLAN.md`, the "Stage 4 — the long tail" section: WPs 4.1–4.32; the "Stage A" section: WPs A.1–A.9; and
+2. `docs/IMPLEMENTATION_PLAN.md`, the "Stage 4 — the long tail" section: WPs 4.1–4.32; the "Stage A" section: WPs A.1–A.10; and
    "Waiting for the maintainer".
 3. `BACKLOG.md`: what each finished WP did, where it departs from the plan, and the engine
    behaviour it established.
@@ -81,13 +81,14 @@ Paste this to a new session, or point it at this file. It picks up where the pre
 | A.7 | SqlBulkCopy over binary COPY | 0105f2d |
 | A.8 | Table-valued parameters from application code | b8de3f2 |
 | A.9 | SqlTypes from application code | 74853fa |
+| A.10 | Dapper table-valued parameters | 9ee8066 |
 
 Stages 0–3 and Stage A's WPs A.1–A.6 (the C#/VB code converter) were already done.
 
 Last full run, all passing:
 
-- unit: 667 (after WP A.9; the integration and corpus figures below are from WP 4.32 and A.7, and
-  the code-conversion tests of A.8 and A.9 pass on 15, 18 and 19);
+- unit: 670 (after WP A.10; the integration and corpus figures below are from WP 4.32 and A.7, and
+  the code-conversion tests of A.8–A.10 pass on 15, 18 and 19);
 - integration: 919 on each of 15–19 (on 15 and 16, one MERGE … OUTPUT case is skipped by
   design);
 - corpus: 234 on each version, 0 apply / copy / verify failures, no S2P9001, 206 of 207
@@ -100,11 +101,12 @@ Every work package in `docs/IMPLEMENTATION_PLAN.md` is done. What is left needs 
 is optional (pick with them; none is written into the plan yet, so write the WP in first):
 
 - **`.dacpac` input** stays on hold (see below).
-- **Stage A's remaining reports** (application code), each a candidate WP A.10 and on:
+- **Stage A's remaining reports** (application code), each a candidate WP A.11 and on:
   - reading `SqlParameter.SqlValue`, and `GetSqlJson` / `GetSqlVector` (S2P8007, Error);
   - Entity Framework: SQL Server-only `EF.Functions` calls and existing migrations;
   - SQL built at run time (string concatenation), which the converter cannot read;
-  - Dapper's `AsTableValuedParameter` and `SqlDataRecord` table-valued parameters (S2P8003, Error).
+  - `SqlDataRecord` table-valued parameters and Dapper's static `SqlMapper.AsTableValuedParameter`
+    (S2P8003, Error).
 
 ### What is left in the corpus (for later WPs)
 
