@@ -53,8 +53,14 @@ public static class Reports
                 Months = PostgresEfFunctions.DateDiff("month", o.Placed, DateTime.Now),
                 Numeric = (PostgresEfFunctions.IsNumeric(o.Code) == 1),
                 Start = PostgresEfFunctions.DateFromParts(o.Placed.Year, 1, 1),
-                Nanos = EF.Functions.DateDiffNanosecond(o.Placed, o.Shipped),
-                Bytes = EF.Functions.DataLength(o.Code),
+                Nanos = PostgresEfFunctions.DateDiff("nanosecond", o.Placed, o.Shipped),
+                Bytes = PostgresEfFunctions.DataLength(o.Code),
+                Built = PostgresEfFunctions.DateTimeFromParts(2024, 1, 2, 3, 4, 5, 6),
+                Built2 = PostgresEfFunctions.DateTime2FromParts(2024, 1, 2, 3, 4, 5, 6, 3),
+                Small = PostgresEfFunctions.SmallDateTimeFromParts(2024, 1, 2, 3, 4),
+                Clock = PostgresEfFunctions.TimeFromParts(1, 2, 3, 4, 3),
+                Offset = EF.Functions.DateTimeOffsetFromParts(2024, 1, 2, 3, 4, 5, 6, 1, 0, 3),
+                Zone = EF.Functions.AtTimeZone(o.Placed, "UTC"),
             })
             .ToList();
 }

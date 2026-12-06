@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **More of EF Core's SQL Server functions** (WP A.12): `EF.Functions.DateTimeFromParts`,
+  `DateTime2FromParts`, `SmallDateTimeFromParts`, `TimeFromParts`, `DataLength` (a string counts
+  UTF-16 bytes, as SQL Server does for `nvarchar`; a `byte[]` `octet_length`) and `DateDiffNanosecond`
+  join the methods `PostgresEfFunctions` maps, through five new `mssql_compat` helpers
+  (`datetimefromparts`, `datetime2fromparts`, `smalldatetimefromparts`, `timefromparts`,
+  `datalength_nvarchar`). Still reported: `DateTimeOffsetFromParts`, full-text `Contains` and
+  `FreeText`, `AtTimeZone`.
+- **`DATEDIFF(nanosecond, …)`** (fixed in WP A.12): the `mssql_compat.datediff` helper had no branch
+  for `nanosecond`, so the T-SQL call returned NULL; it now counts nanoseconds.
 - **EF Core's SQL Server functions** (WP A.11): `sql2pg code` turns `EF.Functions.DateDiffYear` …
   `DateDiffMicrosecond`, `IsDate`, `IsNumeric` and `DateFromParts` into methods of
   `PostgresEfFunctions`, a class it adds to the project (C# or VB), which EF maps to

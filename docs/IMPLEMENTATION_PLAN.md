@@ -2069,6 +2069,27 @@ SQL to do it.
   after it on PostgreSQL with the same output (each DateDiff unit across boundaries, IsDate,
   IsNumeric, DateFromParts, in Where and Select).
 
+#### WP A.12 — More of EF Core's SQL Server functions (S)
+
+WP A.11 mapped the `EF.Functions` methods that had a helper. Five more can have one.
+
+- **`mssql_compat` helpers** (new, in the compat library, so T-SQL can use them too):
+  `datetimefromparts(y, mo, d, h, mi, s, ms)`, `datetime2fromparts(…, s, fractions, precision)`,
+  `smalldatetimefromparts(y, mo, d, h, mi)`, `timefromparts(h, mi, s, fractions, precision)`, and
+  `datalength_nvarchar(s)`, UTF-16 bytes as SQL Server counts them for `nvarchar`, EF's default for
+  a string.
+- **`datediff` gains `nanosecond`.** It had no branch for it, so `DATEDIFF(nanosecond, a, b)` in
+  T-SQL returned NULL silently; the fix is for T-SQL and EF alike.
+- **PostgresEfFunctions** gains `DateTimeFromParts`, `DateTime2FromParts`, `SmallDateTimeFromParts`,
+  `TimeFromParts` and `DataLength` (a string, through `datalength_nvarchar`; a `byte[]`, through
+  `octet_length`), and `DateDiff("nanosecond", …)`.
+- **The converter** rewrites those `EF.Functions` calls as it does the others. S2P8042 stays an
+  Error for `DateTimeOffsetFromParts`, full-text `Contains` and `FreeText` (they need the
+  full-text configuration the index would give), `AtTimeZone` (Windows time zone names), and
+  `DataLength` of other types.
+- Tests: golden files; both-engines runs in C# of each function with the helpers created (a string
+  with a non-BMP character for `DataLength`, `DATEDIFF(nanosecond, …)` from T-SQL as well).
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

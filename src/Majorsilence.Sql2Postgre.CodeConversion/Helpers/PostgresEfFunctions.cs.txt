@@ -6,7 +6,12 @@
 //   IsDate and IsNumeric go through mssql_compat.isdate and mssql_compat.isnumeric (1 or 0).
 //   These helpers must exist in the database: sql2pg schema creates the ones the schema needs,
 //   and sql2pg code writes the ones the code needs to sql2pg-compat.sql.
-// - DateFromParts is PostgreSQL's make_date.
+// - DateFromParts is PostgreSQL's make_date; DateTimeFromParts, DateTime2FromParts,
+//   SmallDateTimeFromParts and TimeFromParts are mssql_compat helpers over make_timestamp and
+//   make_time.
+// - DataLength of a string counts UTF-16 bytes, as SQL Server does for nvarchar (EF's default for
+//   a string): mssql_compat.datalength_nvarchar. A varchar column (IsUnicode(false)) counts one
+//   byte per character in SQL Server. DataLength of a byte[] is octet_length.
 #nullable enable
 using System;
 using System.Reflection;
@@ -40,6 +45,24 @@ public static class PostgresEfFunctions
                 case nameof(DateFromParts):
                     modelBuilder.HasDbFunction(method).HasName("make_date").IsBuiltIn().HasStoreType("timestamp without time zone");
                     break;
+                case nameof(DateTimeFromParts):
+                    modelBuilder.HasDbFunction(method).HasName("datetimefromparts").HasSchema(schema).HasStoreType("timestamp without time zone");
+                    break;
+                case nameof(DateTime2FromParts):
+                    modelBuilder.HasDbFunction(method).HasName("datetime2fromparts").HasSchema(schema).HasStoreType("timestamp without time zone");
+                    break;
+                case nameof(SmallDateTimeFromParts):
+                    modelBuilder.HasDbFunction(method).HasName("smalldatetimefromparts").HasSchema(schema).HasStoreType("timestamp without time zone");
+                    break;
+                case nameof(TimeFromParts):
+                    modelBuilder.HasDbFunction(method).HasName("timefromparts").HasSchema(schema).HasStoreType("time");
+                    break;
+                case nameof(DataLength):
+                    if (method.GetParameters()[0].ParameterType == typeof(string))
+                        modelBuilder.HasDbFunction(method).HasName("datalength_nvarchar").HasSchema(schema);
+                    else
+                        modelBuilder.HasDbFunction(method).HasName("octet_length").IsBuiltIn();
+                    break;
             }
         }
     }
@@ -64,6 +87,24 @@ public static class PostgresEfFunctions
 
     /// <summary>SQL Server's DATEFROMPARTS, PostgreSQL's make_date.</summary>
     public static DateTime DateFromParts(int year, int month, int day) => throw InQueryOnly();
+
+    /// <summary>SQL Server's DATETIMEFROMPARTS.</summary>
+    public static DateTime DateTimeFromParts(int year, int month, int day, int hour, int minute, int second, int millisecond) => throw InQueryOnly();
+
+    /// <summary>SQL Server's DATETIME2FROMPARTS: <paramref name="fractions"/> counts units of 10^-precision seconds.</summary>
+    public static DateTime DateTime2FromParts(int year, int month, int day, int hour, int minute, int second, int fractions, int precision) => throw InQueryOnly();
+
+    /// <summary>SQL Server's SMALLDATETIMEFROMPARTS.</summary>
+    public static DateTime SmallDateTimeFromParts(int year, int month, int day, int hour, int minute) => throw InQueryOnly();
+
+    /// <summary>SQL Server's TIMEFROMPARTS: <paramref name="fractions"/> counts units of 10^-precision seconds.</summary>
+    public static TimeSpan TimeFromParts(int hour, int minute, int second, int fractions, int precision) => throw InQueryOnly();
+
+    /// <summary>SQL Server's DATALENGTH of an nvarchar value: UTF-16 bytes.</summary>
+    public static int? DataLength(string? value) => throw InQueryOnly();
+
+    /// <summary>SQL Server's DATALENGTH of a varbinary value.</summary>
+    public static int? DataLength(byte[]? value) => throw InQueryOnly();
 
     private static InvalidOperationException InQueryOnly() =>
         new("PostgresEfFunctions methods are translated to SQL by EF Core: call them only inside a LINQ query, after PostgresEfFunctions.Register(modelBuilder).");

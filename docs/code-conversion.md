@@ -203,14 +203,15 @@ In files that import `Microsoft.EntityFrameworkCore`:
   properties `timestamp without time zone`, the converted type of datetime and datetime2
   (S2P8041). An expression-bodied `OnModelCreating` is given a block body.
 - **SQL Server's EF functions** (S2P8042, Warning): `EF.Functions.DateDiffDay(a, b)` and the other
-  `DateDiff…` methods down to microseconds, `IsDate`, `IsNumeric` and `DateFromParts` become
-  methods of `PostgresEfFunctions`, a class the converter adds to the project, which EF maps to
-  `mssql_compat.datediff`, `isdate`, `isnumeric` and PostgreSQL's `make_date`, with SQL Server's
+  `DateDiff…` methods, `IsDate`, `IsNumeric`, `DateFromParts`, `DateTimeFromParts`,
+  `DateTime2FromParts`, `SmallDateTimeFromParts`, `TimeFromParts` and `DataLength` become methods of
+  `PostgresEfFunctions`, a class the converter adds to the project, which EF maps to
+  `mssql_compat` helpers and PostgreSQL's `make_date` and `octet_length`, with SQL Server's
   results. `PostgresEfFunctions.Register(modelBuilder)` is added to `OnModelCreating` (in the
   DbContext's file, wherever the queries are), and the helpers go to `sql2pg-compat.sql`.
 - **Raw SQL** (`FromSqlRaw`, `FromSql`, `ExecuteSql…`) is translated like other SQL in code.
-- **Reported:** the other `EF.Functions` methods only SQL Server translates (`DataLength`,
-  full-text `Contains`, `DateDiffNanosecond`, …), and temporal tables (S2P8042).
+- **Reported:** the other `EF.Functions` methods only SQL Server translates (full-text `Contains`
+  and `FreeText`, `AtTimeZone`, `DateTimeOffsetFromParts`), and temporal tables (S2P8042).
   Migrations made for SQL Server are reported too; regenerate them instead of converting them
   (S2P8043).
 - **Project files.** `Microsoft.EntityFrameworkCore.SqlServer` becomes

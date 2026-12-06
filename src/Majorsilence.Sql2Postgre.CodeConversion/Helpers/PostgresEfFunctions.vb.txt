@@ -6,7 +6,12 @@
 '   IsDate and IsNumeric go through mssql_compat.isdate and mssql_compat.isnumeric (1 or 0).
 '   These helpers must exist in the database: sql2pg schema creates the ones the schema needs,
 '   and sql2pg code writes the ones the code needs to sql2pg-compat.sql.
-' - DateFromParts is PostgreSQL's make_date.
+' - DateFromParts is PostgreSQL's make_date; DateTimeFromParts, DateTime2FromParts,
+'   SmallDateTimeFromParts and TimeFromParts are mssql_compat helpers over make_timestamp and
+'   make_time.
+' - DataLength of a string counts UTF-16 bytes, as SQL Server does for nvarchar (EF's default for
+'   a string): mssql_compat.datalength_nvarchar. A varchar column (IsUnicode(false)) counts one
+'   byte per character in SQL Server. DataLength of a byte array is octet_length.
 Option Strict On
 Imports System
 Imports System.Reflection
@@ -34,6 +39,20 @@ Public Module PostgresEfFunctions
                     modelBuilder.HasDbFunction(method).HasName("isnumeric").HasSchema(schema)
                 Case NameOf(DateFromParts)
                     modelBuilder.HasDbFunction(method).HasName("make_date").IsBuiltIn().HasStoreType("timestamp without time zone")
+                Case NameOf(DateTimeFromParts)
+                    modelBuilder.HasDbFunction(method).HasName("datetimefromparts").HasSchema(schema).HasStoreType("timestamp without time zone")
+                Case NameOf(DateTime2FromParts)
+                    modelBuilder.HasDbFunction(method).HasName("datetime2fromparts").HasSchema(schema).HasStoreType("timestamp without time zone")
+                Case NameOf(SmallDateTimeFromParts)
+                    modelBuilder.HasDbFunction(method).HasName("smalldatetimefromparts").HasSchema(schema).HasStoreType("timestamp without time zone")
+                Case NameOf(TimeFromParts)
+                    modelBuilder.HasDbFunction(method).HasName("timefromparts").HasSchema(schema).HasStoreType("time")
+                Case NameOf(DataLength)
+                    If method.GetParameters()(0).ParameterType Is GetType(String) Then
+                        modelBuilder.HasDbFunction(method).HasName("datalength_nvarchar").HasSchema(schema)
+                    Else
+                        modelBuilder.HasDbFunction(method).HasName("octet_length").IsBuiltIn()
+                    End If
             End Select
         Next
     End Sub
@@ -67,6 +86,36 @@ Public Module PostgresEfFunctions
 
     ''' <summary>SQL Server's DATEFROMPARTS, PostgreSQL's make_date.</summary>
     Public Function DateFromParts(year As Integer, month As Integer, day As Integer) As DateTime
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's DATETIMEFROMPARTS.</summary>
+    Public Function DateTimeFromParts(year As Integer, month As Integer, day As Integer, hour As Integer, minute As Integer, second As Integer, millisecond As Integer) As DateTime
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's DATETIME2FROMPARTS: fractions counts units of 10^-precision seconds.</summary>
+    Public Function DateTime2FromParts(year As Integer, month As Integer, day As Integer, hour As Integer, minute As Integer, second As Integer, fractions As Integer, precision As Integer) As DateTime
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's SMALLDATETIMEFROMPARTS.</summary>
+    Public Function SmallDateTimeFromParts(year As Integer, month As Integer, day As Integer, hour As Integer, minute As Integer) As DateTime
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's TIMEFROMPARTS: fractions counts units of 10^-precision seconds.</summary>
+    Public Function TimeFromParts(hour As Integer, minute As Integer, second As Integer, fractions As Integer, precision As Integer) As TimeSpan
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's DATALENGTH of an nvarchar value: UTF-16 bytes.</summary>
+    Public Function DataLength(value As String) As Integer?
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's DATALENGTH of a varbinary value.</summary>
+    Public Function DataLength(value As Byte()) As Integer?
         Throw InQueryOnly()
     End Function
 

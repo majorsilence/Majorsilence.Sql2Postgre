@@ -2190,16 +2190,23 @@ An expression-bodied `OnModelCreating` is given a block body to hold it. It is a
 
 An `EF.Functions` method that only SQL Server translates.
 
-**Warning:** `DateDiffYear`, `DateDiffMonth`, `DateDiffWeek`, `DateDiffDay`, `DateDiffHour`,
-`DateDiffMinute`, `DateDiffSecond`, `DateDiffMillisecond`, `DateDiffMicrosecond`, `IsDate`,
-`IsNumeric` and `DateFromParts` become methods of `PostgresEfFunctions`, a class the converter
-adds to the project (C# or VB), which EF maps to SQL functions:
+**Warning:** `DateDiffYear` … `DateDiffNanosecond`, `IsDate`, `IsNumeric`, `DateFromParts`,
+`DateTimeFromParts`, `DateTime2FromParts`, `SmallDateTimeFromParts`, `TimeFromParts` and
+`DataLength` become methods of `PostgresEfFunctions`, a class the converter adds to the project
+(C# or VB), which EF maps to SQL functions:
 
 - `DateDiff("day", a, b)` → `mssql_compat.datediff('day', a, b)`, which counts boundaries crossed
   as SQL Server does (`DATEDIFF(year, '2024-12-31', '2025-01-01')` is 1; weeks start on Sunday);
 - `IsDate(s)`, `IsNumeric(s)` → `mssql_compat.isdate`, `mssql_compat.isnumeric`; the converter
   compares them with 1 (`(PostgresEfFunctions.IsDate(s) == 1)`), since they return 1 or 0;
-- `DateFromParts(y, m, d)` → PostgreSQL's `make_date`.
+- `DateFromParts(y, m, d)` → PostgreSQL's `make_date`;
+- `DateTimeFromParts`, `DateTime2FromParts`, `SmallDateTimeFromParts`, `TimeFromParts` →
+  `mssql_compat` helpers over `make_timestamp` and `make_time` (`fractions` counts units of
+  10^-`precision` seconds);
+- `DataLength(s)` of a string → `mssql_compat.datalength_nvarchar`, which counts UTF-16 bytes as SQL
+  Server does for `nvarchar` (EF's default for a string; a `varchar` column counts one byte per
+  character there, and the converter cannot tell); of a `byte[]` → `octet_length`. DataLength of
+  numbers and dates does not compile against it.
 
 The converter adds `PostgresEfFunctions.Register(modelBuilder)` to each DbContext's
 `OnModelCreating` (making one if there is none); `sql2pg code` converts a project's DbContext
@@ -2208,10 +2215,11 @@ the database: `sql2pg code` writes them to `sql2pg-compat.sql` (S2P8013). `DateD
 `DateTime` and `DateOnly` values; `DateTimeOffset`, `TimeSpan` and `TimeOnly` arguments do not
 compile against it: write those with what Npgsql translates.
 
-**Error:** the others (`DateDiffNanosecond`, the other `…FromParts`, `DataLength`, full-text
-`Contains` and `FreeText`, `AtTimeZone`), and temporal tables (`IsTemporal`). Write the query with
-what Npgsql translates, for example `EF.Functions.ILike` and `to_tsvector` search. Keep history with
-a trigger instead of a temporal table.
+**Error:** the others (`DateTimeOffsetFromParts`, full-text `Contains` and `FreeText`, which need
+the full-text configuration an index would give, and `AtTimeZone`, which takes Windows time zone
+names), and temporal tables (`IsTemporal`). Write the query with what Npgsql translates, for example
+`EF.Functions.ILike` and `to_tsvector` search. Keep history with a trigger instead of a temporal
+table.
 
 ### S2P8043 EfMigrations (Warning)
 

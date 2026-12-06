@@ -181,7 +181,7 @@ public class EfFunctionsBothEnginesTests
         });
         // What sql2pg-compat.sql holds: the helpers the code calls.
         var compat = await PgApplier.ApplyAsync(SchemaConverter.CompatObjects(converted.CompatFunctions, options), target.ConnectionString);
-        Assert.That(compat.Failed, Is.Zero);
+        Assert.That(compat.Failed, Is.Zero, string.Join("\n", compat.Outcomes.Where(o => o.Status == ApplyStatus.Failed).Select(o => $"{o.TargetName}: {o.Message}")));
 
         var references = new[]
         {

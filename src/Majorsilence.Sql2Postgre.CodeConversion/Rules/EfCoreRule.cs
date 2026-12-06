@@ -130,6 +130,15 @@ public sealed class EfCoreRule : ICodeRule
     {
         ["DateDiffYear"] = "year", ["DateDiffMonth"] = "month", ["DateDiffWeek"] = "week", ["DateDiffDay"] = "day", ["DateDiffHour"] = "hour",
         ["DateDiffMinute"] = "minute", ["DateDiffSecond"] = "second", ["DateDiffMillisecond"] = "millisecond", ["DateDiffMicrosecond"] = "microsecond",
+        ["DateDiffNanosecond"] = "nanosecond",
+    };
+
+    /// <summary>EF.Functions methods that become the PostgresEfFunctions method of the same name: the compat helper behind it, and the number of arguments.</summary>
+    private static readonly Dictionary<string, (string Helper, int Arguments)> Renamed = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["DateTimeFromParts"] = ("datetimefromparts", 7), ["DateTime2FromParts"] = ("datetime2fromparts", 8),
+        ["SmallDateTimeFromParts"] = ("smalldatetimefromparts", 5), ["TimeFromParts"] = ("timefromparts", 5),
+        ["DataLength"] = ("datalength_nvarchar", 1),
     };
 
     /// <summary>
@@ -163,6 +172,11 @@ public sealed class EfCoreRule : ICodeRule
         }
         else if (method.Equals("DateFromParts", StringComparison.OrdinalIgnoreCase) && call.Arguments.Count == 3)
             replacement = $"{CodeHelpers.EfFunctions}.DateFromParts(";
+        else if (Renamed.TryGetValue(method, out var renamed) && compat && call.Arguments.Count == renamed.Arguments)
+        {
+            replacement = $"{CodeHelpers.EfFunctions}.{Renamed.Keys.First(k => k.Equals(method, StringComparison.OrdinalIgnoreCase))}(";
+            helper = renamed.Helper;
+        }
         if (replacement is null || open.RawKind == 0)
         {
             c.Report(DiagnosticCodes.EfSqlServerFunction, Severity.Error, call.Method,
@@ -181,7 +195,8 @@ public sealed class EfCoreRule : ICodeRule
                 : $"EF.Functions.{method} becomes a {CodeHelpers.EfFunctions} method, from a class the converter adds to the project ({file}), which EF maps to "
                   + $"{c.Options.Schema.CompatSchemaName}.{helper} (SQL Server's behaviour) once PostgresEfFunctions.Register(modelBuilder) runs in OnModelCreating. "
                   + $"The helper must exist in the database: sql2pg code writes it to {CodeHelpers.CompatScript}. "
-                  + (helper == "datediff" ? "DateTime and DateOnly arguments are covered; DateTimeOffset, TimeSpan and TimeOnly are not." : ""));
+                  + (helper == "datediff" ? "DateTime and DateOnly arguments are covered; DateTimeOffset, TimeSpan and TimeOnly are not. " : "")
+                  + (helper == "datalength_nvarchar" ? "A string counts UTF-16 bytes, as SQL Server does for nvarchar (EF's default); a varchar column counts one byte per character there, and the other argument types (numbers, dates) are not covered. " : ""));
     }
 
     /// <summary>A SQL Server column type as the PostgreSQL type the schema converter maps it to.</summary>
