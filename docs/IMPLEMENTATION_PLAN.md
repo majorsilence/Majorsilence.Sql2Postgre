@@ -2090,6 +2090,35 @@ WP A.11 mapped the `EF.Functions` methods that had a helper. Five more can have 
 - Tests: golden files; both-engines runs in C# of each function with the helpers created (a string
   with a non-BMP character for `DataLength`, `DATEDIFF(nanosecond, …)` from T-SQL as well).
 
+#### WP A.13 — SqlDataRecord table-valued parameters (S)
+
+The other way to build a table-valued parameter's rows is `IEnumerable<SqlDataRecord>`: a record
+made from `SqlMetaData` columns, filled with `SetInt32` and the like, and yielded row by row (often
+the same record again and again). SqlDataRecord belongs to SqlClient (S2P8003, Error since WP A.2),
+but `PostgresTableValue.From` already writes any sequence of `IDataRecord`, so the code only needs a
+record class of that shape.
+
+- **PostgresDataRecord** and **PostgresMetaData** (C# and VB, one file, added to the project as the
+  other classes are): `PostgresMetaData(name, NpgsqlDbType[, maxLength | precision, scale])`;
+  `PostgresDataRecord(params PostgresMetaData[])`, an `IDataRecord` with SqlDataRecord's setters
+  (`SetValue`, `SetValues`, `SetDBNull`, `SetBoolean`, `SetByte`, `SetBytes`, `SetChar`,
+  `SetChars`, `SetDateTime`, `SetDateTimeOffset`, `SetDecimal`, `SetDouble`, `SetFloat`,
+  `SetGuid`, `SetInt16`, `SetInt32`, `SetInt64`, `SetString`, `SetTimeSpan`, and the `SetSql…`
+  setters of the SqlTypes). Columns not set are NULL. Reading the record back works as on
+  SqlDataRecord (`GetInt32`, `GetValues`, `IsDBNull`, …).
+- **The converter** renames `SqlDataRecord` and `SqlMetaData` to them (S2P8003 Warning, once per
+  file), and removes the `Microsoft.Data.SqlClient.Server` and `Microsoft.SqlServer.Server`
+  imports. `SqlDbType` in `SqlMetaData`'s constructor becomes `NpgsqlDbType` as everywhere. The
+  rows go to the routine as in WP A.8 (`Value = records` is wrapped in `PostgresTableValue.From`)
+  and in WP A.10 (Dapper's `records.AsTableValuedParameter()`).
+- Differences from SqlClient, in the diagnostic: an empty sequence is an empty table (SqlClient
+  refuses it); the columns' types are not checked when set; `SqlMetaData`'s other members
+  (`InferFromValue`, `Adjust`, collation options) do not exist.
+- Tests: golden files (C#, VB); a program in C# and in VB, compiled and run before conversion on
+  SQL Server and after converting the database and the code on PostgreSQL, with the same output (a
+  procedure and a function taking table types, a record reused across rows, NULLs, all the setters,
+  a Dapper `AsTableValuedParameter` of records).
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

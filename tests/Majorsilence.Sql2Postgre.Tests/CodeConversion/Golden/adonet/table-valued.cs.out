@@ -3,7 +3,6 @@ using System.Data;
 using Dapper;
 using Npgsql;
 using NpgsqlTypes;
-using Microsoft.Data.SqlClient.Server;
 
 class Orders
 {
@@ -29,9 +28,9 @@ class Orders
         parameter.NpgsqlDbType = NpgsqlDbType.Unknown;
     }
 
-    public IEnumerable<SqlDataRecord> Records()
+    public IEnumerable<PostgresDataRecord> Records()
     {
-        var record = new SqlDataRecord(new SqlMetaData("Id", NpgsqlDbType.Integer));
+        var record = new PostgresDataRecord(new PostgresMetaData("Id", NpgsqlDbType.Integer));
         record.SetInt32(0, 1);
         yield return record;
     }

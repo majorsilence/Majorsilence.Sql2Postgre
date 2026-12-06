@@ -5,7 +5,8 @@ namespace Majorsilence.Sql2Postgre.CodeConversion;
 /// class of the same shape for: <see cref="BulkCopy"/> (PostgresBulkCopy, for SqlBulkCopy),
 /// <see cref="TableValue"/> (PostgresTableValue, for SqlDbType.Structured),
 /// <see cref="DapperTableValue"/> (PostgresDapperTableValue, for Dapper's table-valued parameters),
-/// <see cref="EfFunctions"/> (PostgresEfFunctions, for SQL Server's EF.Functions methods) and
+/// <see cref="EfFunctions"/> (PostgresEfFunctions, for SQL Server's EF.Functions methods),
+/// <see cref="DataRecord"/> (PostgresDataRecord, for SqlDataRecord) and
 /// <see cref="SqlTypes"/> (PostgresSqlTypes, for SqlDataReader's SqlTypes getters). The
 /// source, in C# or VB, is written once into the project's folder (the folder of the
 /// .csproj/.vbproj above the file, else the input's root).
@@ -20,6 +21,9 @@ public static class CodeHelpers
 
     /// <summary>PostgresDapperTableValue: Dapper's table-valued parameters as a parameter that adds itself (WP A.10); needs <see cref="TableValue"/>.</summary>
     public const string DapperTableValue = "PostgresDapperTableValue";
+
+    /// <summary>PostgresDataRecord and PostgresMetaData: SqlDataRecord and SqlMetaData for table-valued parameters (WP A.13).</summary>
+    public const string DataRecord = "PostgresDataRecord";
 
     /// <summary>PostgresEfFunctions: SQL Server's EF.Functions methods mapped to SQL functions (WP A.11).</summary>
     public const string EfFunctions = "PostgresEfFunctions";

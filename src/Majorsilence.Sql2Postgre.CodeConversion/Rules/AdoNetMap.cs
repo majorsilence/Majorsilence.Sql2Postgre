@@ -9,6 +9,11 @@ internal static class AdoNetMap
 
     public static bool IsSqlClient(string? ns) => ns is not null && SqlClientNamespaces.Contains(ns, StringComparer.Ordinal);
 
+    /// <summary>The namespaces of SqlDataRecord and SqlMetaData: the converter's own classes replace them (WP A.13).</summary>
+    public static readonly string[] ServerNamespaces = ["Microsoft.Data.SqlClient.Server", "Microsoft.SqlServer.Server"];
+
+    public static bool IsServer(string? ns) => ns is not null && ServerNamespaces.Contains(ns, StringComparer.OrdinalIgnoreCase);
+
     /// <summary>SqlClient types and their Npgsql counterparts.</summary>
     public static readonly Dictionary<string, string> Types = new(StringComparer.Ordinal)
     {
@@ -42,6 +47,16 @@ internal static class AdoNetMap
         ["SqlRowsCopiedEventHandler"] = "PostgresRowsCopiedEventHandler",
     };
 
+    /// <summary>
+    /// SqlDataRecord and SqlMetaData, which build the rows of a table-valued parameter: the classes
+    /// of the same shape the converter adds to the project (<see cref="CodeHelpers.DataRecord"/>).
+    /// </summary>
+    public static readonly Dictionary<string, string> RecordTypes = new(StringComparer.Ordinal)
+    {
+        ["SqlDataRecord"] = "PostgresDataRecord",
+        ["SqlMetaData"] = "PostgresMetaData",
+    };
+
     /// <summary>SqlClient types with no Npgsql counterpart of the same shape, and why.</summary>
     public static readonly Dictionary<string, (string Code, string Why)> Unsupported = new(StringComparer.Ordinal)
     {
@@ -51,8 +66,6 @@ internal static class AdoNetMap
         ["SqlInfoMessageEventHandler"] = (DiagnosticCodes.SqlClientOnly, "PRINT/RAISERROR messages arrive through NpgsqlConnection.Notice (NoticeEventArgs.Notice), not InfoMessage."),
         ["SqlError"] = (DiagnosticCodes.SqlExceptionMember, "SqlError (one of SqlException.Errors) has no Npgsql counterpart: PostgresException carries one error with its SqlState, Detail and Hint."),
         ["SqlErrorCollection"] = (DiagnosticCodes.SqlExceptionMember, "SqlException.Errors has no Npgsql counterpart: PostgresException carries one error."),
-        ["SqlDataRecord"] = (DiagnosticCodes.TableValuedParameter, "SqlDataRecord (Microsoft.Data.SqlClient.Server) belongs to SqlClient: build the table-valued parameter's rows in a DataTable, columns in the table type's order, and pass PostgresTableValue.From(table)."),
-        ["SqlMetaData"] = (DiagnosticCodes.TableValuedParameter, "SqlMetaData (Microsoft.Data.SqlClient.Server) belongs to SqlClient: build the table-valued parameter's rows in a DataTable, columns in the table type's order, and pass PostgresTableValue.From(table)."),
         ["SqlAuthenticationMethod"] = (DiagnosticCodes.SqlClientOnly, "Azure AD / Entra authentication methods have no Npgsql enum: configure authentication in the connection string or a password provider."),
     };
 

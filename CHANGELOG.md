@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **SqlDataRecord table-valued parameters** (WP A.13): `sql2pg code` renames `SqlDataRecord` and
+  `SqlMetaData` to `PostgresDataRecord` and `PostgresMetaData`, classes it adds to the project (C# or
+  VB) with the same constructors and `Set…` methods, and removes the
+  `Microsoft.Data.SqlClient.Server` and `Microsoft.SqlServer.Server` imports. The rows of an
+  `IEnumerable<SqlDataRecord>` go to the routine as text like a `DataTable`'s, also through Dapper's
+  `AsTableValuedParameter`. S2P8003 is a Warning there (it was an Error).
 - **More of EF Core's SQL Server functions** (WP A.12): `EF.Functions.DateTimeFromParts`,
   `DateTime2FromParts`, `SmallDateTimeFromParts`, `TimeFromParts`, `DataLength` (a string counts
   UTF-16 bytes, as SQL Server does for `nvarchar`; a `byte[]` `octet_length`) and `DateDiffNanosecond`

@@ -291,6 +291,34 @@ public class EngineTests
     }
 
     [Test]
+    public void SqlDataRecordsAddTheDataRecordClassAndDropTheServerImport()
+    {
+        const string Code = """
+            using System.Collections.Generic;
+            using System.Data;
+            using Microsoft.Data.SqlClient;
+            using Microsoft.Data.SqlClient.Server;
+            class Rows
+            {
+                IEnumerable<SqlDataRecord> Records()
+                {
+                    var record = new SqlDataRecord(new SqlMetaData("Id", SqlDbType.Int));
+                    record.SetInt32(0, 1);
+                    yield return record;
+                }
+            }
+            """;
+        var result = new CodeConverter(new CodeConversionOptions(new ConversionOptions())).ConvertFile("Rows.cs", Code);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Helpers, Is.EqualTo(new[] { CodeHelpers.DataRecord }));
+            Assert.That(result.NewText, Does.Contain("IEnumerable<PostgresDataRecord>").And.Contain("new PostgresMetaData(\"Id\", NpgsqlDbType.Integer)").And.Not.Contain("SqlClient"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.DataRecord, "C#"), Does.Contain("public sealed class PostgresDataRecord").And.Contain("public sealed class PostgresMetaData"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.DataRecord, "VB"), Does.Contain("Public NotInheritable Class PostgresDataRecord"));
+        });
+    }
+
+    [Test]
     public void SqlTypesGettersAddTheSqlTypesClass()
     {
         // A reader from elsewhere (no SqlClient import): the getter still needs the class.

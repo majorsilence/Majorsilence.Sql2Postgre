@@ -1991,6 +1991,16 @@ such parameter:
   columns by position as SqlClient sends them.
 - `TypeName` is removed: `NpgsqlParameter` has none, and the routine's parameter gives the type.
 
+`SqlDataRecord` and `SqlMetaData` (the rows of an `IEnumerable<SqlDataRecord>`) become
+`PostgresDataRecord` and `PostgresMetaData`, classes the converter adds to the project
+(`PostgresDataRecord.cs` or `.vb`), with the same constructors and `Set…` methods (`SetInt32`,
+`SetString`, `SetDBNull`, `SetValues`, the `SetSql…` setters, …); the
+`Microsoft.Data.SqlClient.Server` and `Microsoft.SqlServer.Server` imports are removed. The rows go
+to the routine as above (`Value = records` is wrapped in `PostgresTableValue.From`). A Warning:
+an empty sequence is an empty table, where SqlClient throws an `ArgumentException`; values are not
+checked against their column's type; and `SqlMetaData`'s other members (`InferFromValue`, `Adjust`,
+collation options) do not exist.
+
 With Dapper (in a file that imports it), `rows.AsTableValuedParameter(…)` becomes
 `PostgresDapperTableValue.From(rows)`, from a second class the converter adds
 (`PostgresDapperTableValue.cs` or `.vb`): a Dapper parameter that adds itself to the command as an
@@ -2008,8 +2018,6 @@ Error, where the code must change:
 
 - the converter cannot see where the value is set (the parameter comes from elsewhere): pass
   `PostgresTableValue.From(rows)` as the value;
-- `SqlDataRecord` and `SqlMetaData` belong to SqlClient: build the rows in a `DataTable`, columns
-  in the table type's order;
 - Dapper's static form, `SqlMapper.AsTableValuedParameter(rows, …)`: write
   `rows.AsTableValuedParameter()`, which converts;
 - a `DataTable` passed to Dapper under an implicit member name (`new { table }`): name the member

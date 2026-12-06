@@ -1,0 +1,24 @@
+Imports System.Collections.Generic
+Imports System.Data
+Imports Microsoft.Data.SqlClient
+Imports Microsoft.Data.SqlClient.Server
+
+Public Class Orders
+    Public Iterator Function Records(ids As IEnumerable(Of Integer)) As IEnumerable(Of SqlDataRecord)
+        Dim meta = New SqlMetaData() {New SqlMetaData("Id", SqlDbType.Int), New SqlMetaData("Name", SqlDbType.NVarChar, 50), New SqlMetaData("Price", SqlDbType.Decimal, 10, 2)}
+        Dim record As New SqlDataRecord(meta)
+        For Each id In ids
+            record.SetInt32(0, id)
+            record.SetString(1, "n" & id)
+            record.SetDBNull(2)
+            Yield record
+        Next
+    End Function
+
+    Public Sub Add(connection As SqlConnection, ids As IEnumerable(Of Integer))
+        Using command As New SqlCommand("dbo.AddOrders", connection) With {.CommandType = CommandType.StoredProcedure}
+            command.Parameters.Add(New SqlParameter("@Orders", SqlDbType.Structured) With {.TypeName = "dbo.OrderList", .Value = Records(ids)})
+            command.ExecuteNonQuery()
+        End Using
+    End Sub
+End Class

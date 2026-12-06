@@ -1,0 +1,411 @@
+' Added by sql2pg code: SqlDataRecord and SqlMetaData for table-valued parameters on PostgreSQL.
+' The converter renamed SqlDataRecord to PostgresDataRecord and SqlMetaData to PostgresMetaData:
+' the same constructors and setters, so the code that builds the rows of a table-valued
+' parameter (IEnumerable(Of SqlDataRecord), one record filled again for each row) stays as it was.
+' PostgresTableValue.From writes the rows as the text of the converted routine's composite array.
+' Differences from SqlClient:
+' - An empty sequence is an empty table (SqlClient refuses it).
+' - A value is not checked against its column's type when it is set.
+' - SqlMetaData's other members (InferFromValue, Adjust, collation options) do not exist.
+Option Strict On
+Imports System
+Imports System.Data
+Imports System.Data.SqlTypes
+Imports NpgsqlTypes
+
+''' <summary>A column of a <see cref="PostgresDataRecord"/>: its name and type.</summary>
+Public NotInheritable Class PostgresMetaData
+    Public Sub New(name As String, dbType As NpgsqlDbType)
+        Me.New(name, dbType, 0L, CByte(0), CByte(0))
+    End Sub
+
+    Public Sub New(name As String, dbType As NpgsqlDbType, maxLength As Long)
+        Me.New(name, dbType, maxLength, CByte(0), CByte(0))
+    End Sub
+
+    Public Sub New(name As String, dbType As NpgsqlDbType, precision As Byte, scale As Byte)
+        Me.New(name, dbType, 0L, precision, scale)
+    End Sub
+
+    Private Sub New(name As String, dbType As NpgsqlDbType, maxLength As Long, precision As Byte, scale As Byte)
+        If name Is Nothing Then Throw New ArgumentNullException(NameOf(name))
+        _name = name
+        _dbType = dbType
+        _maxLength = maxLength
+        _precision = precision
+        _scale = scale
+    End Sub
+
+    Private ReadOnly _name As String
+    Private ReadOnly _dbType As NpgsqlDbType
+    Private ReadOnly _maxLength As Long
+    Private ReadOnly _precision As Byte
+    Private ReadOnly _scale As Byte
+
+    Public ReadOnly Property Name As String
+        Get
+            Return _name
+        End Get
+    End Property
+
+    Public ReadOnly Property NpgsqlDbType As NpgsqlDbType
+        Get
+            Return _dbType
+        End Get
+    End Property
+
+    Public ReadOnly Property MaxLength As Long
+        Get
+            Return _maxLength
+        End Get
+    End Property
+
+    Public ReadOnly Property Precision As Byte
+        Get
+            Return _precision
+        End Get
+    End Property
+
+    Public ReadOnly Property Scale As Byte
+        Get
+            Return _scale
+        End Get
+    End Property
+
+    Friend Function ClrType() As Type
+        Select Case _dbType
+            Case NpgsqlTypes.NpgsqlDbType.Smallint
+                Return GetType(Short)
+            Case NpgsqlTypes.NpgsqlDbType.Integer
+                Return GetType(Integer)
+            Case NpgsqlTypes.NpgsqlDbType.Bigint
+                Return GetType(Long)
+            Case NpgsqlTypes.NpgsqlDbType.Boolean
+                Return GetType(Boolean)
+            Case NpgsqlTypes.NpgsqlDbType.Numeric, NpgsqlTypes.NpgsqlDbType.Money
+                Return GetType(Decimal)
+            Case NpgsqlTypes.NpgsqlDbType.Double
+                Return GetType(Double)
+            Case NpgsqlTypes.NpgsqlDbType.Real
+                Return GetType(Single)
+            Case NpgsqlTypes.NpgsqlDbType.Text, NpgsqlTypes.NpgsqlDbType.Varchar, NpgsqlTypes.NpgsqlDbType.Char, NpgsqlTypes.NpgsqlDbType.Xml
+                Return GetType(String)
+            Case NpgsqlTypes.NpgsqlDbType.Bytea
+                Return GetType(Byte())
+            Case NpgsqlTypes.NpgsqlDbType.Date, NpgsqlTypes.NpgsqlDbType.Timestamp, NpgsqlTypes.NpgsqlDbType.TimestampTz
+                Return GetType(DateTime)
+            Case NpgsqlTypes.NpgsqlDbType.Time
+                Return GetType(TimeSpan)
+            Case NpgsqlTypes.NpgsqlDbType.Uuid
+                Return GetType(Guid)
+            Case Else
+                Return GetType(Object)
+        End Select
+    End Function
+End Class
+
+''' <summary>A row of a table-valued parameter, filled with the Set… methods; columns not set are NULL.</summary>
+Public NotInheritable Class PostgresDataRecord
+    Implements IDataRecord
+
+    Private ReadOnly _columns As PostgresMetaData()
+    Private ReadOnly _values As Object()
+
+    Public Sub New(ParamArray metaData As PostgresMetaData())
+        If metaData Is Nothing Then Throw New ArgumentNullException(NameOf(metaData))
+        _columns = metaData
+        _values = New Object(metaData.Length - 1) {}
+        For i As Integer = 0 To _values.Length - 1
+            _values(i) = DBNull.Value
+        Next
+    End Sub
+
+    Public ReadOnly Property FieldCount As Integer Implements IDataRecord.FieldCount
+        Get
+            Return _columns.Length
+        End Get
+    End Property
+
+    Default Public ReadOnly Property Item(i As Integer) As Object Implements IDataRecord.Item
+        Get
+            Return _values(i)
+        End Get
+    End Property
+
+    Default Public ReadOnly Property Item(name As String) As Object Implements IDataRecord.Item
+        Get
+            Return _values(GetOrdinal(name))
+        End Get
+    End Property
+
+    Public Function GetName(i As Integer) As String Implements IDataRecord.GetName
+        Return _columns(i).Name
+    End Function
+
+    Public Function GetDataTypeName(i As Integer) As String Implements IDataRecord.GetDataTypeName
+        Return _columns(i).NpgsqlDbType.ToString()
+    End Function
+
+    Public Function GetFieldType(i As Integer) As Type Implements IDataRecord.GetFieldType
+        Return _columns(i).ClrType()
+    End Function
+
+    Public Function GetOrdinal(name As String) As Integer Implements IDataRecord.GetOrdinal
+        For i As Integer = 0 To _columns.Length - 1
+            If String.Equals(_columns(i).Name, name, StringComparison.Ordinal) Then Return i
+        Next
+        For i As Integer = 0 To _columns.Length - 1
+            If String.Equals(_columns(i).Name, name, StringComparison.OrdinalIgnoreCase) Then Return i
+        Next
+        Throw New IndexOutOfRangeException(name)
+    End Function
+
+    Public Function GetValue(i As Integer) As Object Implements IDataRecord.GetValue
+        Return _values(i)
+    End Function
+
+    Public Function GetValues(values As Object()) As Integer Implements IDataRecord.GetValues
+        Dim count As Integer = Math.Min(values.Length, _values.Length)
+        Array.Copy(_values, values, count)
+        Return count
+    End Function
+
+    Public Function IsDBNull(i As Integer) As Boolean Implements IDataRecord.IsDBNull
+        Return TypeOf _values(i) Is DBNull
+    End Function
+
+    Public Function GetBoolean(i As Integer) As Boolean Implements IDataRecord.GetBoolean
+        Return Convert.ToBoolean(_values(i))
+    End Function
+
+    Public Function GetByte(i As Integer) As Byte Implements IDataRecord.GetByte
+        Return Convert.ToByte(_values(i))
+    End Function
+
+    Public Function GetChar(i As Integer) As Char Implements IDataRecord.GetChar
+        If TypeOf _values(i) Is Char Then Return DirectCast(_values(i), Char)
+        Return Convert.ToString(_values(i))(0)
+    End Function
+
+    Public Function GetDateTime(i As Integer) As DateTime Implements IDataRecord.GetDateTime
+        Return Convert.ToDateTime(_values(i))
+    End Function
+
+    Public Function GetDecimal(i As Integer) As Decimal Implements IDataRecord.GetDecimal
+        Return Convert.ToDecimal(_values(i))
+    End Function
+
+    Public Function GetDouble(i As Integer) As Double Implements IDataRecord.GetDouble
+        Return Convert.ToDouble(_values(i))
+    End Function
+
+    Public Function GetFloat(i As Integer) As Single Implements IDataRecord.GetFloat
+        Return Convert.ToSingle(_values(i))
+    End Function
+
+    Public Function GetGuid(i As Integer) As Guid Implements IDataRecord.GetGuid
+        If TypeOf _values(i) Is Guid Then Return DirectCast(_values(i), Guid)
+        Return Guid.Parse(Convert.ToString(_values(i)))
+    End Function
+
+    Public Function GetInt16(i As Integer) As Short Implements IDataRecord.GetInt16
+        Return Convert.ToInt16(_values(i))
+    End Function
+
+    Public Function GetInt32(i As Integer) As Integer Implements IDataRecord.GetInt32
+        Return Convert.ToInt32(_values(i))
+    End Function
+
+    Public Function GetInt64(i As Integer) As Long Implements IDataRecord.GetInt64
+        Return Convert.ToInt64(_values(i))
+    End Function
+
+    Public Function GetString(i As Integer) As String Implements IDataRecord.GetString
+        Return If(Convert.ToString(_values(i)), "")
+    End Function
+
+    Public Function GetData(i As Integer) As IDataReader Implements IDataRecord.GetData
+        Throw New NotSupportedException()
+    End Function
+
+    Public Function GetBytes(i As Integer, fieldOffset As Long, buffer As Byte(), bufferOffset As Integer, length As Integer) As Long Implements IDataRecord.GetBytes
+        Dim bytes = DirectCast(_values(i), Byte())
+        If buffer Is Nothing Then Return bytes.Length
+        Dim count As Integer = CInt(Math.Max(0L, Math.Min(CLng(length), bytes.Length - fieldOffset)))
+        Array.Copy(bytes, fieldOffset, buffer, CLng(bufferOffset), CLng(count))
+        Return count
+    End Function
+
+    Public Function GetChars(i As Integer, fieldOffset As Long, buffer As Char(), bufferOffset As Integer, length As Integer) As Long Implements IDataRecord.GetChars
+        Dim text As String = GetString(i)
+        If buffer Is Nothing Then Return text.Length
+        Dim count As Integer = CInt(Math.Max(0L, Math.Min(CLng(length), text.Length - fieldOffset)))
+        text.CopyTo(CInt(fieldOffset), buffer, bufferOffset, count)
+        Return count
+    End Function
+
+    ' ---- setters, as SqlDataRecord has them ----
+
+    Public Sub SetValue(i As Integer, value As Object)
+        _values(i) = If(value, DBNull.Value)
+    End Sub
+
+    ''' <summary>Sets the first columns from the values; returns how many were set.</summary>
+    Public Function SetValues(ParamArray values As Object()) As Integer
+        Dim count As Integer = Math.Min(values.Length, _values.Length)
+        For i As Integer = 0 To count - 1
+            SetValue(i, values(i))
+        Next
+        Return count
+    End Function
+
+    Public Sub SetDBNull(i As Integer)
+        _values(i) = DBNull.Value
+    End Sub
+
+    Public Sub SetBoolean(i As Integer, value As Boolean)
+        _values(i) = value
+    End Sub
+
+    Public Sub SetByte(i As Integer, value As Byte)
+        _values(i) = value
+    End Sub
+
+    Public Sub SetChar(i As Integer, value As Char)
+        _values(i) = value
+    End Sub
+
+    Public Sub SetDateTime(i As Integer, value As DateTime)
+        _values(i) = value
+    End Sub
+
+    Public Sub SetDateTimeOffset(i As Integer, value As DateTimeOffset)
+        _values(i) = value
+    End Sub
+
+    Public Sub SetDecimal(i As Integer, value As Decimal)
+        _values(i) = value
+    End Sub
+
+    Public Sub SetDouble(i As Integer, value As Double)
+        _values(i) = value
+    End Sub
+
+    Public Sub SetFloat(i As Integer, value As Single)
+        _values(i) = value
+    End Sub
+
+    Public Sub SetGuid(i As Integer, value As Guid)
+        _values(i) = value
+    End Sub
+
+    Public Sub SetInt16(i As Integer, value As Short)
+        _values(i) = value
+    End Sub
+
+    Public Sub SetInt32(i As Integer, value As Integer)
+        _values(i) = value
+    End Sub
+
+    Public Sub SetInt64(i As Integer, value As Long)
+        _values(i) = value
+    End Sub
+
+    Public Sub SetString(i As Integer, value As String)
+        _values(i) = If(DirectCast(value, Object), DBNull.Value)
+    End Sub
+
+    Public Sub SetTimeSpan(i As Integer, value As TimeSpan)
+        _values(i) = value
+    End Sub
+
+    Public Sub SetBytes(i As Integer, fieldOffset As Long, buffer As Byte(), bufferOffset As Integer, length As Integer)
+        Dim bytes = TryCast(_values(i), Byte())
+        If bytes Is Nothing Then bytes = New Byte() {}
+        If bytes.Length < fieldOffset + length Then ReDim Preserve bytes(CInt(fieldOffset) + length - 1)
+        Array.Copy(buffer, CLng(bufferOffset), bytes, fieldOffset, CLng(length))
+        _values(i) = bytes
+    End Sub
+
+    Public Sub SetChars(i As Integer, fieldOffset As Long, buffer As Char(), bufferOffset As Integer, length As Integer)
+        Dim chars = If(TryCast(_values(i), String), "").ToCharArray()
+        If chars.Length < fieldOffset + length Then ReDim Preserve chars(CInt(fieldOffset) + length - 1)
+        Array.Copy(buffer, CLng(bufferOffset), chars, fieldOffset, CLng(length))
+        _values(i) = New String(chars)
+    End Sub
+
+    Public Sub SetSqlBinary(i As Integer, value As SqlBinary)
+        SetSql(i, value)
+    End Sub
+
+    Public Sub SetSqlBoolean(i As Integer, value As SqlBoolean)
+        SetSql(i, value)
+    End Sub
+
+    Public Sub SetSqlByte(i As Integer, value As SqlByte)
+        SetSql(i, value)
+    End Sub
+
+    Public Sub SetSqlBytes(i As Integer, value As SqlBytes)
+        SetSql(i, value)
+    End Sub
+
+    Public Sub SetSqlChars(i As Integer, value As SqlChars)
+        SetSql(i, value)
+    End Sub
+
+    Public Sub SetSqlDateTime(i As Integer, value As SqlDateTime)
+        SetSql(i, value)
+    End Sub
+
+    Public Sub SetSqlDecimal(i As Integer, value As SqlDecimal)
+        SetSql(i, value)
+    End Sub
+
+    Public Sub SetSqlDouble(i As Integer, value As SqlDouble)
+        SetSql(i, value)
+    End Sub
+
+    Public Sub SetSqlGuid(i As Integer, value As SqlGuid)
+        SetSql(i, value)
+    End Sub
+
+    Public Sub SetSqlInt16(i As Integer, value As SqlInt16)
+        SetSql(i, value)
+    End Sub
+
+    Public Sub SetSqlInt32(i As Integer, value As SqlInt32)
+        SetSql(i, value)
+    End Sub
+
+    Public Sub SetSqlInt64(i As Integer, value As SqlInt64)
+        SetSql(i, value)
+    End Sub
+
+    Public Sub SetSqlMoney(i As Integer, value As SqlMoney)
+        SetSql(i, value)
+    End Sub
+
+    Public Sub SetSqlSingle(i As Integer, value As SqlSingle)
+        SetSql(i, value)
+    End Sub
+
+    Public Sub SetSqlString(i As Integer, value As SqlString)
+        SetSql(i, value)
+    End Sub
+
+    Public Sub SetSqlXml(i As Integer, value As SqlXml)
+        SetSql(i, value)
+    End Sub
+
+    ''' <summary>A SqlTypes value as its plain value, its Null as NULL.</summary>
+    Private Sub SetSql(i As Integer, value As INullable)
+        If value.IsNull Then
+            _values(i) = DBNull.Value
+            Return
+        End If
+        Dim plain As Object = value.GetType().GetProperty("Value").GetValue(value)
+        If TypeOf plain Is Char() Then plain = New String(DirectCast(plain, Char()))
+        _values(i) = If(plain, DBNull.Value)
+    End Sub
+End Class

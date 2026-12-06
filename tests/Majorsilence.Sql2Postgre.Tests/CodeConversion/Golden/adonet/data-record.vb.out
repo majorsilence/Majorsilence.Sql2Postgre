@@ -1,0 +1,24 @@
+Imports System.Collections.Generic
+Imports System.Data
+Imports Npgsql
+Imports NpgsqlTypes
+
+Public Class Orders
+    Public Iterator Function Records(ids As IEnumerable(Of Integer)) As IEnumerable(Of PostgresDataRecord)
+        Dim meta = New PostgresMetaData() {New PostgresMetaData("Id", NpgsqlDbType.Integer), New PostgresMetaData("Name", NpgsqlDbType.Varchar, 50), New PostgresMetaData("Price", NpgsqlDbType.Numeric, 10, 2)}
+        Dim record As New PostgresDataRecord(meta)
+        For Each id In ids
+            record.SetInt32(0, id)
+            record.SetString(1, "n" & id)
+            record.SetDBNull(2)
+            Yield record
+        Next
+    End Function
+
+    Public Sub Add(connection As NpgsqlConnection, ids As IEnumerable(Of Integer))
+        Using command As New NpgsqlCommand("public.addorders", connection) With {.CommandType = CommandType.StoredProcedure}
+            command.Parameters.Add(New NpgsqlParameter("@Orders", NpgsqlDbType.Unknown) With {.Value = PostgresTableValue.From(Records(ids))})
+            command.ExecuteNonQuery()
+        End Using
+    End Sub
+End Class

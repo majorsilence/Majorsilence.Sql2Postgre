@@ -58,7 +58,7 @@ public sealed class AdoNetRule : ICodeRule
     {
         protected CodeContext C { get; } = context;
         protected readonly List<TextSpan> Consumed = [];
-        protected bool Imported { get; } = context.Imports.Any(AdoNetMap.IsSqlClient);
+        protected bool Imported { get; } = context.Imports.Any(i => AdoNetMap.IsSqlClient(i) || AdoNetMap.IsServer(i));
         protected bool UsesDbType;
         private bool _exceptionReported;
 
@@ -67,6 +67,14 @@ public sealed class AdoNetRule : ICodeRule
         protected void Consume(SyntaxNode node, string replacement, string reason)
         {
             C.Edit(node, replacement, reason);
+            Consumed.Add(node.Span);
+        }
+
+        /// <summary>Removes a statement or directive with its line, unless a comment goes with it.</summary>
+        protected void RemoveLine(SyntaxNode node, string reason)
+        {
+            bool plain = node.GetLeadingTrivia().All(t => t.RawKind == 0 || string.IsNullOrWhiteSpace(t.ToString()));
+            C.Edit(plain ? node.FullSpan : node.Span, "", reason);
             Consumed.Add(node.Span);
         }
 
@@ -102,6 +110,16 @@ public sealed class AdoNetRule : ICodeRule
                         $"SqlBulkCopy becomes PostgresBulkCopy, a class the converter adds to the project ({CodeHelpers.FileName(CodeHelpers.BulkCopy, C.Language.Name)}) "
                         + "with the same members over Npgsql's binary COPY. Unlike SqlBulkCopy, COPY checks constraints and fires triggers whatever the options say, "
                         + "and writes NULL as NULL where SqlBulkCopy without KeepNulls writes the column's default.");
+            }
+            else if (AdoNetMap.RecordTypes.TryGetValue(name, out var record))
+            {
+                C.Edit(identifier, record, $"{name} → {record}");
+                if (C.Helpers.Add(CodeHelpers.DataRecord))
+                    C.Report(DiagnosticCodes.TableValuedParameter, Severity.Warning, identifier,
+                        $"SqlDataRecord and SqlMetaData become PostgresDataRecord and PostgresMetaData, classes the converter adds to the project ({CodeHelpers.FileName(CodeHelpers.DataRecord, C.Language.Name)}) "
+                        + "with the same constructors and Set… methods; the rows of the table-valued parameter go to the routine as text (PostgresTableValue.From). "
+                        + "An empty sequence is an empty table, where SqlClient refuses it; values are not checked against their column's type; "
+                        + "SqlMetaData's other members (InferFromValue, Adjust, collation options) do not exist.");
             }
             else if (AdoNetMap.Unsupported.TryGetValue(name, out var why))
                 C.Report(why.Code, Severity.Error, identifier, why.Why);
@@ -328,6 +346,12 @@ public sealed class AdoNetRule : ICodeRule
             bool hasNpgsql = C.Imports.Contains("Npgsql");
             foreach (var u in root.DescendantNodes().OfType<CSS.UsingDirectiveSyntax>())
             {
+                if (u.Alias is null && u.StaticKeyword.IsKind(CS.SyntaxKind.None) && AdoNetMap.IsServer(u.Name?.ToString()))
+                {
+                    // SqlDataRecord's namespace: PostgresDataRecord is in the project's global namespace.
+                    RemoveLine(u, "SqlClient.Server import removed");
+                    continue;
+                }
                 if (u.Alias is not null || !u.StaticKeyword.IsKind(CS.SyntaxKind.None) || !AdoNetMap.IsSqlClient(u.Name?.ToString()))
                     continue;
                 if (npgsqlUsing is null && !hasNpgsql)
@@ -458,6 +482,11 @@ public sealed class AdoNetRule : ICodeRule
             {
                 foreach (var clause in statement.ImportsClauses.OfType<VBS.SimpleImportsClauseSyntax>())
                 {
+                    if (clause.Alias is null && AdoNetMap.IsServer(clause.Name.ToString()) && statement.ImportsClauses.Count == 1)
+                    {
+                        RemoveLine(statement, "SqlClient.Server import removed");
+                        continue;
+                    }
                     if (clause.Alias is not null || !AdoNetMap.IsSqlClient(clause.Name.ToString()))
                         continue;
                     if (npgsqlImport is null && !hasNpgsql)
