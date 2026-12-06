@@ -142,6 +142,18 @@ public sealed class AdoNetRule : ICodeRule
                     C.Edit(identifier, "Value", "SqlParameter.SqlValue → NpgsqlParameter.Value");
                     SqlValueSet = true;
                 }
+                else if (SqlValueRead(identifier) is { } read)
+                {
+                    // parameter.SqlValue → PostgresSqlTypes.SqlValue(parameter)
+                    C.Helpers.Add(CodeHelpers.SqlTypes);
+                    C.Edit(new TextSpan(read.Receiver.SpanStart, 0), CodeHelpers.SqlTypes + ".SqlValue(", "SqlParameter.SqlValue read as a SqlTypes value");
+                    C.Edit(TextSpan.FromBounds(read.OperatorStart, identifier.Span.End), ")", "SqlParameter.SqlValue read as a SqlTypes value");
+                    Consumed.Add(TextSpan.FromBounds(read.OperatorStart, identifier.Span.End));
+                    C.Report(DiagnosticCodes.SqlTypes, Severity.Warning, identifier,
+                        $"Reading SqlParameter.SqlValue becomes PostgresSqlTypes.SqlValue(parameter), from a class the converter adds to the project ({CodeHelpers.FileName(CodeHelpers.SqlTypes, C.Language.Name)}): "
+                        + "the SqlTypes value for the parameter's value (int → SqlInt32, DateTime → SqlDateTime where it fits; a NULL from the parameter's DbType). "
+                        + "A converted money is a SqlDecimal, not a SqlMoney, and a tinyint a SqlInt16.");
+                }
                 else
                     C.Report(DiagnosticCodes.SqlTypes, Severity.Error, identifier,
                         "SqlParameter.SqlValue has no Npgsql counterpart: read Value (a plain .NET value, or DBNull.Value) and make the SqlTypes value from it.");
@@ -149,6 +161,14 @@ public sealed class AdoNetRule : ICodeRule
             else if (AdoNetMap.UnsupportedMembers.TryGetValue(name, out var why))
                 C.Report(DiagnosticCodes.SqlClientOnly, Severity.Error, identifier, why);
         }
+
+        /// <summary>The receiver and the dot of <c>receiver.SqlValue</c>, or null for any other shape (<c>receiver?.SqlValue</c>, a With block's <c>.SqlValue</c>).</summary>
+        private static (SyntaxNode Receiver, int OperatorStart)? SqlValueRead(SyntaxToken identifier) => identifier.Parent?.Parent switch
+        {
+            CSS.MemberAccessExpressionSyntax m when m.Name.Identifier == identifier => (m.Expression, m.OperatorToken.SpanStart),
+            VBS.MemberAccessExpressionSyntax { Expression: { } receiver } m when m.Name.Identifier == identifier => (receiver, m.OperatorToken.SpanStart),
+            _ => null,
+        };
 
         protected bool SqlValueSet;
         private bool _gettersReported;
@@ -232,7 +252,7 @@ public sealed class AdoNetRule : ICodeRule
         }
 
         /// <summary>
-        /// Dapper's table-valued parameters (WP A.10, <see cref="DapperTableValues"/>):
+        /// Dapper's table-valued parameters (WP A.10, A.14, <see cref="DapperTableValues"/>):
         /// <c>rows.AsTableValuedParameter(…)</c> and a DataTable passed as a value become
         /// <c>PostgresDapperTableValue.From(rows)</c>, a parameter that adds itself as an
         /// NpgsqlParameter of <c>NpgsqlDbType.Unknown</c> holding the rows as text.
@@ -252,7 +272,14 @@ public sealed class AdoNetRule : ICodeRule
                     continue;
                 C.Helpers.Add(CodeHelpers.TableValue);
                 C.Helpers.Add(CodeHelpers.DapperTableValue);
-                C.Edit(new TextSpan(rows.SpanStart, 0), CodeHelpers.DapperTableValue + ".From(", "Dapper table-valued parameter rows as text of no type");
+                if (site.Head.Length > 0)
+                {
+                    // SqlMapper.AsTableValuedParameter(rows, …): the call's head becomes the new call.
+                    C.Edit(site.Head, CodeHelpers.DapperTableValue + ".From(", "SqlMapper.AsTableValuedParameter → PostgresDapperTableValue.From");
+                    Consumed.Add(site.Head);
+                }
+                else
+                    C.Edit(new TextSpan(rows.SpanStart, 0), CodeHelpers.DapperTableValue + ".From(", "Dapper table-valued parameter rows as text of no type");
                 if (site.Kind == DapperTableValues.Kind.Call)
                 {
                     C.Edit(site.Tail, ")", "AsTableValuedParameter → PostgresDapperTableValue.From");

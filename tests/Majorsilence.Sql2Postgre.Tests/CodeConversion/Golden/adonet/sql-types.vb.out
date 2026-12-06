@@ -27,6 +27,8 @@ Public Class People
             p.Value = PostgresSqlTypes.Value(SqlBoolean.True)
             write.Parameters.Add(p)
             write.Parameters("@age").Value = PostgresSqlTypes.Value(age)
+            Dim current = PostgresSqlTypes.SqlValue(write.Parameters("@age"))
+            Dim flag = PostgresSqlTypes.SqlValue(p)
             write.ExecuteNonQuery()
         End Using
     End Sub

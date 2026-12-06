@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Dapper's static `AsTableValuedParameter` and reading `SqlValue`** (WP A.14):
+  `SqlMapper.AsTableValuedParameter(rows[, typeName])` becomes `PostgresDapperTableValue.From(rows)`
+  like the extension form; and reading `parameter.SqlValue` becomes
+  `PostgresSqlTypes.SqlValue(parameter)`, the SqlTypes value for the parameter's value (S2P8007 is a
+  Warning there). Still reported: `GetSqlJson` / `GetSqlVector`, `EF.Functions.AtTimeZone` and
+  `DateTimeOffsetFromParts`, full-text `Contains` / `FreeText`, and SQL built at run time.
 - **SqlDataRecord table-valued parameters** (WP A.13): `sql2pg code` renames `SqlDataRecord` and
   `SqlMetaData` to `PostgresDataRecord` and `PostgresMetaData`, classes it adds to the project (C# or
   VB) with the same constructors and `Set…` methods, and removes the

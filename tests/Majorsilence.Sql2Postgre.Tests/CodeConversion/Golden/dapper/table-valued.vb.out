@@ -9,6 +9,7 @@ Public Class Items
         connection.Execute("public.additems", New With {.Items = PostgresDapperTableValue.From(ids)}, commandType:=CommandType.StoredProcedure)
         Dim parameters As New DynamicParameters()
         parameters.Add("Items", PostgresDapperTableValue.From(ids))
+        connection.Execute("public.additems", New With {.Items = PostgresDapperTableValue.From(items)}, commandType:=CommandType.StoredProcedure)
         Return connection.QuerySingle(Of Integer)("SELECT CAST(count(*) AS integer) FROM public.itemsfor(@Ids) AS itemsfor", New With {.Ids = PostgresDapperTableValue.From(ids)})
     End Function
 End Class

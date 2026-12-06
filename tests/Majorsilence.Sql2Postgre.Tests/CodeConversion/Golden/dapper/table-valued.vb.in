@@ -9,6 +9,7 @@ Public Class Items
         connection.Execute("dbo.AddItems", New With {.Items = ids}, commandType:=CommandType.StoredProcedure)
         Dim parameters As New DynamicParameters()
         parameters.Add("Items", ids.AsTableValuedParameter())
+        connection.Execute("dbo.AddItems", New With {.Items = SqlMapper.AsTableValuedParameter(items, "dbo.ItemList")}, commandType:=CommandType.StoredProcedure)
         Return connection.QuerySingle(Of Integer)("SELECT COUNT(*) FROM dbo.ItemsFor(@Ids)", New With {.Ids = ids.AsTableValuedParameter()})
     End Function
 End Class

@@ -26,6 +26,8 @@ Public Class People
             p.SqlValue = SqlBoolean.True
             write.Parameters.Add(p)
             write.Parameters("@age").Value = age
+            Dim current = write.Parameters("@age").SqlValue
+            Dim flag = p.SqlValue
             write.ExecuteNonQuery()
         End Using
     End Sub

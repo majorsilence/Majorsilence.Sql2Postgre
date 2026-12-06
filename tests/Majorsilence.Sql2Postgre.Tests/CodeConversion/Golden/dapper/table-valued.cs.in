@@ -19,6 +19,7 @@ class Items
 
         connection.Execute("dbo.AddItems", new { items }, commandType: CommandType.StoredProcedure);
         connection.Execute("dbo.AddItems", new { Items = SqlMapper.AsTableValuedParameter(items, "dbo.ItemList") }, commandType: CommandType.StoredProcedure);
+        connection.Execute("dbo.AddItems", new { Items = Dapper.SqlMapper.AsTableValuedParameter(items) }, commandType: CommandType.StoredProcedure);
         connection.Execute("dbo.AddItems", new { Name = "not a table" }, commandType: CommandType.StoredProcedure);
         return count;
     }

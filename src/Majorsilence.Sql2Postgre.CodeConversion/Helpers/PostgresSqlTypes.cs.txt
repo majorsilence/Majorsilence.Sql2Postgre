@@ -5,6 +5,8 @@
 // - Sending a SqlTypes value as a parameter: Npgsql writes none, so the converter wrapped
 //   parameter values in PostgresSqlTypes.Value, which gives the plain value SqlClient sends.
 // Differences from SqlClient:
+// - Reading parameter.SqlValue becomes PostgresSqlTypes.SqlValue(parameter): the SqlTypes value for
+//   the parameter's value (a converted money is a SqlDecimal, not a SqlMoney).
 // - A SqlString has the default culture and compare options, not the column's collation.
 // - A SqlDecimal has the value's precision and scale, not the column's.
 // - GetSqlValue picks the type from the PostgreSQL column: a converted tinyint (smallint) gives
@@ -113,6 +115,49 @@ public static class PostgresSqlTypes
         SqlXml x => x.Value,
         _ => value,
     };
+
+    /// <summary>
+    /// A parameter's value as the SqlTypes value SqlParameter.SqlValue gives: from the value's type
+    /// (int → SqlInt32, DateTime → SqlDateTime where it fits), a NULL from the parameter's DbType.
+    /// </summary>
+    public static object SqlValue(DbParameter parameter)
+    {
+        object? value = parameter.Value;
+        if (value is null or DBNull)
+            return parameter.DbType switch
+            {
+                DbType.Int16 => SqlInt16.Null,
+                DbType.Int32 => SqlInt32.Null,
+                DbType.Int64 => SqlInt64.Null,
+                DbType.Byte => SqlByte.Null,
+                DbType.Boolean => SqlBoolean.Null,
+                DbType.Decimal or DbType.VarNumeric => SqlDecimal.Null,
+                DbType.Currency => SqlMoney.Null,
+                DbType.Double => SqlDouble.Null,
+                DbType.Single => SqlSingle.Null,
+                DbType.DateTime or DbType.DateTime2 or DbType.Date => SqlDateTime.Null,
+                DbType.Guid => SqlGuid.Null,
+                DbType.Binary => SqlBinary.Null,
+                DbType.Xml => SqlXml.Null,
+                _ => SqlString.Null,
+            };
+        return value switch
+        {
+            string s => new SqlString(s),
+            short x => new SqlInt16(x),
+            int x => new SqlInt32(x),
+            long x => new SqlInt64(x),
+            byte x => new SqlByte(x),
+            bool x => new SqlBoolean(x),
+            decimal x => new SqlDecimal(x),
+            double x => new SqlDouble(x),
+            float x => new SqlSingle(x),
+            DateTime x when x >= SqlDateTime.MinValue.Value && x <= SqlDateTime.MaxValue.Value => new SqlDateTime(x),
+            Guid x => new SqlGuid(x),
+            byte[] x => new SqlBinary(x),
+            _ => value,
+        };
+    }
 
     private static SqlXml Xml(string text) =>
         new SqlXml(XmlReader.Create(new StringReader(text), new XmlReaderSettings { ConformanceLevel = ConformanceLevel.Fragment }));

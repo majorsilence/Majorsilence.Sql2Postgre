@@ -5,6 +5,8 @@
 ' - Sending a SqlTypes value as a parameter: Npgsql writes none, so the converter wrapped
 '   parameter values in PostgresSqlTypes.Value, which gives the plain value SqlClient sends.
 ' Differences from SqlClient:
+' - Reading parameter.SqlValue becomes PostgresSqlTypes.SqlValue(parameter): the SqlTypes value for
+'   the parameter's value (a converted money is a SqlDecimal, not a SqlMoney).
 ' - A SqlString has the default culture and compare options, not the column's collation.
 ' - A SqlDecimal has the value's precision and scale, not the column's.
 ' - GetSqlValue picks the type from the PostgreSQL column: a converted tinyint (smallint) gives
@@ -177,6 +179,63 @@ Public Module PostgresSqlTypes
         If TypeOf x Is SqlChars Then Return New String(DirectCast(x, SqlChars).Value)
         If TypeOf x Is SqlXml Then Return DirectCast(x, SqlXml).Value
         Return x
+    End Function
+
+    ''' <summary>
+    ''' A parameter's value as the SqlTypes value SqlParameter.SqlValue gives: from the value's type
+    ''' (Integer → SqlInt32, DateTime → SqlDateTime where it fits), a NULL from the parameter's DbType.
+    ''' </summary>
+    Public Function SqlValue(parameter As DbParameter) As Object
+        Dim value As Object = parameter.Value
+        If value Is Nothing OrElse TypeOf value Is DBNull Then
+            Select Case parameter.DbType
+                Case DbType.Int16
+                    Return SqlInt16.Null
+                Case DbType.Int32
+                    Return SqlInt32.Null
+                Case DbType.Int64
+                    Return SqlInt64.Null
+                Case DbType.Byte
+                    Return SqlByte.Null
+                Case DbType.Boolean
+                    Return SqlBoolean.Null
+                Case DbType.Decimal, DbType.VarNumeric
+                    Return SqlDecimal.Null
+                Case DbType.Currency
+                    Return SqlMoney.Null
+                Case DbType.Double
+                    Return SqlDouble.Null
+                Case DbType.Single
+                    Return SqlSingle.Null
+                Case DbType.DateTime, DbType.DateTime2, DbType.Date
+                    Return SqlDateTime.Null
+                Case DbType.Guid
+                    Return SqlGuid.Null
+                Case DbType.Binary
+                    Return SqlBinary.Null
+                Case DbType.Xml
+                    Return SqlXml.Null
+                Case Else
+                    Return SqlString.Null
+            End Select
+        End If
+        If TypeOf value Is String Then Return New SqlString(DirectCast(value, String))
+        If TypeOf value Is Short Then Return New SqlInt16(DirectCast(value, Short))
+        If TypeOf value Is Integer Then Return New SqlInt32(DirectCast(value, Integer))
+        If TypeOf value Is Long Then Return New SqlInt64(DirectCast(value, Long))
+        If TypeOf value Is Byte Then Return New SqlByte(DirectCast(value, Byte))
+        If TypeOf value Is Boolean Then Return New SqlBoolean(DirectCast(value, Boolean))
+        If TypeOf value Is Decimal Then Return New SqlDecimal(DirectCast(value, Decimal))
+        If TypeOf value Is Double Then Return New SqlDouble(DirectCast(value, Double))
+        If TypeOf value Is Single Then Return New SqlSingle(DirectCast(value, Single))
+        If TypeOf value Is DateTime Then
+            Dim moment = DirectCast(value, DateTime)
+            If moment >= SqlDateTime.MinValue.Value AndAlso moment <= SqlDateTime.MaxValue.Value Then Return New SqlDateTime(moment)
+            Return moment
+        End If
+        If TypeOf value Is Guid Then Return New SqlGuid(DirectCast(value, Guid))
+        If TypeOf value Is Byte() Then Return New SqlBinary(DirectCast(value, Byte()))
+        Return value
     End Function
 
     Private Function XmlValue(text As String) As SqlXml

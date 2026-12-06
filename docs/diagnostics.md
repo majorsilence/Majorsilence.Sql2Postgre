@@ -2018,8 +2018,9 @@ Error, where the code must change:
 
 - the converter cannot see where the value is set (the parameter comes from elsewhere): pass
   `PostgresTableValue.From(rows)` as the value;
-- Dapper's static form, `SqlMapper.AsTableValuedParameter(rows, …)`: write
-  `rows.AsTableValuedParameter()`, which converts;
+- Dapper's `AsTableValuedParameter` without its receiver (`using static Dapper.SqlMapper`): write
+  `rows.AsTableValuedParameter()`, which converts. The static form with a receiver,
+  `SqlMapper.AsTableValuedParameter(rows[, typeName])`, converts too;
 - a `DataTable` passed to Dapper under an implicit member name (`new { table }`): name the member
   (`new { table = table }`), which converts.
 
@@ -2088,8 +2089,13 @@ to the project (C# or VB):
   `DBNull.Value`). `SqlValue = x` becomes `Value = …` the same way. A value set where the
   converter cannot see it is a parameter (a parameter reached through a method call, say) is not
   wrapped: wrap it yourself.
-- **Error:** reading `SqlParameter.SqlValue` (read `Value`), and getters of newer SqlClient types
-  (`GetSqlJson`, `GetSqlVector`), which have no counterpart.
+- **Warning:** reading `parameter.SqlValue` (an output parameter after the call, say) becomes
+  `PostgresSqlTypes.SqlValue(parameter)`: the SqlTypes value for the parameter's value (`int` →
+  `SqlInt32`, `string` → `SqlString`, `DateTime` → `SqlDateTime` where it fits), a NULL typed from the
+  parameter's `DbType`. A converted `money` gives `SqlDecimal` (SqlClient: `SqlMoney`), a `tinyint`
+  `SqlInt16`.
+- **Error:** getters of newer SqlClient types (`GetSqlJson`, `GetSqlVector`), which have no
+  counterpart, and `SqlValue` read through `?.` or in a `With` block.
 
 ### S2P8008 SqlClientOnly (Error)
 

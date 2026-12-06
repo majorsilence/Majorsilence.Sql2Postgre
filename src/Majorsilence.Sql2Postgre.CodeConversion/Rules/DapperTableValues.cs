@@ -27,13 +27,14 @@ internal static class DapperTableValues
     /// <summary>One site.</summary>
     /// <param name="At">Where to report.</param>
     /// <param name="Rows">The rows expression (Call, Value).</param>
-    /// <param name="Tail">For a call: <c>.AsTableValuedParameter(…)</c>, which is replaced by <c>)</c>.</param>
+    /// <param name="Tail">For a call: <c>.AsTableValuedParameter(…)</c> (the static form: what follows the rows), which is replaced by <c>)</c>.</param>
+    /// <param name="Head">For the static form: <c>SqlMapper.AsTableValuedParameter(</c>, which is replaced by the call that takes the rows; empty for the extension form.</param>
     /// <param name="Why">For a refused site: what to do.</param>
-    public sealed record Site(Kind Kind, SyntaxNode At, SyntaxNode? Rows = null, TextSpan Tail = default, string? Why = null);
+    public sealed record Site(Kind Kind, SyntaxNode At, SyntaxNode? Rows = null, TextSpan Tail = default, string? Why = null, TextSpan Head = default);
 
     private const string Method = "AsTableValuedParameter";
 
-    private const string StaticForm = "SqlMapper.AsTableValuedParameter(rows, …) is not rewritten: write rows.AsTableValuedParameter(), which the converter turns into PostgresDapperTableValue.From(rows).";
+    private const string StaticForm = "AsTableValuedParameter without its receiver (a using static of Dapper's SqlMapper) is not rewritten: write rows.AsTableValuedParameter(), which the converter turns into PostgresDapperTableValue.From(rows).";
 
     private const string ImplicitName = "A DataTable passed under an implicit member name (new { table }) is not rewritten: name the member (new { table = table }), and the converter passes it as PostgresDapperTableValue.From(table).";
 
@@ -49,9 +50,20 @@ internal static class DapperTableValues
             switch (call.Expression)
             {
                 case CSS.MemberAccessExpressionSyntax { Name.Identifier.ValueText: Method } m:
-                    sites.Add(m.Expression.ToString() is "SqlMapper" or "Dapper.SqlMapper"
-                        ? new Site(Kind.Refused, m.Name, Why: StaticForm)
-                        : new Site(Kind.Call, m.Name, m.Expression, TextSpan.FromBounds(m.OperatorToken.SpanStart, call.Span.End)));
+                    if (m.Expression.ToString() is "SqlMapper" or "Dapper.SqlMapper")
+                    {
+                        // SqlMapper.AsTableValuedParameter(rows[, typeName]): the rows are the first argument.
+                        if (call.ArgumentList.Arguments.Count is 1 or 2 && call.ArgumentList.Arguments[0].NameColon is null)
+                        {
+                            var rows = call.ArgumentList.Arguments[0].Expression;
+                            sites.Add(new Site(Kind.Call, m.Name, rows, TextSpan.FromBounds(rows.Span.End, call.Span.End),
+                                Head: TextSpan.FromBounds(call.SpanStart, rows.SpanStart)));
+                        }
+                        else
+                            sites.Add(new Site(Kind.Refused, m.Name, Why: "SqlMapper.AsTableValuedParameter takes the rows, then the type name: write it with those two arguments."));
+                    }
+                    else
+                        sites.Add(new Site(Kind.Call, m.Name, m.Expression, TextSpan.FromBounds(m.OperatorToken.SpanStart, call.Span.End)));
                     break;
                 case CSS.IdentifierNameSyntax { Identifier.ValueText: Method } bare:
                     sites.Add(new Site(Kind.Refused, bare, Why: StaticForm));
@@ -113,9 +125,21 @@ internal static class DapperTableValues
             switch (call.Expression)
             {
                 case VBS.MemberAccessExpressionSyntax m when Is(m.Name.Identifier, Method):
-                    sites.Add(m.Expression is null || m.Expression.ToString() is var target && (target.Equals("SqlMapper", StringComparison.OrdinalIgnoreCase) || target.Equals("Dapper.SqlMapper", StringComparison.OrdinalIgnoreCase))
-                        ? new Site(Kind.Refused, m.Name, Why: StaticForm)
-                        : new Site(Kind.Call, m.Name, m.Expression, TextSpan.FromBounds(m.OperatorToken.SpanStart, call.Span.End)));
+                    if (m.Expression is null)
+                        sites.Add(new Site(Kind.Refused, m.Name, Why: StaticForm));
+                    else if (m.Expression.ToString() is var target && (target.Equals("SqlMapper", StringComparison.OrdinalIgnoreCase) || target.Equals("Dapper.SqlMapper", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        if (args.Count is 1 or 2 && args[0].NameColonEquals is null)
+                        {
+                            var rows = args[0].Expression;
+                            sites.Add(new Site(Kind.Call, m.Name, rows, TextSpan.FromBounds(rows.Span.End, call.Span.End),
+                                Head: TextSpan.FromBounds(call.SpanStart, rows.SpanStart)));
+                        }
+                        else
+                            sites.Add(new Site(Kind.Refused, m.Name, Why: "SqlMapper.AsTableValuedParameter takes the rows, then the type name: write it with those two arguments."));
+                    }
+                    else
+                        sites.Add(new Site(Kind.Call, m.Name, m.Expression, TextSpan.FromBounds(m.OperatorToken.SpanStart, call.Span.End)));
                     break;
                 case VBS.IdentifierNameSyntax bare when Is(bare.Identifier, Method):
                     sites.Add(new Site(Kind.Refused, bare, Why: StaticForm));

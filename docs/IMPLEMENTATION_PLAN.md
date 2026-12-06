@@ -2119,6 +2119,25 @@ record class of that shape.
   procedure and a function taking table types, a record reused across rows, NULLs, all the setters,
   a Dapper `AsTableValuedParameter` of records).
 
+#### WP A.14 — Dapper's static form, and reading SqlValue (S)
+
+Two reports that have an answer, left by WP A.9 and A.10.
+
+- **`SqlMapper.AsTableValuedParameter(rows[, typeName])`** (also `Dapper.SqlMapper.`) →
+  `PostgresDapperTableValue.From(rows)`, as the extension form is.
+- **`parameter.SqlValue`** (read; setting it is converted since WP A.9) →
+  `PostgresSqlTypes.SqlValue(parameter)`: the value as the SqlTypes value SqlClient would give,
+  from the value's type (`int` → `SqlInt32`, `string` → `SqlString`, `DateTime` → `SqlDateTime`
+  where it fits, …); a NULL from the parameter's `DbType` (`SqlInt32.Null`, …). A `money` and a
+  `decimal` both give `SqlDecimal` (SqlClient: `SqlMoney` for money), `tinyint` gives `SqlInt16`.
+  S2P8007 is a Warning where it converts.
+- Still reported, and why: `GetSqlJson` / `GetSqlVector` (SqlClient's new types have no
+  counterpart), `AtTimeZone` and `DateTimeOffsetFromParts` (the T-SQL translator has no
+  `AT TIME ZONE` or Windows time zone names to build them on), full-text `Contains` / `FreeText`
+  (the configuration an index gives), and SQL built at run time.
+- Tests: golden files; both-engines runs in C# of an output parameter's `SqlValue` after a
+  procedure call, and of the static form with a table-valued function.
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

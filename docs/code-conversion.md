@@ -110,9 +110,10 @@ types in full:
   - SqlTypes (S2P8007): `SqlString`, `SqlInt32` and the rest are .NET's own and stay. The
     reader's `GetSql…` getters stay too, served by `PostgresSqlTypes` (extension methods on any
     data reader); parameter values in a file that uses SqlTypes go through
-    `PostgresSqlTypes.Value(…)`, since Npgsql writes no SqlTypes value.
-- **Reported:** SqlClient-only features (S2P8008), and Dapper's static
-  `SqlMapper.AsTableValuedParameter(…)` (S2P8003, Error).
+    `PostgresSqlTypes.Value(…)`, since Npgsql writes no SqlTypes value; reading `parameter.SqlValue`
+    becomes `PostgresSqlTypes.SqlValue(parameter)`.
+- **Reported:** SqlClient-only features (S2P8008), `GetSqlJson` / `GetSqlVector`, and an
+  `AsTableValuedParameter` call with no receiver (S2P8003, Error).
 
 ## SQL in code
 

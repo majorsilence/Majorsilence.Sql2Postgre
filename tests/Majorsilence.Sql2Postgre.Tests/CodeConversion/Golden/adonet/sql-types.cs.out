@@ -33,7 +33,7 @@ class People
         q.Value = PostgresSqlTypes.Value(new SqlMoney(1.5m));
         write.Parameters["@age"].Value = PostgresSqlTypes.Value(a());
         _shared.Value = PostgresSqlTypes.Value(age);
-        object current = q.SqlValue;
+        object current = PostgresSqlTypes.SqlValue(q);
         var other = new Other();
         other.Value = age;
         write.ExecuteNonQuery();

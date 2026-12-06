@@ -18,7 +18,8 @@ class Items
         var count = connection.QuerySingle<int>("SELECT CAST(count(*) AS integer) FROM public.itemsfor(@Ids) AS itemsfor", param: new { Ids = PostgresDapperTableValue.From(ids) });
 
         connection.Execute("public.additems", new { items }, commandType: CommandType.StoredProcedure);
-        connection.Execute("public.additems", new { Items = SqlMapper.AsTableValuedParameter(items, "dbo.ItemList") }, commandType: CommandType.StoredProcedure);
+        connection.Execute("public.additems", new { Items = PostgresDapperTableValue.From(items) }, commandType: CommandType.StoredProcedure);
+        connection.Execute("public.additems", new { Items = PostgresDapperTableValue.From(items) }, commandType: CommandType.StoredProcedure);
         connection.Execute("public.additems", new { Name = "not a table" }, commandType: CommandType.StoredProcedure);
         return count;
     }
