@@ -326,6 +326,7 @@ public sealed partial class SemanticModel
         ParameterlessCall p => p.ParameterlessCallType == ParameterlessCallType.CurrentTimestamp
             ? new SqlServerType("datetime") : new SqlServerType("nvarchar", 128),
         FunctionCall f => Function(f, scope, contextSchema),
+        AtTimeZoneCall => new SqlServerType("datetimeoffset", Scale: 7),
         LeftFunctionCall l => TypeRules.BuiltinReturnType("LEFT", l.Parameters.Select(x => TypeOf(x, scope, contextSchema)).ToList()),
         RightFunctionCall r => TypeRules.BuiltinReturnType("RIGHT", r.Parameters.Select(x => TypeOf(x, scope, contextSchema)).ToList()),
         ScalarSubquery s => OutputColumns(s.QueryExpression, scope, contextSchema).FirstOrDefault()?.Type,

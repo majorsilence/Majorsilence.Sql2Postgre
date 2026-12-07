@@ -59,8 +59,8 @@ public static class Reports
                 Built2 = PostgresEfFunctions.DateTime2FromParts(2024, 1, 2, 3, 4, 5, 6, 3),
                 Small = PostgresEfFunctions.SmallDateTimeFromParts(2024, 1, 2, 3, 4),
                 Clock = PostgresEfFunctions.TimeFromParts(1, 2, 3, 4, 3),
-                Offset = EF.Functions.DateTimeOffsetFromParts(2024, 1, 2, 3, 4, 5, 6, 1, 0, 3),
-                Zone = EF.Functions.AtTimeZone(o.Placed, "UTC"),
+                Offset = PostgresEfFunctions.DateTimeOffsetFromParts(2024, 1, 2, 3, 4, 5, 6, 1, 0, 3),
+                Zone = PostgresEfFunctions.AtTimeZone(o.Placed, "UTC"),
             })
             .ToList();
 }

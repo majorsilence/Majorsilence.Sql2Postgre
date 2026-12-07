@@ -170,6 +170,7 @@ public static class TypeRules
             "DATEADD" => args.Count > 2 ? (IsString(args[2]) ? new SqlServerType("datetime") : args[2]) : null,
             "DATETIMEFROMPARTS" => new SqlServerType("datetime"),
             "DATETIME2FROMPARTS" => new SqlServerType("datetime2", Scale: 7),
+            "SWITCHOFFSET" or "TODATETIMEOFFSET" or "DATETIMEOFFSETFROMPARTS" => new SqlServerType("datetimeoffset", Scale: 7),
             "IIF" or "CHOOSE" => args.Skip(upperName == "IIF" ? 0 : 1).Aggregate((SqlServerType?)null, (acc, t) => acc is null ? t : Combine(acc, t)),
             "ERROR_SEVERITY" or "ERROR_STATE" or "ERROR_LINE" or "XACT_STATE" or "@@TRANCOUNT" or "@@SPID" => new SqlServerType("int"),
             _ => null,

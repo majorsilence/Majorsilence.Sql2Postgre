@@ -12,6 +12,9 @@
 ' - DataLength of a string counts UTF-16 bytes, as SQL Server does for nvarchar (EF's default for
 '   a string): mssql_compat.datalength_nvarchar. A varchar column (IsUnicode(false)) counts one
 '   byte per character in SQL Server. DataLength of a byte array is octet_length.
+' - AtTimeZone takes SQL Server's (Windows) zone names, through mssql_compat.at_time_zone, and
+'   DateTimeOffsetFromParts is mssql_compat.datetimeoffsetfromparts. Both give the instant:
+'   a DateTimeOffset read from PostgreSQL has offset zero, where SQL Server gives the zone's.
 Option Strict On
 Imports System
 Imports System.Reflection
@@ -47,6 +50,13 @@ Public Module PostgresEfFunctions
                     modelBuilder.HasDbFunction(method).HasName("smalldatetimefromparts").HasSchema(schema).HasStoreType("timestamp without time zone")
                 Case NameOf(TimeFromParts)
                     modelBuilder.HasDbFunction(method).HasName("timefromparts").HasSchema(schema).HasStoreType("time")
+                Case NameOf(AtTimeZone)
+                    Dim atTimeZoneFunction = modelBuilder.HasDbFunction(method).HasName("at_time_zone").HasSchema(schema).HasStoreType("timestamp with time zone")
+                    Dim zoned = method.GetParameters()(0)
+                    Dim local = zoned.ParameterType Is GetType(DateTime) OrElse zoned.ParameterType Is GetType(DateTime?)
+                    atTimeZoneFunction.HasParameter(zoned.Name).HasStoreType(If(local, "timestamp without time zone", "timestamp with time zone"))
+                Case NameOf(DateTimeOffsetFromParts)
+                    modelBuilder.HasDbFunction(method).HasName("datetimeoffsetfromparts").HasSchema(schema).HasStoreType("timestamp with time zone")
                 Case NameOf(DataLength)
                     If method.GetParameters()(0).ParameterType Is GetType(String) Then
                         modelBuilder.HasDbFunction(method).HasName("datalength_nvarchar").HasSchema(schema)
@@ -116,6 +126,29 @@ Public Module PostgresEfFunctions
 
     ''' <summary>SQL Server's DATALENGTH of a varbinary value.</summary>
     Public Function DataLength(value As Byte()) As Integer?
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's AT TIME ZONE: a DateTime is a local time in the (Windows-named) zone.</summary>
+    Public Function AtTimeZone(value As DateTime, timeZone As String) As DateTimeOffset
+        Throw InQueryOnly()
+    End Function
+
+    Public Function AtTimeZone(value As DateTime?, timeZone As String) As DateTimeOffset?
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's AT TIME ZONE of a datetimeoffset: the same instant.</summary>
+    Public Function AtTimeZone(value As DateTimeOffset, timeZone As String) As DateTimeOffset
+        Throw InQueryOnly()
+    End Function
+
+    Public Function AtTimeZone(value As DateTimeOffset?, timeZone As String) As DateTimeOffset?
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's DATETIMEOFFSETFROMPARTS: the instant of the local time at the offset.</summary>
+    Public Function DateTimeOffsetFromParts(year As Integer, month As Integer, day As Integer, hour As Integer, minute As Integer, second As Integer, fractions As Integer, hourOffset As Integer, minuteOffset As Integer, precision As Integer) As DateTimeOffset
         Throw InQueryOnly()
     End Function
 

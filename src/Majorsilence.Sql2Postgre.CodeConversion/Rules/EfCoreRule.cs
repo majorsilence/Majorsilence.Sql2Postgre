@@ -139,6 +139,7 @@ public sealed class EfCoreRule : ICodeRule
         ["DateTimeFromParts"] = ("datetimefromparts", 7), ["DateTime2FromParts"] = ("datetime2fromparts", 8),
         ["SmallDateTimeFromParts"] = ("smalldatetimefromparts", 5), ["TimeFromParts"] = ("timefromparts", 5),
         ["DataLength"] = ("datalength_nvarchar", 1),
+        ["AtTimeZone"] = ("time_zone", 2), ["DateTimeOffsetFromParts"] = ("datetimeoffsetfromparts", 10),
     };
 
     /// <summary>
@@ -196,6 +197,7 @@ public sealed class EfCoreRule : ICodeRule
                   + $"{c.Options.Schema.CompatSchemaName}.{helper} (SQL Server's behaviour) once PostgresEfFunctions.Register(modelBuilder) runs in OnModelCreating. "
                   + $"The helper must exist in the database: sql2pg code writes it to {CodeHelpers.CompatScript}. "
                   + (helper == "datediff" ? "DateTime and DateOnly arguments are covered; DateTimeOffset, TimeSpan and TimeOnly are not. " : "")
+                  + (helper is "time_zone" or "datetimeoffsetfromparts" ? "A DateTimeOffset read from PostgreSQL has offset zero, where SQL Server gives the zone's: the same instant. " : "")
                   + (helper == "datalength_nvarchar" ? "A string counts UTF-16 bytes, as SQL Server does for nvarchar (EF's default); a varchar column counts one byte per character there, and the other argument types (numbers, dates) are not covered. " : ""));
     }
 

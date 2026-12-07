@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Time zones** (WP 4.33): `AT TIME ZONE`, `SWITCHOFFSET`, `TODATETIMEOFFSET` and
+  `DATETIMEOFFSETFROMPARTS` translate (they were S2P3001).
+  - SQL Server's Windows zone names (all 141 of SQL Server 2022) map to IANA names through the new
+    `mssql_compat.time_zone` helper; a local time that happens twice takes the earlier offset, as in
+    SQL Server.
+  - They give the instant (`timestamptz`); `CAST`/`CONVERT` to a date or time type, `DATEPART`,
+    `DATENAME`, `YEAR`, `MONTH` and `DAY` give the local time in the zone or offset, as in SQL
+    Server. Elsewhere the new S2P3054 says the offset is not kept.
+- **EF Core's time zone functions** (WP A.15): `EF.Functions.AtTimeZone` and
+  `DateTimeOffsetFromParts` become `PostgresEfFunctions` methods over the same helpers (S2P8042 a
+  Warning; it was an Error). A `DateTimeOffset` read back has offset zero: the same instant.
 - **Dapper's static `AsTableValuedParameter` and reading `SqlValue`** (WP A.14):
   `SqlMapper.AsTableValuedParameter(rows[, typeName])` becomes `PostgresDapperTableValue.From(rows)`
   like the extension form; and reading `parameter.SqlValue` becomes

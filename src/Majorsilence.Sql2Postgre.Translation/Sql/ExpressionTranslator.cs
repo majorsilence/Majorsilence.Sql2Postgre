@@ -60,7 +60,9 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
             TryConvertCall tc when tc.Style is null => TryCast(tc.Parameter, tc.DataType, c),
             TryConvertCall tc => TryConvert(tc, c),
             ParameterlessCall p => Parameterless(p),
+            FunctionCall f when IsOffsetExpression(f) => OffsetValue(f, c),
             FunctionCall f => Function(f, c),
+            AtTimeZoneCall zoned => OffsetValue(zoned, c),
             LeftFunctionCall l => new PgFunctionCall("left", [PaddedText(l.Parameters[0], c), Scalar(l.Parameters[1], c)]),
             RightFunctionCall r => new PgFunctionCall("right", [PaddedText(r.Parameters[0], c), Scalar(r.Parameters[1], c)]),
             NextValueForExpression n => NextValue(n, c),
@@ -630,6 +632,9 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
     /// <summary>The operand cast to a PostgreSQL type with T-SQL's CAST semantics.</summary>
     private PgExpr CastTo(ScalarExpression operand, string target, SqlServerType to, ExpressionContext c)
     {
+        // A date or time type without an offset takes the wall-clock time of AT TIME ZONE and the offset functions.
+        if (IsLocalTimeType(to.Name) && LocalTime(operand, c) is { } local)
+            return new PgCast(local, target);
         // Between binary and string types SQL Server keeps the bytes.
         var from = TypeOf(operand, c);
         if (TypeRules.IsString(from) && TypeRules.IsBinary(to))

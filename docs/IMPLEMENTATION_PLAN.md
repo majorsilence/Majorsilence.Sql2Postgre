@@ -2138,6 +2138,37 @@ Two reports that have an answer, left by WP A.9 and A.10.
 - Tests: golden files; both-engines runs in C# of an output parameter's `SqlValue` after a
   procedure call, and of the static form with a table-valued function.
 
+#### WP 4.33 — Time zones (M)
+
+`AT TIME ZONE`, `SWITCHOFFSET`, `TODATETIMEOFFSET` and `DATETIMEOFFSETFROMPARTS` were
+untranslatable (S2P3001). SQL Server names zones the Windows way (`sys.time_zone_info`, 141 on
+SQL Server 2022); PostgreSQL the IANA way. `datetimeoffset` is `timestamptz`, which keeps the
+instant, not the offset (S2P1102).
+
+- **`mssql_compat.time_zone`** (helper): the Windows name → IANA name, case-insensitively, with SQL
+  Server's error for an unknown one; `at_time_zone(x, zone)` for a `timestamp` (a local time in the
+  zone; one that happens twice is the earlier, as in SQL Server) and a `timestamptz` (the same
+  instant); `offset_interval` for `'+05:30'` or minutes.
+  `mssql_compat.datetimeoffsetfromparts` builds the instant from parts and an offset.
+- **The translator:** `x AT TIME ZONE zone`, `SWITCHOFFSET`, `TODATETIMEOFFSET` and
+  `DATETIMEOFFSETFROMPARTS` give the instant, typed `datetimeoffset`. Where SQL Server reads such a
+  value's wall-clock time — `CAST`/`CONVERT` to a date or time type without an offset, `DATEPART`,
+  `DATENAME`, `YEAR`, `MONTH`, `DAY` — the translation gives the local time in that zone or offset
+  (`CAST(x AT TIME ZONE 'UTC' AT TIME ZONE 'Central Standard Time' AS datetime)`, the common way to
+  convert). Anywhere else (assigned to a datetime without a CAST, returned as is) it is the
+  instant, shown in the session's time zone, and that is reported.
+- Tests: every zone in `sys.time_zone_info` mapped, and its offsets compared with PostgreSQL's at
+  instants in January, April, July and October of recent years (differences from the engines'
+  time zone data listed); each function and the local-time conversions on both engines.
+
+#### WP A.15 — EF Core's time zone functions (S)
+
+With WP 4.33, `EF.Functions.AtTimeZone` and `DateTimeOffsetFromParts` have something to map to:
+`PostgresEfFunctions` gains them (`mssql_compat.at_time_zone`, `datetimeoffsetfromparts`), and the
+converter rewrites the calls. A `DateTimeOffset` read back from PostgreSQL has offset zero, where
+SQL Server gives the zone's offset: the same instant. Tests: golden files and a both-engines run in
+C#.
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

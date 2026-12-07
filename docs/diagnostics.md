@@ -1036,6 +1036,27 @@ inside SQL Server. PostgreSQL has no model scoring and no permitted extension ad
 rows in the application, or propose an extension to the maintainer. The statement stays as a
 comment.
 
+### S2P3054 OffsetKeptAsInstant (Warning)
+
+`AT TIME ZONE`, `SWITCHOFFSET`, `TODATETIMEOFFSET` and `DATETIMEOFFSETFROMPARTS` give a
+`datetimeoffset`, which is `timestamptz` in PostgreSQL: the instant, without the offset. Zone
+names are Windows names (`sys.time_zone_info`), which `mssql_compat.time_zone` maps to PostgreSQL's
+IANA names (an unknown one raises SQL Server's error).
+
+Where SQL Server reads the value's wall-clock time, the translation computes the local time in the
+zone or offset, and nothing is reported:
+
+- `CAST` or `CONVERT` to `datetime`, `datetime2`, `smalldatetime`, `date` or `time`, and the same
+  conversion on assignment to a variable of those types
+  (`CAST(x AT TIME ZONE 'UTC' AT TIME ZONE 'Central Standard Time' AS datetime)` converts a UTC time
+  to Central, as in SQL Server);
+- `DATEPART`, `DATENAME`, `YEAR`, `MONTH`, `DAY`.
+
+`DATEDIFF` counts in UTC, as SQL Server does. Anywhere else (returned as it is, stored in a
+`datetimeoffset` column, converted to text) the value is the instant, shown in the session's
+`TimeZone`: this Warning. Set the session's `TimeZone`, or cast to `datetime2` where the local time
+is what is wanted.
+
 ## S2P4xxx — queries and DML
 
 ### S2P4001 TopPercent (Info)
@@ -2205,8 +2226,8 @@ An expression-bodied `OnModelCreating` is given a block body to hold it. It is a
 An `EF.Functions` method that only SQL Server translates.
 
 **Warning:** `DateDiffYear` … `DateDiffNanosecond`, `IsDate`, `IsNumeric`, `DateFromParts`,
-`DateTimeFromParts`, `DateTime2FromParts`, `SmallDateTimeFromParts`, `TimeFromParts` and
-`DataLength` become methods of `PostgresEfFunctions`, a class the converter adds to the project
+`DateTimeFromParts`, `DateTime2FromParts`, `SmallDateTimeFromParts`, `TimeFromParts`,
+`DateTimeOffsetFromParts`, `AtTimeZone` and `DataLength` become methods of `PostgresEfFunctions`, a class the converter adds to the project
 (C# or VB), which EF maps to SQL functions:
 
 - `DateDiff("day", a, b)` → `mssql_compat.datediff('day', a, b)`, which counts boundaries crossed
@@ -2217,6 +2238,9 @@ An `EF.Functions` method that only SQL Server translates.
 - `DateTimeFromParts`, `DateTime2FromParts`, `SmallDateTimeFromParts`, `TimeFromParts` →
   `mssql_compat` helpers over `make_timestamp` and `make_time` (`fractions` counts units of
   10^-`precision` seconds);
+- `AtTimeZone(x, zone)` → `mssql_compat.at_time_zone` (SQL Server's Windows zone names, S2P3054) and
+  `DateTimeOffsetFromParts` → `mssql_compat.datetimeoffsetfromparts`. Both give the instant: a
+  `DateTimeOffset` read from PostgreSQL has offset zero, where SQL Server gives the zone's;
 - `DataLength(s)` of a string → `mssql_compat.datalength_nvarchar`, which counts UTF-16 bytes as SQL
   Server does for `nvarchar` (EF's default for a string; a `varchar` column counts one byte per
   character there, and the converter cannot tell); of a `byte[]` → `octet_length`. DataLength of
@@ -2229,9 +2253,8 @@ the database: `sql2pg code` writes them to `sql2pg-compat.sql` (S2P8013). `DateD
 `DateTime` and `DateOnly` values; `DateTimeOffset`, `TimeSpan` and `TimeOnly` arguments do not
 compile against it: write those with what Npgsql translates.
 
-**Error:** the others (`DateTimeOffsetFromParts`, full-text `Contains` and `FreeText`, which need
-the full-text configuration an index would give, and `AtTimeZone`, which takes Windows time zone
-names), and temporal tables (`IsTemporal`). Write the query with what Npgsql translates, for example
+**Error:** the others (full-text `Contains` and `FreeText`, which need the full-text configuration an
+index would give), and temporal tables (`IsTemporal`). Write the query with what Npgsql translates, for example
 `EF.Functions.ILike` and `to_tsvector` search. Keep history with a trigger instead of a temporal
 table.
 

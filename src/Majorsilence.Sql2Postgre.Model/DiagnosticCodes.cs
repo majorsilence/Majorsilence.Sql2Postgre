@@ -278,6 +278,9 @@ public static class DiagnosticCodes
     /// <summary>PREDICT scores a machine-learning model inside SQL Server; PostgreSQL has no model scoring (WP 4.31).</summary>
     public const string PredictUnsupported = "S2P3053";
 
+    /// <summary>A datetimeoffset from AT TIME ZONE or an offset function is the instant: its offset is not kept (WP 4.33).</summary>
+    public const string OffsetKeptAsInstant = "S2P3054";
+
     /// <summary>TOP … PERCENT counts the rows first: the query runs twice.</summary>
     public const string TopPercent = "S2P4001";
 

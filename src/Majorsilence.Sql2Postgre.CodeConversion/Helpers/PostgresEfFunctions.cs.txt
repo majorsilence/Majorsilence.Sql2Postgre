@@ -12,6 +12,9 @@
 // - DataLength of a string counts UTF-16 bytes, as SQL Server does for nvarchar (EF's default for
 //   a string): mssql_compat.datalength_nvarchar. A varchar column (IsUnicode(false)) counts one
 //   byte per character in SQL Server. DataLength of a byte[] is octet_length.
+// - AtTimeZone takes SQL Server's (Windows) zone names, through mssql_compat.at_time_zone, and
+//   DateTimeOffsetFromParts is mssql_compat.datetimeoffsetfromparts. Both give the instant:
+//   a DateTimeOffset read from PostgreSQL has offset zero, where SQL Server gives the zone's.
 #nullable enable
 using System;
 using System.Reflection;
@@ -56,6 +59,15 @@ public static class PostgresEfFunctions
                     break;
                 case nameof(TimeFromParts):
                     modelBuilder.HasDbFunction(method).HasName("timefromparts").HasSchema(schema).HasStoreType("time");
+                    break;
+                case nameof(AtTimeZone):
+                    var atTimeZone = modelBuilder.HasDbFunction(method).HasName("at_time_zone").HasSchema(schema).HasStoreType("timestamp with time zone");
+                    var value = method.GetParameters()[0];
+                    atTimeZone.HasParameter(value.Name!).HasStoreType(
+                        value.ParameterType == typeof(DateTime) || value.ParameterType == typeof(DateTime?) ? "timestamp without time zone" : "timestamp with time zone");
+                    break;
+                case nameof(DateTimeOffsetFromParts):
+                    modelBuilder.HasDbFunction(method).HasName("datetimeoffsetfromparts").HasSchema(schema).HasStoreType("timestamp with time zone");
                     break;
                 case nameof(DataLength):
                     if (method.GetParameters()[0].ParameterType == typeof(string))
@@ -105,6 +117,22 @@ public static class PostgresEfFunctions
 
     /// <summary>SQL Server's DATALENGTH of a varbinary value.</summary>
     public static int? DataLength(byte[]? value) => throw InQueryOnly();
+
+    /// <summary>SQL Server's AT TIME ZONE: a DateTime is a local time in the (Windows-named) zone.</summary>
+    public static DateTimeOffset AtTimeZone(DateTime value, string timeZone) => throw InQueryOnly();
+
+    /// <inheritdoc cref="AtTimeZone(DateTime, string)"/>
+    public static DateTimeOffset? AtTimeZone(DateTime? value, string timeZone) => throw InQueryOnly();
+
+    /// <summary>SQL Server's AT TIME ZONE of a datetimeoffset: the same instant.</summary>
+    public static DateTimeOffset AtTimeZone(DateTimeOffset value, string timeZone) => throw InQueryOnly();
+
+    /// <inheritdoc cref="AtTimeZone(DateTimeOffset, string)"/>
+    public static DateTimeOffset? AtTimeZone(DateTimeOffset? value, string timeZone) => throw InQueryOnly();
+
+    /// <summary>SQL Server's DATETIMEOFFSETFROMPARTS: the instant of the local time at the offset.</summary>
+    public static DateTimeOffset DateTimeOffsetFromParts(int year, int month, int day, int hour, int minute, int second, int fractions, int hourOffset, int minuteOffset, int precision) =>
+        throw InQueryOnly();
 
     private static InvalidOperationException InQueryOnly() =>
         new("PostgresEfFunctions methods are translated to SQL by EF Core: call them only inside a LINQ query, after PostgresEfFunctions.Register(modelBuilder).");

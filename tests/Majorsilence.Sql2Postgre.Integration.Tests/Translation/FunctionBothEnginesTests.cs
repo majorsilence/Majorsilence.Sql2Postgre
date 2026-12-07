@@ -228,6 +228,31 @@ public class FunctionBothEnginesTests
     [TestCase("FORMAT(n, 'N0')")]
     public Task Formats(string expression) => SameOverGrid(expression);
 
+    // ---- time zones (WP 4.33): each result is a local time, a count or a part, which both engines type alike ----
+
+    [TestCase("CAST(d AT TIME ZONE 'UTC' AT TIME ZONE 'Central Standard Time' AS datetime2(3))")]
+    [TestCase("CAST(d AT TIME ZONE 'UTC' AT TIME ZONE 'aus eastern standard time' AS datetime)")]
+    [TestCase("CAST(d AT TIME ZONE 'Pacific Standard Time' AS date)")]
+    [TestCase("CONVERT(datetime2(0), d AT TIME ZONE 'UTC' AT TIME ZONE 'India Standard Time')")]
+    [TestCase("DATEPART(hour, d AT TIME ZONE 'UTC' AT TIME ZONE 'W. Europe Standard Time')")]
+    [TestCase("YEAR(d AT TIME ZONE 'UTC' AT TIME ZONE 'Line Islands Standard Time')")]
+    [TestCase("DATENAME(weekday, d AT TIME ZONE 'UTC' AT TIME ZONE 'Hawaiian Standard Time')")]
+    [TestCase("DATEDIFF(minute, d AT TIME ZONE 'Eastern Standard Time', d AT TIME ZONE 'Pacific Standard Time')")]
+    [TestCase("CAST(SWITCHOFFSET(TODATETIMEOFFSET(d, '+00:00'), '-08:00') AS datetime2(3))")]
+    [TestCase("CAST(SWITCHOFFSET(d, '+05:45') AS time(3))")]
+    [TestCase("DATEPART(hour, SWITCHOFFSET(d, -90))")]
+    [TestCase("CAST(TODATETIMEOFFSET(d, '+05:30') AS datetime2(3))")]
+    [TestCase("DATEDIFF(minute, TODATETIMEOFFSET(d, '+05:30'), d)")]
+    [TestCase("DATEDIFF(minute, DATETIMEOFFSETFROMPARTS(2024, 3, 1, 12, 0, 0, 0, -3, -30, 0), d)")]
+    [TestCase("CAST(DATETIMEOFFSETFROMPARTS(YEAR(d), MONTH(d), DAY(d), 12, 30, 0, 500, 2, 0, 3) AS datetime2(3))")]
+    // A time skipped by a daylight saving change, and one that happens twice.
+    [TestCase("CAST(CAST('2024-03-10 02:30:00' AS datetime2(3)) AT TIME ZONE 'Pacific Standard Time' AS datetime2(3))")]
+    [TestCase("DATEDIFF(minute, CAST('2024-03-10 02:30:00' AS datetime2(3)) AT TIME ZONE 'Pacific Standard Time', CAST('2024-03-10 00:00:00' AS datetime2(3)))")]
+    [TestCase("DATEDIFF(minute, CAST('2024-11-03 01:30:00' AS datetime2(3)) AT TIME ZONE 'Pacific Standard Time', CAST('2024-11-03 00:00:00' AS datetime2(3)))")]
+    [TestCase("DATEDIFF(minute, CAST('2024-10-27 02:30:00' AS datetime2(3)) AT TIME ZONE 'W. Europe Standard Time', CAST('2024-10-27 00:00:00' AS datetime2(3)))")]
+    [TestCase("DATEDIFF(minute, CAST('2024-04-07 01:45:00' AS datetime2(3)) AT TIME ZONE 'Lord Howe Standard Time', CAST('2024-04-07 00:00:00' AS datetime2(3)))")]
+    public Task TimeZones(string expression) => SameOverGrid(expression);
+
     // ---- JSON and hashing ----
 
     [TestCase("CASE WHEN ISJSON(j) = 1 THEN JSON_VALUE(j, '$.a') END")]

@@ -79,8 +79,8 @@ public sealed partial class ExpressionTranslator
                 Arity(2);
                 return DatePart(a[0], f) switch
                 {
-                    "month" => Call("to_char", AsTimestamp(a[1], c), PgLiteral.String("FMMonth")),
-                    "weekday" => Call("to_char", AsTimestamp(a[1], c), PgLiteral.String("FMDay")),
+                    "month" => Call("to_char", LocalTime(a[1], c) ?? AsTimestamp(a[1], c), PgLiteral.String("FMMonth")),
+                    "weekday" => Call("to_char", LocalTime(a[1], c) ?? AsTimestamp(a[1], c), PgLiteral.String("FMDay")),
                     var part => new PgCast(DatePartOf(part, a[1], f, c), "text"),
                 };
             case "EOMONTH":
@@ -620,6 +620,9 @@ public sealed partial class ExpressionTranslator
     /// <summary>A value SQL Server would read as a datetime: a string becomes timestamp; timestamptz is taken in UTC.</summary>
     private PgExpr AsTimestamp(ScalarExpression e, ExpressionContext c)
     {
+        // A datetimeoffset with a zone of its own compares and counts in UTC, as SQL Server does.
+        if (IsOffsetExpression(e))
+            return new PgAtTimeZone(Instant(e, c), PgLiteral.String("UTC"));
         var t = TypeOf(e, c);
         var x = Scalar(e, c);
         return t?.Name switch
@@ -662,7 +665,7 @@ public sealed partial class ExpressionTranslator
 
     private PgExpr DatePartOf(string part, ScalarExpression date, TSqlFragment source, ExpressionContext c)
     {
-        var d = AsTimestamp(date, c);
+        var d = LocalTime(date, c) ?? AsTimestamp(date, c);
         PgExpr Extract(string field) => new PgCast(new PgTemplate($"extract({field} FROM {{0}})", [d]), "integer");
         switch (part)
         {
