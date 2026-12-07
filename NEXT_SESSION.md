@@ -1,7 +1,18 @@
-# Handoff: what is left after WP A.14
+# Handoff: start here
 
-Paste this to a new session, or point it at this file. It picks up where the previous session stopped
-(2026-12-06, `main` at the WP A.14 commit).
+Instructions for a new session. Point it at this file ("read NEXT_SESSION.md and carry on") or
+paste it. Written 2026-12-07, `main` at the WP 4.33 / A.15 commit.
+
+## State
+
+- A SQL Server → PostgreSQL converter (.NET 10, ScriptDom for T-SQL, Roslyn for C#/VB application
+  code), with helper functions in an `mssql_compat` schema.
+- **Nothing is in flight.** The working tree is clean and everything is pushed to `main`.
+- **Nothing in the plan is open.** `docs/IMPLEMENTATION_PLAN.md` WPs 4.1–4.33 and A.1–A.15 are all
+  done.
+- **Your job:** the maintainer asked (2026-12-07) for a new session to continue the work. Pick the
+  next item from "What could come next" (a suggested order is there), write it into the plan as a
+  WP, and carry on. The last several WPs were chosen this way.
 
 ## Read first
 
@@ -11,11 +22,11 @@ Paste this to a new session, or point it at this file. It picks up where the pre
    - Nothing is dropped silently; an untranslated statement keeps a diagnostic code and stays as
      a comment.
    - A CHANGELOG entry under `## Unreleased` for every change.
-2. `docs/IMPLEMENTATION_PLAN.md`, the "Stage 4 — the long tail" section: WPs 4.1–4.32; the "Stage A" section: WPs A.1–A.14; and
-   "Waiting for the maintainer".
+2. `docs/IMPLEMENTATION_PLAN.md`: write a new WP in there before starting it.
 3. `BACKLOG.md`: what each finished WP did, where it departs from the plan, and the engine
-   behaviour it established.
+   behaviour it established. Search it before probing an engine again.
 4. `docs/diagnostics.md`: every diagnostic code. A unit test fails when a code has no section.
+5. `docs/code-conversion.md`: what `sql2pg code` converts.
 
 ## How to work (the maintainer's standing instructions)
 
@@ -86,41 +97,49 @@ Paste this to a new session, or point it at this file. It picks up where the pre
 | A.12 | More of EF Core's SQL Server functions | 4ff1f5c |
 | A.13 | SqlDataRecord table-valued parameters | 8e69c2a |
 | A.14 | Dapper's static AsTableValuedParameter, and reading SqlValue | 83b4ab7 |
+| 4.33 | Time zones (AT TIME ZONE and the offset functions) | a52fc76 |
+| A.15 | EF Core's time zone functions | a52fc76 |
 
 Stages 0–3 and Stage A's WPs A.1–A.6 (the C#/VB code converter) were already done.
 
-Last full run, all passing:
+## Where the tests stand
 
-- unit: 675 (after WP A.13; the integration and corpus figures below are from WP 4.32 and A.7, and
-  the code-conversion tests of A.8–A.14 pass on 15, 18 and 19);
-- integration: 919 on each of 15–19 (on 15 and 16, one MERGE … OUTPUT case is skipped by
-  design);
-- corpus: 234 on each version, 0 apply / copy / verify failures, no S2P9001, 206 of 207
-  agreement queries at 100 (on 18, six scans timed out once on a strained Docker VM and passed
-  on rerun).
+All passing, after WP 4.33 and A.15:
 
-## Next: nothing in the plan is open
+- unit: 681;
+- integration on 18: 958 (30 SQL Server set-up timeouts on the first run while another project loaded the Docker VM;
+  those seven fixtures passed on rerun);
+- corpus: 234 on each of 15–19, no S2P9001 (one SQL Server timeout on 18 and one failed backup restore on
+  15, both passing on rerun);
+- integration subsets (code conversion, function grid, time zones, table-valued parameters) on
+  15, 16, 17 and 19: 282 each.
 
-Every work package in `docs/IMPLEMENTATION_PLAN.md` is done. What is left needs the maintainer, or
-is optional (pick with them; none is written into the plan yet, so write the WP in first):
+The full integration suite was last run on every version after WP 4.32 (919 on each of 15–19).
 
-- **`.dacpac` input** stays on hold (see below).
-- **Stage A's remaining reports** (application code), each a candidate WP A.15 and on:
-  - `GetSqlJson` / `GetSqlVector` (S2P8007, Error): SqlClient's newer types have no counterpart;
-  - Entity Framework: the `EF.Functions` methods still reported (full-text `Contains` and
-    `FreeText`, `AtTimeZone`, `DateTimeOffsetFromParts`; the last two need `AT TIME ZONE` and
-    Windows-to-IANA time zone names in the T-SQL translator first), and existing migrations
-    (regenerate them; S2P8043);
-  - SQL built at run time (string concatenation), which the converter cannot read.
+## What could come next
 
-### What is left in the corpus (for later WPs)
+None of these is in the plan yet. What is left is small or needs groundwork; if none seems worth a
+WP, say so to the maintainer rather than inventing work. Suggested order:
 
-On PostgreSQL 18, from the scan after WP 4.29: none of the six databases has a Manual object when
-`pgaudit` is enabled. With the corpus's default options (no extensions) WideWorldImporters keeps
-`Configuration_ApplyAuditing` and `Configuration_RemoveAuditing` Manual (S2P3009: they need pgaudit).
-`CompileScanTests.MigratesWithPgAudit` scans it with pgaudit on a PostgreSQL that has it loaded.
+1. WP 4.34: `sys.time_zone_info` (the zone list is in `mssql_compat.time_zone`; `pg_timezone_names`
+   has the offsets) and `DATEPART(tzoffset, …)` of the offset expressions of WP 4.33.
+2. Characters a code page lacks, under "Smaller alternatives": a difference in results today.
+3. Full-text `Contains` / `FreeText` from EF, using the converted full-text configuration.
 
-## Alternatives, if the maintainer prefers
+- **Application code still reported:**
+  - `GetSqlJson` / `GetSqlVector` (S2P8007): SqlClient's newer types have no counterpart;
+  - `EF.Functions` full-text `Contains` and `FreeText` (S2P8042): they need the full-text
+    configuration an index would give;
+  - EF migrations made for SQL Server (S2P8043): regenerate them rather than convert them;
+  - SQL built at run time from strings (S2P8010), which the converter cannot read.
+- **T-SQL, time zones:** `sys.time_zone_info` and `DATEPART(tzoffset, …)` are untranslated.
+- **The corpus** has no Manual object when `pgaudit` is enabled. With the default options (no
+  extensions) WideWorldImporters keeps `Configuration_ApplyAuditing` and
+  `Configuration_RemoveAuditing` Manual (S2P3009). `CompileScanTests.MigratesWithPgAudit` scans it
+  with pgaudit.
+- **`.dacpac` input** stays on hold until the maintainer asks.
+
+## Smaller alternatives
 
 - **Characters a code page lacks.** `CAST(nvarchar AS varchar)` keeps characters code page 1252
   lacks, where SQL Server writes `?` or a best fit; converting or hashing the result then fails
@@ -172,6 +191,20 @@ SQL2PG_PG_VERSION=18 dotnet test tests/Majorsilence.Sql2Postgre.Corpus.Tests
 
 ## Working practice that paid off
 
+- **Application-code WPs** (Stage A): the converter edits source by syntax only (Roslyn, no semantic
+  model); edits must not overlap, or the file is left unchanged (S2P9001). Each WP has golden files
+  (`tests/*.Tests/CodeConversion/Golden`), and a both-engines test that compiles a C#/VB program
+  with `SampleProgram`, runs it on SQL Server, converts database and code, runs it on PostgreSQL and
+  compares the output. Compile the VB helper classes in such a test too: nothing else does.
+- **Compat helpers that code needs** are listed per file (`CodeFileResult.CompatFunctions`), and
+  `sql2pg code` writes them to `sql2pg-compat.sql`.
+- **EF Core `HasDbFunction`** gives a `DateTime` result `timestamptz` by default: set
+  `HasStoreType` on the function and its parameters (see `PostgresEfFunctions`).
+- **"Execution Timeout Expired" from SqlClient** in many tests at once means the Docker VM is
+  loaded, often by another project's containers (`pgprof-*`, `p2p*`). Leave those alone, and rerun.
+- **Line endings:** most files are LF, a few are CRLF (`ExpressionTranslator.Convert.cs`); a
+  scripted replace has to allow for both.
+- **`NEXT_SESSION.md`** is this handoff: update it after each WP.
 - **A quick corpus loop.** A throwaway test in the corpus project (deleted before committing)
   restored WideWorldImporters, ran `SqlServerCatalogReader` and `SchemaConverter.Convert` with
   `CorpusMigration.DefaultOptions`, and wrote every Manual object with its Error messages, and
