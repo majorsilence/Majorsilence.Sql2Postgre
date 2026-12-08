@@ -1,14 +1,14 @@
 # Handoff: start here
 
 Instructions for a new session. Point it at this file ("read NEXT_SESSION.md and carry on") or
-paste it. Written 2026-12-07, `main` at the WP 4.34 commit.
+paste it. Written 2026-12-07, `main` at the WP 4.35 commit.
 
 ## State
 
 - A SQL Server → PostgreSQL converter (.NET 10, ScriptDom for T-SQL, Roslyn for C#/VB application
   code), with helper functions in an `mssql_compat` schema.
 - **Nothing is in flight.** The working tree is clean and everything is pushed to `main`.
-- **Nothing in the plan is open.** `docs/IMPLEMENTATION_PLAN.md` WPs 4.1–4.34 and A.1–A.15 are all
+- **Nothing in the plan is open.** `docs/IMPLEMENTATION_PLAN.md` WPs 4.1–4.35 and A.1–A.15 are all
   done.
 - **Your job:** the maintainer asked (2026-12-07) for a new session to continue the work. Pick the
   next item from "What could come next" (a suggested order is there), write it into the plan as a
@@ -100,19 +100,19 @@ paste it. Written 2026-12-07, `main` at the WP 4.34 commit.
 | 4.33 | Time zones (AT TIME ZONE and the offset functions) | a52fc76 |
 | A.15 | EF Core's time zone functions | a52fc76 |
 | 4.34 | sys.time_zone_info and the tzoffset date part | 6aab8f6 |
+| 4.35 | Characters code page 1252 lacks | fd6f8bf |
 
 Stages 0–3 and Stage A's WPs A.1–A.6 (the C#/VB code converter) were already done.
 
 ## Where the tests stand
 
-All passing, after WP 4.34:
+All passing, after WP 4.35:
 
-- unit: 690;
-- integration on 18: 972;
-- corpus: 234 on each of 15–19, no S2P9001 (Npgsql read timeouts under load on 15, 16 tests,
-  and one on 18; all passing on rerun);
+- unit: 696;
+- integration on 18: 980;
+- corpus: 234 on each of 15–19, no S2P9001 (six timeouts under load on 17, passing on rerun);
 - integration subsets (code conversion, function grid, time zones, table-valued parameters,
-  catalog) on 15, 16, 17 and 19: 375 each.
+  catalog, code page, hash, compress, procedural) on 15, 16, 17 and 19: 430 each.
 
 The full integration suite was last run on every version after WP 4.32 (919 on each of 15–19).
 
@@ -121,8 +121,7 @@ The full integration suite was last run on every version after WP 4.32 (919 on e
 None of these is in the plan yet. What is left is small or needs groundwork; if none seems worth a
 WP, say so to the maintainer rather than inventing work. Suggested order:
 
-1. Characters a code page lacks, under "Smaller alternatives": a difference in results today.
-2. Full-text `Contains` / `FreeText` from EF, using the converted full-text configuration.
+1. Full-text `Contains` / `FreeText` from EF, using the converted full-text configuration.
 
 - **Application code still reported:**
   - `GetSqlJson` / `GetSqlVector` (S2P8007): SqlClient's newer types have no counterpart;
@@ -140,9 +139,8 @@ WP, say so to the maintainer rather than inventing work. Suggested order:
 
 ## Smaller alternatives
 
-- **Characters a code page lacks.** `CAST(nvarchar AS varchar)` keeps characters code page 1252
-  lacks, where SQL Server writes `?` or a best fit; converting or hashing the result then fails
-  (`to_codepage`, 22P05). Only code pages 1252 and UTF-8 are known.
+- **Other code pages.** WP 4.35 writes what code page 1252 lacks as SQL Server does, in explicit
+  conversions; other single-byte code pages are not known, and implicit writes keep the characters.
 - **Faster or smaller gzip.** `mssql_compat.decompress` takes about 1.5 ms for 400 bytes, and
   `compress` writes stored blocks only (fixed Huffman codes with matching would make it smaller).
 - **postgis/postgis 19.** When it publishes a 19 image, `Engines.PostGisImage` can use it instead
@@ -182,6 +180,8 @@ SQL2PG_PG_VERSION=18 dotnet test tests/Majorsilence.Sql2Postgre.Corpus.Tests
     queries changed.
 - **Filtering:** test names contain parentheses, so filter like
   `--filter "FullyQualifiedName~CompileScanTests&Name~WideWorld"`.
+- **Corpus backups** are git-ignored: a new worktree copies them from an earlier one under
+  `.claude/worktrees/*/tests/corpus/`, or downloads them with `scripts/download-corpus.sh`.
 - **Corpus results** go to `tests/corpus/results/*-pg<N>.json`, which git does not track.
 - **Run times:** the corpus takes about 6–7 minutes per version and integration about 3. Run
   them in the background.
