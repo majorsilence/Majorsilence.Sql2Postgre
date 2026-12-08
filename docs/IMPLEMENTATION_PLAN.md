@@ -2190,6 +2190,33 @@ list or check zone names) and `DATEPART(tzoffset, …)` / `DATENAME(tzoffset, �
 - Tests: golden files; both-engines runs of the view (names, offsets and summer time now, with the
   time zone data differences listed) and of each form of `tzoffset`.
 
+#### WP 4.35 — Characters code page 1252 lacks (S)
+
+`CAST(nvarchar AS varchar)` keeps every character, where SQL Server writes the code page's best fit
+(`Łódź` → `Lódz`, `π` → `p`) or `?` (`??` for a supplementary character). Converting or hashing
+such a value then fails (`convert_to`, SQLSTATE 22P05).
+
+- **`mssql_compat.best_fit_1252(text)`** (in the `string_bytes` helper): the string as SQL Server
+  stores it in a code page 1252 `varchar`. Its table is what SQL Server 2022 gives for every
+  character of the Basic Multilingual Plane (441 best fits; the same under
+  `SQL_Latin1_General_CP1_*` and `Latin1_General_*` collations).
+- **The translator** applies it to an explicit `CAST`, `CONVERT`, `TRY_CAST` and `TRY_CONVERT` of an
+  `nchar`/`nvarchar`/`ntext`/`sysname` value to `char`, `varchar` or `text`, when the value's
+  collation is of code page 1252 (a script without one is taken to be). Not for a literal the code
+  page holds, nor for `DATENAME`. A UTF-8 collation keeps every character, as SQL Server does;
+  other code pages stay as they are today.
+- **`to_codepage`** applies it too, so hashing and binary conversions of a `varchar` give SQL
+  Server's bytes instead of failing.
+- Implicit conversions (assigning an `nvarchar` value to a `varchar` column, variable or parameter
+  without a `CAST`) still keep the characters: reproducing the loss there would put the helper
+  around most writes. Documented, not reported. (A variable shorter than the value is assigned
+  through a `CAST`, so it gets the helper.)
+- Without the compat schema the cast is a plain one, with the new S2P3055 (Info).
+- A function that calls only `string_bytes` helpers stays IMMUTABLE (they are), so computed columns
+  can call it.
+- Tests: golden files; both-engines runs of every BMP character through the helper, and of the
+  casts, `HASHBYTES` over them and a computed column.
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

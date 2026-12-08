@@ -281,6 +281,9 @@ public static class DiagnosticCodes
     /// <summary>A datetimeoffset from AT TIME ZONE or an offset function is the instant: its offset is not kept (WP 4.33).</summary>
     public const string OffsetKeptAsInstant = "S2P3054";
 
+    /// <summary>A conversion to varchar keeps characters the code page lacks, with the compat schema disabled (WP 4.35).</summary>
+    public const string CodePageCharactersKept = "S2P3055";
+
     /// <summary>TOP … PERCENT counts the rows first: the query runs twice.</summary>
     public const string TopPercent = "S2P4001";
 

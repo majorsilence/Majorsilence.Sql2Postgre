@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Characters code page 1252 lacks** (WP 4.35): converting an `nvarchar` value to `varchar` or
+  `char` writes them as SQL Server does, a best fit (`Łódź` → `Lódz`) or `?`, through the
+  new `mssql_compat.best_fit_1252`. It kept the characters, and converting or hashing the result
+  failed (SQLSTATE 22P05).
+  - Explicit `CAST`, `CONVERT`, `TRY_CAST` and `TRY_CONVERT` of Unicode values now call the helper;
+    a computed column that has one becomes STORED. Implicit writes still keep the characters.
+  - Without the compat schema the cast stays plain, with the new S2P3055 (Info).
+  - A function that uses only the string and byte helpers is IMMUTABLE again (it was STABLE).
 - **`sys.time_zone_info` and the `tzoffset` date part** (WP 4.34):
   - queries of `sys.time_zone_info` translate (they were S2P3043), to a view the `time_zone` helper
     now creates: SQL Server's 141 zone names, with the current offset and summer time PostgreSQL's

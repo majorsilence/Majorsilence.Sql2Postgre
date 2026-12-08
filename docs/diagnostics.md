@@ -1024,8 +1024,20 @@ hex text):
 `HASHBYTES` of a string hashes the same bytes (S2P3008).
 
 A value PostgreSQL's text cannot hold (U+0000, a surrogate without its pair) fails, as does
-writing a character the code page lacks (SQL Server writes `?` or a best fit) and reading the
-bytes `81 8D 8F 90 9D`, which code page 1252 leaves undefined.
+reading or writing the bytes `81 8D 8F 90 9D`, which code page 1252 leaves undefined.
+
+**Characters code page 1252 lacks.** SQL Server writes them into a `char` or `varchar` as a best
+fit (`Łódź` → `Lódz`, `π` → `p`) or `?` (`??` for a character outside the Basic Multilingual
+Plane). `mssql_compat.best_fit_1252` does the same, and is applied:
+
+- to a `CAST`, `CONVERT`, `TRY_CAST` or `TRY_CONVERT` of an `nvarchar` or `nchar` value to `char`,
+  `varchar` or `text` of code page 1252, and to an assignment to a variable shorter than the value;
+- before the bytes of a `char` or `varchar` value are taken (`to_codepage`).
+
+Any other implicit conversion (an `nvarchar` value written to a `varchar` column, variable or
+parameter without a `CAST`) keeps the characters, so the converted database can hold text SQL
+Server would have replaced. A UTF-8 collation keeps every character on both. Collations of other
+code pages keep them too, where SQL Server replaces those their page lacks.
 
 ### S2P3052 GraphMatchUnsupported (Error)
 
@@ -1072,6 +1084,12 @@ Server raises error 9810.
 `datetimeoffset` column, converted to text) the value is the instant, shown in the session's
 `TimeZone`: this Warning. Set the session's `TimeZone`, or cast to `datetime2` where the local time
 is what is wanted.
+
+### S2P3055 CodePageCharactersKept (Info)
+
+Converting an `nvarchar` value to `char` or `varchar`, SQL Server writes a character the code page
+lacks as its best fit or `?`. The converter does the same with `mssql_compat.best_fit_1252`; with
+the compat schema disabled the conversion keeps the character, and this says so.
 
 ## S2P4xxx — queries and DML
 

@@ -75,8 +75,8 @@ public class HashBytesBothEnginesTests
     [TestCase("SELECT Id, HASHBYTES('SHA2_256', V + N'|' + N + C) AS h FROM dbo.Hashed ORDER BY Id")]
     [TestCase("SELECT Id, HASHBYTES('SHA2_256', CONCAT(V, N, C)) AS h FROM dbo.Hashed ORDER BY Id")]
     [TestCase("SELECT Id, HASHBYTES('SHA2_256', CAST(V AS nvarchar(40))) AS h FROM dbo.Hashed ORDER BY Id")]
-    // Row 3 has characters code page 1252 lacks: SQL Server writes ? or a best fit, the translation fails.
-    [TestCase("SELECT Id, HASHBYTES('SHA2_256', CAST(N AS varchar(40))) AS h FROM dbo.Hashed WHERE Id <> 3 ORDER BY Id")]
+    // Row 3 has characters code page 1252 lacks: both write ? or a best fit (WP 4.35).
+    [TestCase("SELECT Id, HASHBYTES('SHA2_256', CAST(N AS varchar(40))) AS h FROM dbo.Hashed ORDER BY Id")]
     [TestCase("SELECT Id, HASHBYTES('SHA2_256', CAST(V AS varbinary(40))) AS h FROM dbo.Hashed ORDER BY Id")]
     [TestCase("SELECT Id, HASHBYTES('SHA2_256', CAST(C AS char(4))) AS h FROM dbo.Hashed ORDER BY Id")]
     [TestCase("SELECT HASHBYTES('SHA2_256', 'é€') AS a, HASHBYTES('SHA2_256', N'é€') AS b, HASHBYTES('MD5', '') AS e")]

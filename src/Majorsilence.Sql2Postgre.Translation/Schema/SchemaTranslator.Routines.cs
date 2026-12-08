@@ -225,7 +225,7 @@ public sealed partial class SchemaTranslator
     private readonly Dictionary<ObjectName, string> _volatility = new(ObjectNameComparer.Instance);
 
     /// <summary>The PostgreSQL compat helpers declared IMMUTABLE (the others are STABLE).</summary>
-    private static readonly HashSet<string> ImmutableCompat = new(StringComparer.Ordinal) { "charindex", "datediff", "datepart_week", "isjson", "isnumeric" };
+    private static readonly HashSet<string> ImmutableCompat = new(StringComparer.Ordinal) { "charindex", "datediff", "datepart_week", "isjson", "isnumeric", "string_bytes" };
 
     /// <summary>
     /// VOLATILE when the body writes (table variables, temp tables) or calls a function that

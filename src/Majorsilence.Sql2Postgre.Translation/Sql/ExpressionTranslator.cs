@@ -566,6 +566,7 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
     {
         PgFunctionCall { Name: "rpad", Arguments: [var inner, PgLiteral] } => inner,
         PgFunctionCall { Name: "COALESCE" } f => f with { Arguments = f.Arguments.Select(Unpadded).ToList() },
+        PgFunctionCall { Arguments: [var inner] } f when f.Name.EndsWith(".best_fit_1252", StringComparison.Ordinal) => f with { Arguments = [Unpadded(inner)] },
         // These keep the input's trailing spaces at the end of their result (or cut them off), so
         // without them the result differs only in trailing spaces. RIGHT, REVERSE and REPLACE do not.
         PgFunctionCall { Name: "upper" or "lower" or "ltrim" or "left" or "substr", Arguments: [var first, ..] } f =>
@@ -613,7 +614,7 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
     private PgExpr Cast(ScalarExpression operand, DataTypeReference type, ExpressionContext c)
     {
         string target = CastTarget(type, c, out var to);
-        return CastTo(operand, target, to, c);
+        return CastTo(operand, target, to, c, written: true);
     }
 
     /// <summary>
@@ -630,7 +631,8 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
     }
 
     /// <summary>The operand cast to a PostgreSQL type with T-SQL's CAST semantics.</summary>
-    private PgExpr CastTo(ScalarExpression operand, string target, SqlServerType to, ExpressionContext c)
+    /// <param name="written">A CAST or CONVERT the source writes, not an implicit conversion.</param>
+    private PgExpr CastTo(ScalarExpression operand, string target, SqlServerType to, ExpressionContext c, bool written = false)
     {
         // A date or time type without an offset takes the wall-clock time of AT TIME ZONE and the offset functions.
         if (IsLocalTimeType(to.Name) && LocalTime(operand, c) is { } local)
@@ -659,6 +661,8 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         // char to varchar or text keeps its padding in SQL Server.
         if (target.StartsWith("varchar", StringComparison.Ordinal) || target == "text")
             inner = Padded(operand, inner, c);
+        if (written)
+            inner = BestFit(inner, operand, to, c);
         return new PgCast(inner, target);
     }
 
@@ -682,7 +686,7 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         };
         var text = Text(operand, c);
         if (helper is null)
-            return new PgCast(text, target);
+            return new PgCast(BestFit(text, operand, to, c), target);
         return new PgCast(Compat(helper, [new PgCast(text, "text")], c, operand), target);
     }
 
