@@ -79,8 +79,9 @@ public sealed partial class ExpressionTranslator
                 Arity(2);
                 return DatePart(a[0], f) switch
                 {
-                    "month" => Call("to_char", LocalTime(a[1], c) ?? AsTimestamp(a[1], c), PgLiteral.String("FMMonth")),
-                    "weekday" => Call("to_char", LocalTime(a[1], c) ?? AsTimestamp(a[1], c), PgLiteral.String("FMDay")),
+                    "month" => Call("to_char", WallClock(a[1], c), PgLiteral.String("FMMonth")),
+                    "weekday" => Call("to_char", WallClock(a[1], c), PgLiteral.String("FMDay")),
+                    "tzoffset" => TzOffset(a[1], asText: true, f, c),
                     var part => new PgCast(DatePartOf(part, a[1], f, c), "text"),
                 };
             case "EOMONTH":
@@ -665,7 +666,9 @@ public sealed partial class ExpressionTranslator
 
     private PgExpr DatePartOf(string part, ScalarExpression date, TSqlFragment source, ExpressionContext c)
     {
-        var d = LocalTime(date, c) ?? AsTimestamp(date, c);
+        if (part == "tzoffset")
+            return TzOffset(date, asText: false, source, c);
+        var d = WallClock(date, c);
         PgExpr Extract(string field) => new PgCast(new PgTemplate($"extract({field} FROM {{0}})", [d]), "integer");
         switch (part)
         {

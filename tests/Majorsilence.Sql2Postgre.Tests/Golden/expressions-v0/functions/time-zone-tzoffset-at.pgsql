@@ -1,0 +1,1 @@
+CAST(extract(epoch FROM (mssql_compat.at_time_zone(d, 'India Standard Time') AT TIME ZONE mssql_compat.time_zone('India Standard Time') - mssql_compat.at_time_zone(d, 'India Standard Time') AT TIME ZONE 'UTC')) / 60 AS integer)

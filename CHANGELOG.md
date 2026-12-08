@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`sys.time_zone_info` and the `tzoffset` date part** (WP 4.34):
+  - queries of `sys.time_zone_info` translate (they were S2P3043), to a view the `time_zone` helper
+    now creates: SQL Server's 141 zone names, with the current offset and summer time PostgreSQL's
+    time zone data gives;
+  - `DATEPART(tzoffset, …)` and `DATENAME(tzoffset, …)` translate for `AT TIME ZONE`, the offset
+    functions, `SYSDATETIMEOFFSET()` and `datetime2` (they were S2P3001). A stored `datetimeoffset`
+    has no offset left and is still reported;
+  - **fix:** `DATEPART` and `DATENAME` of `SYSDATETIMEOFFSET()` gave UTC's parts; they now give the
+    session's local time, as `CAST` of it does.
 - **Time zones** (WP 4.33): `AT TIME ZONE`, `SWITCHOFFSET`, `TODATETIMEOFFSET` and
   `DATETIMEOFFSETFROMPARTS` translate (they were S2P3001).
   - SQL Server's Windows zone names (all 141 of SQL Server 2022) map to IANA names through the new

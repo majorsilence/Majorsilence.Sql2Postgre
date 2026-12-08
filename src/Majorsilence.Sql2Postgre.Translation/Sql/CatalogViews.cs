@@ -14,6 +14,9 @@ public static class CatalogViews
     /// <summary>The compat helper file that creates the table, views and functions.</summary>
     public const string Helper = "catalog";
 
+    /// <summary>sys.time_zone_info's stand-in, which the <c>time_zone</c> helper creates (WP 4.34).</summary>
+    public const string TimeZoneView = "sys_time_zone_info";
+
     private static SqlServerType Name => new("nvarchar", 128);
     private static SqlServerType Int => new("int");
     private static SqlServerType Bit => new("bit");
@@ -50,6 +53,7 @@ public static class CatalogViews
         ["sys.syslanguages"] = ("sys_syslanguages", [new("langid", new SqlServerType("smallint")), new("dateformat", new SqlServerType("nchar", 3)),
             new("datefirst", new SqlServerType("tinyint")), new("upgrade", Int), new("name", Name), new("alias", Name), new("months", Text(372)),
             new("shortmonths", Text(132)), new("days", Text(217)), new("lcid", Int), new("msglangid", new SqlServerType("smallint"))]),
+        ["sys.time_zone_info"] = (TimeZoneView, [new("name", Name), new("current_utc_offset", Text(6)), new("is_currently_dst", Bit)]),
         ["sys.server_audits"] = ("sys_server_audits", [new("audit_id", Int), new("name", Name), new("is_state_enabled", Bit)]),
         ["sys.server_audit_specifications"] = ("sys_server_audit_specifications", [new("server_specification_id", Int), new("name", Name), new("is_state_enabled", Bit)]),
         ["sys.database_audit_specifications"] = ("sys_database_audit_specifications", [new("database_specification_id", Int), new("name", Name), new("is_state_enabled", Bit)]),

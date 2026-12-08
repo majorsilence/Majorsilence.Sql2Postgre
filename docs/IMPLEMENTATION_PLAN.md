@@ -2169,6 +2169,27 @@ converter rewrites the calls. A `DateTimeOffset` read back from PostgreSQL has o
 SQL Server gives the zone's offset: the same instant. Tests: golden files and a both-engines run in
 C#.
 
+#### WP 4.34 — sys.time_zone_info and the tzoffset date part (S)
+
+WP 4.33 left two things untranslated: queries of `sys.time_zone_info` (S2P3043, the usual way to
+list or check zone names) and `DATEPART(tzoffset, …)` / `DATENAME(tzoffset, …)` (S2P3001).
+
+- **`sys.time_zone_info`** is answered by the view `mssql_compat.sys_time_zone_info` (in the
+  `time_zone` helper): SQL Server's 141 names, each with `current_utc_offset` (`+05:30`) and
+  `is_currently_dst` from PostgreSQL's `pg_timezone_names` for the mapped IANA zone.
+  `time_zone(name)` keeps its `CASE` (a lookup in a list of rows is about 30 times slower), so the
+  view carries the names too, and a test keeps both in step with SQL Server's.
+- **`DATEPART(tzoffset, x)`** (`tz`) gives minutes, **`DATENAME`** the `+05:30` text:
+  - `x` an offset expression of WP 4.33: the local time less the UTC time;
+  - `SYSDATETIMEOFFSET()`: the session `TimeZone`'s offset; the other date parts of it become the
+    session's local time too (they gave UTC's), as `CAST` already does;
+  - a `datetime2`: 0 (`+00:00`), NULL for NULL, as SQL Server;
+  - `datetime`, `smalldatetime`, `date` and `time` fail in SQL Server (9810) and are reported;
+  - any other `datetimeoffset` (a column, a variable, an expression around one) has no offset left
+    in `timestamptz`: reported, S2P3001 with that reason. So is a string.
+- Tests: golden files; both-engines runs of the view (names, offsets and summer time now, with the
+  time zone data differences listed) and of each form of `tzoffset`.
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

@@ -21,8 +21,23 @@ public sealed partial class ExpressionTranslator
         string schema = n.SchemaObject.SchemaIdentifier!.Value, name = n.SchemaObject.BaseIdentifier.Value;
         if (CatalogViews.Find(schema, name) is not { } view)
             throw new UntranslatableException(DiagnosticCodes.CatalogViewUnsupported, $"{CatalogViews.WhyNot(schema, name)}: {Text(n)}");
-        UseCatalog(c, n);
+        if (view.View == CatalogViews.TimeZoneView)
+            UseTimeZones(c, n);
+        else
+            UseCatalog(c, n);
         return new PgTableRef(new PgName(options.CompatSchemaName, view.View), alias ?? names.Alias(name));
+    }
+
+    /// <summary>sys.time_zone_info lists SQL Server's zone names, not the converted objects.</summary>
+    private void UseTimeZones(ExpressionContext c, TSqlFragment source)
+    {
+        if (!options.UseCompatSchema)
+            throw Untranslatable(source, "sys.time_zone_info (it needs mssql_compat's list of zones, and the compat schema is disabled)", DiagnosticCodes.CompatDisabled);
+        c.CompatFunctions.Add(TimeZoneHelper);
+        const string message = "sys.time_zone_info is answered by mssql_compat.sys_time_zone_info: SQL Server's zone names, with the offset and summer time "
+            + "PostgreSQL's time zone data gives for each now (the two engines' data can differ).";
+        if (!c.Diagnostics.Any(d => d.Message == message))
+            c.Report(DiagnosticCodes.CatalogEmulated, Severity.Info, message);
     }
 
     private PgExpr CatalogCall(string function, IReadOnlyList<PgExpr> args, ExpressionContext c, TSqlFragment source)
@@ -38,7 +53,7 @@ public sealed partial class ExpressionTranslator
         c.CompatFunctions.Add(CatalogViews.Helper);
         const string message = "Catalog views and metadata functions are answered from mssql_compat's catalog of the converted objects, under their SQL Server names. "
             + "Ids are PostgreSQL oids, and objects created after the conversion are not listed.";
-        if (!c.Diagnostics.Any(d => d.Code == DiagnosticCodes.CatalogEmulated))
+        if (!c.Diagnostics.Any(d => d.Message == message))
             c.Report(DiagnosticCodes.CatalogEmulated, Severity.Info, message);
     }
 

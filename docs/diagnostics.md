@@ -778,7 +778,7 @@ A SQL Server catalog view, or a `SERVERPROPERTY` property, the converter does no
 views it answers are `sys.objects`, `sys.tables`, `sys.views`, `sys.procedures`,
 `sys.sequences`, `sys.schemas`, `sys.columns`, `sys.indexes`, `sys.fulltext_catalogs`,
 `sys.fulltext_indexes`, `sys.database_principals`, `sys.database_role_members`,
-`sys.syslanguages`, `sys.server_audits`, `sys.server_audit_specifications`,
+`sys.syslanguages`, `sys.time_zone_info`, `sys.server_audits`, `sys.server_audit_specifications`,
 `sys.database_audit_specifications` (see S2P5078), and
 `INFORMATION_SCHEMA.TABLES`, `VIEWS`, `COLUMNS`, `ROUTINES` and
 `SCHEMATA` (see S2P3044). For anything else, query PostgreSQL's own catalogs (`pg_catalog`,
@@ -833,6 +833,11 @@ Code that asks SQL Server about itself is answered from the converted database:
   aliases, date formats, first days, month and day names, LCIDs). PostgreSQL has no server
   languages (dates and messages follow `lc_time` and `lc_messages`), so the view only lists them:
   `SET LANGUAGE` and `@@LANGUAGE` are not affected.
+- **`sys.time_zone_info`** lists SQL Server 2022's 141 zone names, with `current_utc_offset` and
+  `is_currently_dst` from PostgreSQL's time zone data for the IANA zone each maps to
+  (`mssql_compat.sys_time_zone_info`, part of the `time_zone` helper, not the name table). The
+  engines' data can differ: Kamchatka and Mid-Atlantic Standard Time have a summer time in
+  SQL Server that no IANA zone has, and Morocco and Cuba differ from late 2026.
 - **Without the table:**
   - `DB_ID`, `DB_NAME` read `pg_database`.
   - `IS_ROLEMEMBER` is `pg_has_role`; `db_owner` is the database's owner.
@@ -1051,6 +1056,17 @@ zone or offset, and nothing is reported:
   (`CAST(x AT TIME ZONE 'UTC' AT TIME ZONE 'Central Standard Time' AS datetime)` converts a UTC time
   to Central, as in SQL Server);
 - `DATEPART`, `DATENAME`, `YEAR`, `MONTH`, `DAY`.
+
+`DATEPART(tzoffset, …)` (or `tz`) gives the zone's or offset's minutes, and `DATENAME` the
+`+05:30` text. Besides the offset expressions above, it is translated for:
+
+- `SYSDATETIMEOFFSET()`: the session `TimeZone`'s offset (SQL Server gives the server's). The
+  other date parts of `SYSDATETIMEOFFSET()` are the session's local time too;
+- a `datetime2`: 0 (`+00:00`), as in SQL Server.
+
+It is an Error (S2P3001) for a `datetimeoffset` read from a column or a variable, whose offset
+`timestamptz` does not keep, and for `datetime`, `smalldatetime`, `date` and `time`, where SQL
+Server raises error 9810.
 
 `DATEDIFF` counts in UTC, as SQL Server does. Anywhere else (returned as it is, stored in a
 `datetimeoffset` column, converted to text) the value is the instant, shown in the session's

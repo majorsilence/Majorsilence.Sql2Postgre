@@ -1,0 +1,1 @@
+SELECT name, current_utc_offset, is_currently_dst FROM sys.time_zone_info WHERE name LIKE N'%Standard Time' ORDER BY name;

@@ -2,6 +2,9 @@ using System.Globalization;
 using System.Text;
 using Majorsilence.Sql2Postgre.Compat;
 using Majorsilence.Sql2Postgre.Integration.Tests.Infrastructure;
+using Majorsilence.Sql2Postgre.Model;
+using Majorsilence.Sql2Postgre.Postgres;
+using Majorsilence.Sql2Postgre.Translation.Semantics;
 
 namespace Majorsilence.Sql2Postgre.Integration.Tests.Translation;
 
@@ -29,6 +32,28 @@ public class TimeZoneBothEnginesTests
         // The engines' time zone data differ on Morocco from late 2026.
         ["Morocco Standard Time"] = ["2026-10-15 12:00:00"],
     };
+
+    /// <summary>
+    /// WP 4.34: sys.time_zone_info as translated lists SQL Server's names, with the offset and
+    /// summer time each zone has now. Zones the engines' time zone data differ on, in some part of
+    /// the year, are compared by name only.
+    /// </summary>
+    [Test]
+    public async Task TimeZoneInfoListsTheSameZones()
+    {
+        const string query = "SELECT name, current_utc_offset, is_currently_dst FROM sys.time_zone_info";
+        var translation = ScriptTranslator.Translate(query, SemanticModel.Build(new SourceDatabase("", "", 160, [], [], [], [], [], [])),
+            new ConversionOptions { TargetVersion = Engines.TargetVersion });
+        Assert.That(translation.Prelude, Does.Contain("mssql_compat.sys_time_zone_info"));
+
+        var sqlServer = await BothEngines.RunSqlServerAsync(query);
+        var postgres = await BothEngines.RunPostgresAsync(translation.Body, translation.Prelude);
+
+        string[] differ = [.. KnownDifferences.Keys, "Cuba Standard Time"];
+        List<string> Rows(QueryResult result) =>
+            result.Rows.Select(r => differ.Contains(r[0]) ? r[0] : string.Join(' ', r)).Order(StringComparer.Ordinal).ToList();
+        Assert.That(Rows(postgres), Is.EqualTo(Rows(sqlServer)));
+    }
 
     [Test]
     public async Task EveryZoneGivesTheSameOffsets()

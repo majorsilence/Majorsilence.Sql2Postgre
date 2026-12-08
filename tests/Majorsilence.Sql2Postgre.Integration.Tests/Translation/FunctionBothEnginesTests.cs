@@ -253,6 +253,34 @@ public class FunctionBothEnginesTests
     [TestCase("DATEDIFF(minute, CAST('2024-04-07 01:45:00' AS datetime2(3)) AT TIME ZONE 'Lord Howe Standard Time', CAST('2024-04-07 00:00:00' AS datetime2(3)))")]
     public Task TimeZones(string expression) => SameOverGrid(expression);
 
+    // ---- the tzoffset date part (WP 4.34) ----
+
+    [TestCase("DATEPART(tzoffset, d AT TIME ZONE 'Central Standard Time')")]
+    [TestCase("DATENAME(tzoffset, d AT TIME ZONE 'India Standard Time')")]
+    [TestCase("DATENAME(tz, d AT TIME ZONE 'Newfoundland Standard Time')")]
+    [TestCase("DATEPART(tz, d AT TIME ZONE 'UTC' AT TIME ZONE 'Lord Howe Standard Time')")]
+    [TestCase("DATEPART(tzoffset, SWITCHOFFSET(d, '-08:00'))")]
+    [TestCase("DATENAME(tzoffset, SWITCHOFFSET(d, -90))")]
+    [TestCase("DATEPART(tzoffset, TODATETIMEOFFSET(d, '+05:45'))")]
+    [TestCase("DATENAME(tzoffset, DATETIMEOFFSETFROMPARTS(2024, 1, 1, 0, 0, 0, 0, -3, -30, 0))")]
+    [TestCase("DATEPART(tzoffset, SYSDATETIMEOFFSET())")]
+    [TestCase("DATENAME(tzoffset, SYSDATETIMEOFFSET())")]
+    [TestCase("DATEPART(tzoffset, d)")]
+    [TestCase("DATENAME(tzoffset, d)")]
+    public Task TimeZoneOffsets(string expression) => SameOverGrid(expression);
+
+    /// <summary>SQL Server's local time is the server's; here it is the session TimeZone's.</summary>
+    [Test]
+    public async Task ServerTimeIsTheSessions()
+    {
+        var result = await BothEngines.RunPostgresAsync(
+            $"SELECT {Translate("DATEPART(tzoffset, SYSDATETIMEOFFSET())")}, {Translate("DATENAME(tzoffset, SYSDATETIMEOFFSET())")}, "
+            + $"{Translate("DATEPART(hour, SYSDATETIMEOFFSET())")} = CAST(extract(hour FROM now() AT TIME ZONE 'Asia/Kolkata') AS integer)",
+            "SET TimeZone = 'Asia/Kolkata';\n" + GridSetup(postgres: true));
+        var expected = await BothEngines.RunSqlServerAsync("SELECT 330, '+05:30', CAST(1 AS bit)");
+        Assert.That(result.Rows, Is.EqualTo(expected.Rows));
+    }
+
     // ---- JSON and hashing ----
 
     [TestCase("CASE WHEN ISJSON(j) = 1 THEN JSON_VALUE(j, '$.a') END")]

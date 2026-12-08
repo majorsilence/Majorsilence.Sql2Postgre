@@ -84,6 +84,36 @@ public sealed partial class ExpressionTranslator
         }
     }
 
+    /// <summary>SYSDATETIMEOFFSET(): the server's time, whose local time and offset are the session TimeZone's.</summary>
+    private static bool IsServerTime(ScalarExpression e) =>
+        Bare(e) is FunctionCall { CallTarget: null, Parameters.Count: 0 } f && f.FunctionName.Value.Equals("SYSDATETIMEOFFSET", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The value DATEPART and DATENAME read their part from.</summary>
+    private PgExpr WallClock(ScalarExpression e, ExpressionContext c) =>
+        IsServerTime(e) ? new PgKeyword("localtimestamp") : LocalTime(e, c) ?? AsTimestamp(e, c);
+
+    /// <summary>WP 4.34: DATEPART(tzoffset, x), the offset in minutes, or DATENAME's, written +05:30.</summary>
+    private PgExpr TzOffset(ScalarExpression e, bool asText, TSqlFragment source, ExpressionContext c)
+    {
+        if (IsServerTime(e) || IsOffsetExpression(e))
+        {
+            var instant = IsServerTime(e) ? new PgFunctionCall("now", []) : Instant(e, c);
+            var offset = new PgBinary("-", WallClock(e, c), new PgAtTimeZone(instant, PgLiteral.String("UTC")));
+            return asText ? CompatIn(TimeZoneHelper, "offset_text", [offset], c, source)
+                : new PgCast(new PgBinary("/", new PgTemplate("extract(epoch FROM {0})", [offset]), new PgLiteral("60")), "integer");
+        }
+        string? type = TypeOf(e, c)?.Name;
+        // A datetime2 has no offset: SQL Server gives 0.
+        if (type == "datetime2")
+            return new PgCase(null, [new PgWhen(new PgIsNull(Scalar(e, c), Negated: true), asText ? PgLiteral.String("+00:00") : new PgLiteral("0"))], null);
+        throw Untranslatable(source, type switch
+        {
+            "datetime" or "smalldatetime" or "date" or "time" => $"the tzoffset of a {type}, which fails in SQL Server too (error 9810)",
+            "datetimeoffset" => "the tzoffset of a stored or computed datetimeoffset: timestamptz keeps the instant, not the offset",
+            _ => "the tzoffset of this value (translated for AT TIME ZONE, the offset functions, SYSDATETIMEOFFSET and datetime2)",
+        });
+    }
+
     /// <summary>AT TIME ZONE's value: a datetimeoffset stays an instant; anything else is a local time in the zone.</summary>
     private PgExpr ZoneOperand(ScalarExpression e, ExpressionContext c) =>
         IsOffsetExpression(e) ? Instant(e, c)
