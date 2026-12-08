@@ -1,18 +1,18 @@
 # Handoff: start here
 
 Instructions for a new session. Point it at this file ("read NEXT_SESSION.md and carry on") or
-paste it. Written 2026-12-07, `main` at the WP 4.35 commit.
+paste it. Written 2026-12-08, `main` at the WP A.16 commit.
 
 ## State
 
 - A SQL Server → PostgreSQL converter (.NET 10, ScriptDom for T-SQL, Roslyn for C#/VB application
   code), with helper functions in an `mssql_compat` schema.
 - **Nothing is in flight.** The working tree is clean and everything is pushed to `main`.
-- **Nothing in the plan is open.** `docs/IMPLEMENTATION_PLAN.md` WPs 4.1–4.35 and A.1–A.15 are all
+- **Nothing in the plan is open.** `docs/IMPLEMENTATION_PLAN.md` WPs 4.1–4.35 and A.1–A.16 are all
   done.
-- **Your job:** the maintainer asked (2026-12-07) for a new session to continue the work. Pick the
-  next item from "What could come next" (a suggested order is there), write it into the plan as a
-  WP, and carry on. The last several WPs were chosen this way.
+- **Your job:** the suggested list of 2026-12-07 (WPs 4.34, 4.35 and A.16) is finished. What is
+  left under "What could come next" is niche: ask the maintainer what they want before starting
+  any of it. A new WP goes into the plan first.
 
 ## Read first
 
@@ -101,32 +101,32 @@ paste it. Written 2026-12-07, `main` at the WP 4.35 commit.
 | A.15 | EF Core's time zone functions | a52fc76 |
 | 4.34 | sys.time_zone_info and the tzoffset date part | 6aab8f6 |
 | 4.35 | Characters code page 1252 lacks | fd6f8bf |
+| A.16 | EF Core's full-text Contains and FreeText | 3b1c8e6 |
 
 Stages 0–3 and Stage A's WPs A.1–A.6 (the C#/VB code converter) were already done.
 
 ## Where the tests stand
 
-All passing, after WP 4.35:
+All passing:
 
-- unit: 696;
-- integration on 18: 980;
-- corpus: 234 on each of 15–19, no S2P9001 (six timeouts under load on 17, passing on rerun);
-- integration subsets (code conversion, function grid, time zones, table-valued parameters,
-  catalog, code page, hash, compress, procedural) on 15, 16, 17 and 19: 430 each.
+- unit: 703 (after A.16);
+- integration on 18: 982 (after A.16);
+- corpus: 234 on each of 15–19, no S2P9001 (after 4.35; six timeouts under load on 17, passing on
+  rerun);
+- integration subsets on 15, 16, 17 and 19: 430 each after 4.35, and the code-conversion and
+  full-text tests (74 each) after A.16.
 
 The full integration suite was last run on every version after WP 4.32 (919 on each of 15–19).
 
 ## What could come next
 
-None of these is in the plan yet. What is left is small or needs groundwork; if none seems worth a
-WP, say so to the maintainer rather than inventing work. Suggested order:
-
-1. Full-text `Contains` / `FreeText` from EF, using the converted full-text configuration.
+None of these is in the plan, and none stands out: say so to the maintainer rather than inventing
+work.
 
 - **Application code still reported:**
   - `GetSqlJson` / `GetSqlVector` (S2P8007): SqlClient's newer types have no counterpart;
-  - `EF.Functions` full-text `Contains` and `FreeText` (S2P8042): they need the full-text
-    configuration an index would give;
+  - `EF.Functions` full-text `Contains` and `FreeText` where no configuration can be known
+    (S2P8042): without `--source` and a language, or columns that disagree;
   - EF migrations made for SQL Server (S2P8043): regenerate them rather than convert them;
   - SQL built at run time from strings (S2P8010), which the converter cannot read.
 - **T-SQL, time zones:** a stored `datetimeoffset` keeps no offset, so its `tzoffset` stays
