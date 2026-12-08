@@ -1,14 +1,14 @@
 # Handoff: start here
 
 Instructions for a new session. Point it at this file ("read NEXT_SESSION.md and carry on") or
-paste it. Written 2026-12-07, `main` at the WP 4.33 / A.15 commit.
+paste it. Written 2026-12-07, `main` at the WP 4.34 commit.
 
 ## State
 
 - A SQL Server → PostgreSQL converter (.NET 10, ScriptDom for T-SQL, Roslyn for C#/VB application
   code), with helper functions in an `mssql_compat` schema.
 - **Nothing is in flight.** The working tree is clean and everything is pushed to `main`.
-- **Nothing in the plan is open.** `docs/IMPLEMENTATION_PLAN.md` WPs 4.1–4.33 and A.1–A.15 are all
+- **Nothing in the plan is open.** `docs/IMPLEMENTATION_PLAN.md` WPs 4.1–4.34 and A.1–A.15 are all
   done.
 - **Your job:** the maintainer asked (2026-12-07) for a new session to continue the work. Pick the
   next item from "What could come next" (a suggested order is there), write it into the plan as a
@@ -99,20 +99,20 @@ paste it. Written 2026-12-07, `main` at the WP 4.33 / A.15 commit.
 | A.14 | Dapper's static AsTableValuedParameter, and reading SqlValue | 83b4ab7 |
 | 4.33 | Time zones (AT TIME ZONE and the offset functions) | a52fc76 |
 | A.15 | EF Core's time zone functions | a52fc76 |
+| 4.34 | sys.time_zone_info and the tzoffset date part | 6aab8f6 |
 
 Stages 0–3 and Stage A's WPs A.1–A.6 (the C#/VB code converter) were already done.
 
 ## Where the tests stand
 
-All passing, after WP 4.33 and A.15:
+All passing, after WP 4.34:
 
-- unit: 681;
-- integration on 18: 958 (30 SQL Server set-up timeouts on the first run while another project loaded the Docker VM;
-  those seven fixtures passed on rerun);
-- corpus: 234 on each of 15–19, no S2P9001 (one SQL Server timeout on 18 and one failed backup restore on
-  15, both passing on rerun);
-- integration subsets (code conversion, function grid, time zones, table-valued parameters) on
-  15, 16, 17 and 19: 282 each.
+- unit: 690;
+- integration on 18: 972;
+- corpus: 234 on each of 15–19, no S2P9001 (Npgsql read timeouts under load on 15, 16 tests,
+  and one on 18; all passing on rerun);
+- integration subsets (code conversion, function grid, time zones, table-valued parameters,
+  catalog) on 15, 16, 17 and 19: 375 each.
 
 The full integration suite was last run on every version after WP 4.32 (919 on each of 15–19).
 
@@ -121,10 +121,8 @@ The full integration suite was last run on every version after WP 4.32 (919 on e
 None of these is in the plan yet. What is left is small or needs groundwork; if none seems worth a
 WP, say so to the maintainer rather than inventing work. Suggested order:
 
-1. WP 4.34: `sys.time_zone_info` (the zone list is in `mssql_compat.time_zone`; `pg_timezone_names`
-   has the offsets) and `DATEPART(tzoffset, …)` of the offset expressions of WP 4.33.
-2. Characters a code page lacks, under "Smaller alternatives": a difference in results today.
-3. Full-text `Contains` / `FreeText` from EF, using the converted full-text configuration.
+1. Characters a code page lacks, under "Smaller alternatives": a difference in results today.
+2. Full-text `Contains` / `FreeText` from EF, using the converted full-text configuration.
 
 - **Application code still reported:**
   - `GetSqlJson` / `GetSqlVector` (S2P8007): SqlClient's newer types have no counterpart;
@@ -132,7 +130,8 @@ WP, say so to the maintainer rather than inventing work. Suggested order:
     configuration an index would give;
   - EF migrations made for SQL Server (S2P8043): regenerate them rather than convert them;
   - SQL built at run time from strings (S2P8010), which the converter cannot read.
-- **T-SQL, time zones:** `sys.time_zone_info` and `DATEPART(tzoffset, …)` are untranslated.
+- **T-SQL, time zones:** a stored `datetimeoffset` keeps no offset, so its `tzoffset` stays
+  reported; dates before standard time differ under `AT TIME ZONE` (BACKLOG, WP 4.34 findings).
 - **The corpus** has no Manual object when `pgaudit` is enabled. With the default options (no
   extensions) WideWorldImporters keeps `Configuration_ApplyAuditing` and
   `Configuration_RemoveAuditing` Manual (S2P3009). `CompileScanTests.MigratesWithPgAudit` scans it
