@@ -2,6 +2,7 @@ using System.Text;
 using Majorsilence.Sql2Postgre.Model;
 using Majorsilence.Sql2Postgre.Postgres;
 using Majorsilence.Sql2Postgre.Translation.Names;
+using Majorsilence.Sql2Postgre.Translation.Sql;
 using Majorsilence.Sql2Postgre.Translation.Types;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
@@ -157,6 +158,11 @@ public sealed class EfCoreRule : ICodeRule
             _ => (default, default),
         };
         bool compat = c.Options.Schema.UseCompatSchema;
+        if (method.Equals("Contains", StringComparison.OrdinalIgnoreCase) || method.Equals("FreeText", StringComparison.OrdinalIgnoreCase))
+        {
+            FullText(c, call, open, close);
+            return;
+        }
         string? helper = null;
         string? replacement = null;
         if (DateDiffParts.TryGetValue(method, out var part) && compat && call.Arguments.Count == 2)
@@ -199,6 +205,107 @@ public sealed class EfCoreRule : ICodeRule
                   + (helper == "datediff" ? "DateTime and DateOnly arguments are covered; DateTimeOffset, TimeSpan and TimeOnly are not. " : "")
                   + (helper is "time_zone" or "datetimeoffsetfromparts" ? "A DateTimeOffset read from PostgreSQL has offset zero, where SQL Server gives the zone's: the same instant. " : "")
                   + (helper == "datalength_nvarchar" ? "A string counts UTF-16 bytes, as SQL Server does for nvarchar (EF's default); a varchar column counts one byte per character there, and the other argument types (numbers, dates) are not covered. " : ""));
+    }
+
+    /// <summary>
+    /// <c>EF.Functions.Contains(column, condition[, language])</c> and <c>FreeText</c> (WP A.16) become
+    /// Npgsql's <c>ToTsVector(config, column).Matches(…)</c>, the converted full-text index's
+    /// expression, with the condition read by mssql_compat.contains_query or freetext_query.
+    /// </summary>
+    private static void FullText(CodeContext c, Call call, SyntaxToken open, SyntaxToken close)
+    {
+        bool contains = call.Method.ValueText.Equals("Contains", StringComparison.OrdinalIgnoreCase);
+        string method = contains ? "Contains" : "FreeText";
+        void Reported(string why) => c.Report(DiagnosticCodes.EfSqlServerFunction, Severity.Error, call.Method,
+            $"EF.Functions.{method} was not converted: {why}. Write it as EF.Functions.ToTsVector(config, column).Matches(…), with the configuration of the column's full-text index.");
+
+        if (!c.Options.Schema.UseCompatSchema)
+        {
+            Reported("its search condition is read by an mssql_compat helper, and the compat schema is disabled");
+            return;
+        }
+        if (open.RawKind == 0 || call.Arguments.Count is not (2 or 3) || call.Arguments.Any(Named))
+        {
+            Reported("it takes a column, a condition and optionally a language, without names");
+            return;
+        }
+        int? language = null;
+        if (call.Arguments.Count == 3)
+        {
+            if (!int.TryParse(call.Arguments[2].ToString(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int lcid))
+            {
+                Reported("its language is not a constant LCID");
+                return;
+            }
+            language = lcid;
+        }
+        var (config, isXml) = FullTextColumnConfig(c.Options.Model, ColumnName(c, call.Arguments[0]));
+        if (isXml)
+        {
+            Reported("the full-text column is xml, whose index is over its text");
+            return;
+        }
+        config ??= language is { } l ? FullTextSearch.Config(l) ?? "simple" : null;
+        if (config is null)
+        {
+            Reported(c.Options.Model is null
+                ? "the configuration of its full-text index is not known without --source"
+                : "no single full-text configuration is known for its column in --source");
+            return;
+        }
+        string queryConfig = language is { } asked ? FullTextSearch.Config(asked) ?? "simple" : config;
+        string function = contains ? "ContainsQuery" : "FreeTextQuery";
+        string Literal(string value) => c.Language.StringLiteral(value, call.Arguments[0]);
+        SyntaxToken CommaBefore(SyntaxNode argument) => argument.GetFirstToken().GetPreviousToken();
+
+        c.Edit(TextSpan.FromBounds(call.Method.SpanStart, open.Span.End), $"ToTsVector({Literal(config)}, ", $"EF.Functions.{method} → text search");
+        c.Edit(CommaBefore(call.Arguments[1]), $").Matches({CodeHelpers.EfFunctions}.{function}({Literal(queryConfig)},", $"EF.Functions.{method}: the condition");
+        if (language is not null)
+            c.Edit(TextSpan.FromBounds(CommaBefore(call.Arguments[2]).SpanStart, call.Arguments[2].Span.End), "", "the language is the configuration");
+        c.Edit(close, "))", $"EF.Functions.{method}: closed");
+        c.Helpers.Add(CodeHelpers.EfFunctions);
+        string helper = contains ? "contains_query" : "freetext_query";
+        c.CompatFunctions.Add(helper);
+        c.Report(DiagnosticCodes.EfSqlServerFunction, Severity.Warning, call.Method,
+            $"EF.Functions.{method} becomes PostgreSQL text search in the {config} configuration, which uses the converted full-text index; "
+            + $"{CodeHelpers.EfFunctions}.{function} is {c.Options.Schema.CompatSchemaName}.{helper} (sql2pg code writes it to {CodeHelpers.CompatScript}), mapped once "
+            + "PostgresEfFunctions.Register(modelBuilder) runs in OnModelCreating. Which rows match differs as S2P3042 describes: stemming and stop words are PostgreSQL's.");
+    }
+
+    private static bool Named(SyntaxNode argument) =>
+        argument.Parent is CSS.ArgumentSyntax { NameColon: not null } or VBS.SimpleArgumentSyntax { IsNamed: true };
+
+    /// <summary>The column a property access names: <c>x.Body</c>, or <c>EF.Property&lt;string&gt;(x, "Body")</c>.</summary>
+    private static string? ColumnName(CodeContext c, SyntaxNode argument) => argument switch
+    {
+        CSS.PostfixUnaryExpressionSyntax forgiving => ColumnName(c, forgiving.Operand),
+        CSS.MemberAccessExpressionSyntax m => m.Name.Identifier.ValueText,
+        VBS.MemberAccessExpressionSyntax m => m.Name.Identifier.ValueText,
+        CSS.InvocationExpressionSyntax { ArgumentList.Arguments: [_, var name] } i when i.Expression.ToString().Contains("EF.Property", StringComparison.Ordinal) =>
+            c.Language.StringValue(name.Expression),
+        VBS.InvocationExpressionSyntax { ArgumentList.Arguments: [_, VBS.SimpleArgumentSyntax name] } i when i.Expression.ToString().Contains("EF.Property", StringComparison.OrdinalIgnoreCase) =>
+            c.Language.StringValue(name.Expression),
+        _ => null,
+    };
+
+    /// <summary>
+    /// The text search configuration of the source's full-text columns named <paramref name="column"/>,
+    /// or of all its full-text columns when none is (a property can be mapped to another name), when
+    /// they agree on one; and whether such a named column is xml.
+    /// </summary>
+    private static (string? Config, bool IsXml) FullTextColumnConfig(DatabaseModel? model, string? column)
+    {
+        var indexed = (model?.Source?.Tables ?? [])
+            .SelectMany(t => t.Indexes.Where(i => i.Type == "fulltext" && i.FullText is not null).SelectMany(i => i.FullText!.Columns.Select(f => (
+                f.Name,
+                Config: FullTextSearch.ColumnConfig(f),
+                Type: t.Columns.FirstOrDefault(x => x.Name.Equals(f.Name, StringComparison.OrdinalIgnoreCase))?.Type))))
+            .ToList();
+        var named = indexed.Where(x => x.Name.Equals(column, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (named.Any(x => x.Type?.Name == "xml"))
+            return (null, true);
+        var configs = (named.Count > 0 ? named : indexed).Select(x => x.Config).Distinct(StringComparer.Ordinal).ToList();
+        return (configs.Count == 1 ? configs[0] : null, false);
     }
 
     /// <summary>A SQL Server column type as the PostgreSQL type the schema converter maps it to.</summary>

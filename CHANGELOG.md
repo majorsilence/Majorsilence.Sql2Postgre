@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **EF Core's full-text search** (WP A.16): `EF.Functions.Contains` and `FreeText` become
+  `EF.Functions.ToTsVector(config, column).Matches(PostgresEfFunctions.ContainsQuery(config, ...))`
+  (S2P8042 a Warning; they were Errors), which uses the converted full-text index. The
+  configuration is the index's, read from `--source`, or the language argument.
 - **Characters code page 1252 lacks** (WP 4.35): converting an `nvarchar` value to `varchar` or
   `char` writes them as SQL Server does, a best fit (`Łódź` → `Lódz`) or `?`, through the
   new `mssql_compat.best_fit_1252`. It kept the characters, and converting or hashing the result

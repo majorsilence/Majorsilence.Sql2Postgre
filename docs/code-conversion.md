@@ -213,9 +213,14 @@ In files that import `Microsoft.EntityFrameworkCore`:
   `mssql_compat` helpers and PostgreSQL's `make_date` and `octet_length`, with SQL Server's
   results. `PostgresEfFunctions.Register(modelBuilder)` is added to `OnModelCreating` (in the
   DbContext's file, wherever the queries are), and the helpers go to `sql2pg-compat.sql`.
+- **Full-text search** (S2P8042, Warning): `EF.Functions.Contains` and `FreeText` become
+  `EF.Functions.ToTsVector(config, column).Matches(…)` over the converted full-text index, with the
+  index's configuration read from `--source` and the condition read by
+  `PostgresEfFunctions.ContainsQuery` or `FreeTextQuery`. Without a configuration to be known they
+  are reported.
 - **Raw SQL** (`FromSqlRaw`, `FromSql`, `ExecuteSql…`) is translated like other SQL in code.
-- **Reported:** the other `EF.Functions` methods only SQL Server translates (full-text `Contains`
-  and `FreeText`), and temporal tables (S2P8042).
+- **Reported:** other `EF.Functions` methods only SQL Server translates, and temporal tables
+  (S2P8042).
   Migrations made for SQL Server are reported too; regenerate them instead of converting them
   (S2P8043).
 - **Project files.** `Microsoft.EntityFrameworkCore.SqlServer` becomes

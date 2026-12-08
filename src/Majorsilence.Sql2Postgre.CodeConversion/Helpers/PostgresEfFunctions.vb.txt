@@ -15,10 +15,14 @@
 ' - AtTimeZone takes SQL Server's (Windows) zone names, through mssql_compat.at_time_zone, and
 '   DateTimeOffsetFromParts is mssql_compat.datetimeoffsetfromparts. Both give the instant:
 '   a DateTimeOffset read from PostgreSQL has offset zero, where SQL Server gives the zone's.
+' - EF.Functions.Contains and FreeText became EF.Functions.ToTsVector(config, column).Matches(...):
+'   ContainsQuery and FreeTextQuery are mssql_compat.contains_query and freetext_query, which read
+'   SQL Server's search condition.
 Option Strict On
 Imports System
 Imports System.Reflection
 Imports Microsoft.EntityFrameworkCore
+Imports NpgsqlTypes
 
 Public Module PostgresEfFunctions
     ''' <summary>
@@ -57,6 +61,10 @@ Public Module PostgresEfFunctions
                     atTimeZoneFunction.HasParameter(zoned.Name).HasStoreType(If(local, "timestamp without time zone", "timestamp with time zone"))
                 Case NameOf(DateTimeOffsetFromParts)
                     modelBuilder.HasDbFunction(method).HasName("datetimeoffsetfromparts").HasSchema(schema).HasStoreType("timestamp with time zone")
+                Case NameOf(ContainsQuery)
+                    modelBuilder.HasDbFunction(method).HasName("contains_query").HasSchema(schema).HasStoreType("tsquery")
+                Case NameOf(FreeTextQuery)
+                    modelBuilder.HasDbFunction(method).HasName("freetext_query").HasSchema(schema).HasStoreType("tsquery")
                 Case NameOf(DataLength)
                     If method.GetParameters()(0).ParameterType Is GetType(String) Then
                         modelBuilder.HasDbFunction(method).HasName("datalength_nvarchar").HasSchema(schema)
@@ -149,6 +157,16 @@ Public Module PostgresEfFunctions
 
     ''' <summary>SQL Server's DATETIMEOFFSETFROMPARTS: the instant of the local time at the offset.</summary>
     Public Function DateTimeOffsetFromParts(year As Integer, month As Integer, day As Integer, hour As Integer, minute As Integer, second As Integer, fractions As Integer, hourOffset As Integer, minuteOffset As Integer, precision As Integer) As DateTimeOffset
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>A CONTAINS search condition as a tsquery in the configuration.</summary>
+    Public Function ContainsQuery(config As String, condition As String) As NpgsqlTsQuery
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>FREETEXT's words as a tsquery in the configuration: any of them, stemmed.</summary>
+    Public Function FreeTextQuery(config As String, words As String) As NpgsqlTsQuery
         Throw InQueryOnly()
     End Function
 

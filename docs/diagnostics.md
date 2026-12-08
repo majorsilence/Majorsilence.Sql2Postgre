@@ -2287,10 +2287,27 @@ the database: `sql2pg code` writes them to `sql2pg-compat.sql` (S2P8013). `DateD
 `DateTime` and `DateOnly` values; `DateTimeOffset`, `TimeSpan` and `TimeOnly` arguments do not
 compile against it: write those with what Npgsql translates.
 
-**Error:** the others (full-text `Contains` and `FreeText`, which need the full-text configuration an
-index would give), and temporal tables (`IsTemporal`). Write the query with what Npgsql translates, for example
-`EF.Functions.ILike` and `to_tsvector` search. Keep history with a trigger instead of a temporal
-table.
+**Full-text search (Warning).** `Contains(column, condition[, language])` and `FreeText(…)` become
+Npgsql's text search, over the expression the converted full-text index has, so the index is used:
+
+```csharp
+EF.Functions.ToTsVector("english", d.Body).Matches(PostgresEfFunctions.ContainsQuery("english", condition))
+```
+
+`ContainsQuery` and `FreeTextQuery` are `mssql_compat.contains_query` and `freetext_query`, which
+read SQL Server's condition. Which rows match differs as S2P3042 describes (PostgreSQL's
+stemmer also matches `quickly` for `quick`, say).
+
+The configuration is the full-text index's, read from `--source`: of the indexed columns named as
+the property is, else of all the database's full-text columns, when they agree. A constant
+`language` argument sets how the condition is read, and stands for the configuration when
+`--source` does not give one.
+
+**Error:** full-text search with no configuration to be known (no `--source` and no language, or
+columns that disagree), a language that is not a constant, named arguments, an xml full-text
+column or a disabled compat schema; the other `EF.Functions` methods only SQL Server has; and
+temporal tables (`IsTemporal`). Write the query with what Npgsql translates, for example
+`EF.Functions.ILike` or `ToTsVector`. Keep history with a trigger instead of a temporal table.
 
 ### S2P8043 EfMigrations (Warning)
 

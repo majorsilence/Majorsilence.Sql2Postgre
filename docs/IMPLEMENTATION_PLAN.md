@@ -2217,6 +2217,28 @@ such a value then fails (`convert_to`, SQLSTATE 22P05).
 - Tests: golden files; both-engines runs of every BMP character through the helper, and of the
   casts, `HASHBYTES` over them and a computed column.
 
+#### WP A.16 — EF Core's full-text Contains and FreeText (S)
+
+`EF.Functions.Contains(column, condition[, language])` and `FreeText(…)` are S2P8042 Errors. The
+T-SQL translator already searches the converted GIN index (WP 4.7), and Npgsql translates
+`to_tsvector` and `@@`.
+
+- **The rewrite** (C# and VB):
+  `EF.Functions.ToTsVector("english", column).Matches(PostgresEfFunctions.ContainsQuery("english", condition))`,
+  `FreeTextQuery` for `FreeText`. `ContainsQuery` and `FreeTextQuery` map to
+  `mssql_compat.contains_query` and `freetext_query`. The vector is the index's expression, so
+  PostgreSQL uses the index.
+- **The configuration** is the full-text index's, read from `--source`: of the indexed columns
+  named as the property is (`EF.Property<string>(e, "Name")` too), else of every full-text column
+  in the database, when they agree. A constant `language` argument (an LCID) sets how the
+  condition is read, as in SQL Server, and stands for the configuration when `--source` does not
+  give one.
+- **Still reported** (S2P8042, Error): no configuration to be known (no `--source` and no
+  language, or columns that disagree), a language that is not a constant, named arguments, an xml
+  full-text column (its index is over the text), and the compat schema disabled.
+- Tests: golden files; unit tests of the configuration choice; a both-engines run in C# and VB of
+  a program searching a full-text indexed table, and the GIN index in the PostgreSQL plan.
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

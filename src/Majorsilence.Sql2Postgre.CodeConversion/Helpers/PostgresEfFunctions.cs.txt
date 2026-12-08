@@ -15,10 +15,14 @@
 // - AtTimeZone takes SQL Server's (Windows) zone names, through mssql_compat.at_time_zone, and
 //   DateTimeOffsetFromParts is mssql_compat.datetimeoffsetfromparts. Both give the instant:
 //   a DateTimeOffset read from PostgreSQL has offset zero, where SQL Server gives the zone's.
+// - EF.Functions.Contains and FreeText became EF.Functions.ToTsVector(config, column).Matches(...):
+//   ContainsQuery and FreeTextQuery are mssql_compat.contains_query and freetext_query, which read
+//   SQL Server's search condition.
 #nullable enable
 using System;
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
+using NpgsqlTypes;
 
 public static class PostgresEfFunctions
 {
@@ -68,6 +72,12 @@ public static class PostgresEfFunctions
                     break;
                 case nameof(DateTimeOffsetFromParts):
                     modelBuilder.HasDbFunction(method).HasName("datetimeoffsetfromparts").HasSchema(schema).HasStoreType("timestamp with time zone");
+                    break;
+                case nameof(ContainsQuery):
+                    modelBuilder.HasDbFunction(method).HasName("contains_query").HasSchema(schema).HasStoreType("tsquery");
+                    break;
+                case nameof(FreeTextQuery):
+                    modelBuilder.HasDbFunction(method).HasName("freetext_query").HasSchema(schema).HasStoreType("tsquery");
                     break;
                 case nameof(DataLength):
                     if (method.GetParameters()[0].ParameterType == typeof(string))
@@ -133,6 +143,12 @@ public static class PostgresEfFunctions
     /// <summary>SQL Server's DATETIMEOFFSETFROMPARTS: the instant of the local time at the offset.</summary>
     public static DateTimeOffset DateTimeOffsetFromParts(int year, int month, int day, int hour, int minute, int second, int fractions, int hourOffset, int minuteOffset, int precision) =>
         throw InQueryOnly();
+
+    /// <summary>A CONTAINS search condition as a tsquery in the configuration.</summary>
+    public static NpgsqlTsQuery ContainsQuery(string config, string condition) => throw InQueryOnly();
+
+    /// <summary>FREETEXT's words as a tsquery in the configuration: any of them, stemmed.</summary>
+    public static NpgsqlTsQuery FreeTextQuery(string config, string words) => throw InQueryOnly();
 
     private static InvalidOperationException InQueryOnly() =>
         new("PostgresEfFunctions methods are translated to SQL by EF Core: call them only inside a LINQ query, after PostgresEfFunctions.Register(modelBuilder).");

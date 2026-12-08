@@ -352,6 +352,34 @@ public class EngineTests
         });
     }
 
+    /// <summary>WP A.16: the configuration EF.Functions.Contains searches with, from the source's full-text indexes.</summary>
+    [TestCase("d.Body", "\"german\"")]
+    [TestCase("EF.Property<string>(d, \"Summary\")", "\"english\"")]
+    [TestCase("d.Note", null)]       // not an indexed column's name, and the indexes disagree
+    [TestCase("d.Title", null)]      // two tables' Title columns disagree
+    [TestCase("d.Details", null)]    // xml: the index is over its text
+    public void FullTextSearchUsesTheIndexesConfiguration(string column, string? config)
+    {
+        var database = Majorsilence.Sql2Postgre.SqlServer.SqlServerScriptReader.Read([("schema.sql", """
+            CREATE TABLE dbo.Doc (Id int NOT NULL CONSTRAINT PK_Doc PRIMARY KEY, Title nvarchar(100) NULL, Body nvarchar(max) NULL, Summary nvarchar(max) NULL, Details xml NULL);
+            CREATE TABLE dbo.Note (Id int NOT NULL CONSTRAINT PK_Note PRIMARY KEY, Title nvarchar(100) NULL);
+            GO
+            CREATE FULLTEXT INDEX ON dbo.Doc (Title LANGUAGE 1033, Body LANGUAGE 1031, Summary LANGUAGE 1033, Details LANGUAGE 1033) KEY INDEX PK_Doc;
+            CREATE FULLTEXT INDEX ON dbo.Note (Title LANGUAGE 1036) KEY INDEX PK_Note;
+            """)]).Database;
+        var options = new CodeConversionOptions(new ConversionOptions(), Majorsilence.Sql2Postgre.Translation.Semantics.SemanticModel.Build(database));
+
+        var result = new CodeConverter(options).ConvertFile("a.cs",
+            $"using System.Linq;\nusing Microsoft.EntityFrameworkCore;\nclass C {{ int F(DbContext db) => db.Set<Doc>().Count(d => EF.Functions.Contains({column}, \"x\")); }}\n");
+
+        if (config is null)
+            Assert.That(result.NewText, Does.Contain("EF.Functions.Contains("));
+        else
+            Assert.That(result.NewText, Does.Contain($"EF.Functions.ToTsVector({config}, {column}).Matches(PostgresEfFunctions.ContainsQuery({config}, \"x\"))"));
+        Assert.That(result.Diagnostics.Count(d => d.Code == DiagnosticCodes.EfSqlServerFunction && d.Severity == (config is null ? Severity.Error : Severity.Warning)), Is.EqualTo(1));
+        Assert.That(result.CompatFunctions, config is null ? Is.Empty : Is.EqualTo(new[] { "contains_query" }));
+    }
+
     [Test]
     public async Task CodeVerbNeedsOutOrInPlace()
     {
