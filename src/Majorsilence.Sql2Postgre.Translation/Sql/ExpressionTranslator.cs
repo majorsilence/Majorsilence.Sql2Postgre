@@ -89,7 +89,7 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         FullTextPredicate ft => FullTextPredicate(ft, c),
         GraphMatchPredicate match => GraphMatch(match.Expression, c),
         GraphMatchRecursivePredicate or GraphMatchLastNodePredicate =>
-            throw Untranslatable(e, "SHORTEST_PATH and LAST_NODE (PostgreSQL has no graph search; write it as a recursive CTE)", DiagnosticCodes.GraphMatchUnsupported),
+            throw Untranslatable(e, "SHORTEST_PATH or LAST_NODE outside MATCH", DiagnosticCodes.GraphMatchUnsupported),
         UpdateCall update when ProceduralPredicate?.Invoke(update, c) is { } translated => translated,
         _ => SubqueryPredicate(e, c),
     };
@@ -124,6 +124,8 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         var parts = col.MultiPartIdentifier.Identifiers.Select(i => i.Value).ToList();
         if (c.Scope.ResolveColumn(parts) is { } resolved)
         {
+            if (!c.InPath && c.Paths?.Of(resolved.Binding.Alias) is not null)
+                throw Untranslatable(col, "a FOR PATH table's column outside a WITHIN GROUP (GRAPH PATH) aggregate", DiagnosticCodes.GraphMatchUnsupported);
             string? qualifier = c.QualifyColumns && parts.Count >= 2 ? AliasFor(resolved.Binding) : null;
             if (c.ReturningColumn is { } returning && resolved.Binding.Alias?.ToLowerInvariant() is "inserted" or "deleted")
                 return returning(resolved.Binding.Alias.ToLowerInvariant(), TargetColumn(resolved.Binding, resolved.Column.Name));

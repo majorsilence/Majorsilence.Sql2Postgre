@@ -2239,6 +2239,28 @@ T-SQL translator already searches the converted GIN index (WP 4.7), and Npgsql t
 - Tests: golden files; unit tests of the configuration choice; a both-engines run in C# and VB of
   a program searching a full-text indexed table, and the GIN index in the PostgreSQL plan.
 
+#### WP 4.36 — Graph paths: SHORTEST_PATH (M)
+
+WP 4.31 left `SHORTEST_PATH`, `LAST_NODE` and the `WITHIN GROUP (GRAPH PATH)` aggregates as
+S2P3052. The maintainer asked for them (2026-12-08). SQL Server's search is, for each start row,
+one path (any one, where several are as short) to every node it can reach, the start included when
+a cycle returns to it.
+
+- **A search** becomes a `LATERAL` recursive query beside the start table: a breadth-first search
+  that keeps one path per end node and the nodes already reached. Core SQL, no helper; each
+  `FOR PATH` table moves into it. `+` and `{1,n}`; both pattern forms (`a(-(e)->b)+`,
+  `(b-(e)->)+a`); several hops in the repeated group; several searches, and a search that starts
+  at another's `LAST_NODE`.
+- **`LAST_NODE`** in a following hop and in `LAST_NODE(a) = LAST_NODE(b)` is the search's end.
+- **Aggregates** `STRING_AGG`, `LAST_VALUE`, `SUM`, `COUNT`, `COUNT_BIG`, `AVG`, `MIN` and `MAX`
+  `WITHIN GROUP (GRAPH PATH)`: the search collects each argument along the path, and the aggregate
+  runs over it with SQL Server's types and NULL handling.
+- **S2P3056** (Info) says where results can differ: which of several shortest paths is followed.
+- **Still S2P3052:** a search outside a `SELECT`'s `WHERE` (`UPDATE`, `DELETE`, `MERGE`, with
+  `FOR XML` or `FOR JSON`), and `LAST_NODE` of a node that is not a search's end.
+- Tests: golden files; both-engines runs on a graph with cycles, ties, a self-loop and an
+  unreachable node, of each pattern form and aggregate; corpus scans on 15–19.
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

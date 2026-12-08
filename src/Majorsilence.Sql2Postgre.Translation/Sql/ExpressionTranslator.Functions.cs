@@ -41,6 +41,8 @@ public sealed partial class ExpressionTranslator
         }
         PgFunctionCall Call(string pg, params PgExpr[] args) => new(pg, args);
 
+        if (f.WithinGroupClause?.HasGraphPath == true)
+            return PathAggregate(f, name, c);
         if (f.OverClause is not null)
             return Windowed(f, name, c);
         if (IsAggregate(name))
@@ -449,11 +451,12 @@ public sealed partial class ExpressionTranslator
     public static bool IsAggregate(string name) => name is "COUNT" or "COUNT_BIG" or "SUM" or "AVG" or "MIN" or "MAX"
         or "STDEV" or "STDEVP" or "VAR" or "VARP" or "STRING_AGG" or "GROUPING" or "CHECKSUM_AGG" or "APPROX_COUNT_DISTINCT";
 
-    private PgExpr Aggregate(FunctionCall f, string name, ExpressionContext c)
+    /// <param name="values">The arguments already translated (a GRAPH PATH aggregate's), or null to translate f's.</param>
+    private PgExpr Aggregate(FunctionCall f, string name, ExpressionContext c, IReadOnlyList<PgExpr>? values = null)
     {
         bool distinct = f.UniqueRowFilter == UniqueRowFilter.Distinct;
         bool star = f.Parameters is [ColumnReferenceExpression { ColumnType: ColumnType.Wildcard }];
-        var args = star ? [] : f.Parameters.Select(p => Scalar(p, c)).ToList();
+        var args = values ?? (star ? [] : f.Parameters.Select(p => Scalar(p, c)).ToList());
         PgFunctionCall Agg(string pg, IReadOnlyList<PgExpr> arguments) => new(pg, arguments) { Distinct = distinct, Star = star };
         return name switch
         {
@@ -478,8 +481,6 @@ public sealed partial class ExpressionTranslator
             "VARP" => Agg("var_pop", args),
             "GROUPING" => Agg("GROUPING", args),
             "APPROX_COUNT_DISTINCT" => new PgFunctionCall("count", args) { Distinct = true },
-            "STRING_AGG" when f.WithinGroupClause?.HasGraphPath == true =>
-                throw Untranslatable(f, "STRING_AGG … WITHIN GROUP (GRAPH PATH) (it belongs to SHORTEST_PATH, which PostgreSQL has no equivalent for)", DiagnosticCodes.GraphMatchUnsupported),
             "STRING_AGG" => new PgFunctionCall("string_agg", [PaddedText(f.Parameters[0], c), args[1]])
             {
                 OrderBy = f.WithinGroupClause?.OrderByClause?.OrderByElements.Select(o => SortKey(o, c)).ToList() ?? [],

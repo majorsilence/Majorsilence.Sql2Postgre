@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Graph paths** (WP 4.36): `SHORTEST_PATH`, `LAST_NODE` and the `WITHIN GROUP (GRAPH PATH)`
+  aggregates translate in a `SELECT` (they were S2P3052), each search a `LATERAL` recursive query:
+  core PostgreSQL, no helper. Where several paths are equally short, which one is followed can
+  differ (S2P3056, Info).
 - **EF Core's full-text search** (WP A.16): `EF.Functions.Contains` and `FreeText` become
   `EF.Functions.ToTsVector(config, column).Matches(PostgresEfFunctions.ContainsQuery(config, ...))`
   (S2P8042 a Warning; they were Errors), which uses the converted full-text index. The

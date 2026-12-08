@@ -284,6 +284,9 @@ public static class DiagnosticCodes
     /// <summary>A conversion to varchar keeps characters the code page lacks, with the compat schema disabled (WP 4.35).</summary>
     public const string CodePageCharactersKept = "S2P3055";
 
+    /// <summary>SHORTEST_PATH is a breadth-first recursive query: which of several shortest paths it follows can differ (WP 4.36).</summary>
+    public const string GraphShortestPath = "S2P3056";
+
     /// <summary>TOP … PERCENT counts the rows first: the query runs twice.</summary>
     public const string TopPercent = "S2P4001";
 

@@ -82,7 +82,11 @@ public sealed record PgXmlTableColumn(string Name, string Type, string Path, PgE
 public sealed record PgXmlTable(IReadOnlyList<(string Prefix, string Uri)> Namespaces, string RowPath, PgExpr Document,
     IReadOnlyList<PgXmlTableColumn> Columns, string? Alias = null) : PgFromItem;
 
-public sealed record PgFunctionRef(string Name, IReadOnlyList<PgExpr> Arguments, string? Alias, IReadOnlyList<string> Columns, bool Lateral = false) : PgFromItem;
+public sealed record PgFunctionRef(string Name, IReadOnlyList<PgExpr> Arguments, string? Alias, IReadOnlyList<string> Columns, bool Lateral = false) : PgFromItem
+{
+    /// <summary><c>WITH ORDINALITY</c>: a last column numbering the rows.</summary>
+    public bool WithOrdinality { get; init; }
+}
 
 /// <param name="Kind"><c>JOIN</c>, <c>LEFT JOIN</c>, <c>RIGHT JOIN</c>, <c>FULL JOIN</c>, <c>CROSS JOIN</c>.</param>
 /// <param name="On">The join condition; null for CROSS JOIN.</param>

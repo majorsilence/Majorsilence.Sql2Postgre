@@ -1041,10 +1041,16 @@ code pages keep them too, where SQL Server replaces those their page lacks.
 
 ### S2P3052 GraphMatchUnsupported (Error)
 
-`SHORTEST_PATH`, `LAST_NODE` and `… WITHIN GROUP (GRAPH PATH)` search a graph for paths of any
-length. PostgreSQL has no graph search: write the query as a recursive CTE over the edge table's
-`"$from_id"` and `"$to_id"` (with a path array to stop at cycles). The statement stays as a
-comment. Plain `MATCH` patterns convert (S2P1108).
+A graph search the converter does not translate; the statement stays as a comment. `SHORTEST_PATH`
+converts in a `SELECT`'s `WHERE` (S2P3056). It is reported:
+
+- in an `UPDATE`, `DELETE` or `MERGE`, with `FOR XML` or `FOR JSON`, or with `SELECT *`;
+- `LAST_NODE` of a node that is not the last of a search's repeated group;
+- a `FOR PATH` table's column read outside a `WITHIN GROUP (GRAPH PATH)` aggregate, or such an
+  aggregate of values from two searches (SQL Server refuses both too).
+
+Write the statement as a recursive CTE over the edge table's `"$from_id"` and `"$to_id"`, or move
+the search into a view or derived table and join to it.
 
 ### S2P3053 PredictUnsupported (Error)
 
@@ -1090,6 +1096,21 @@ is what is wanted.
 Converting an `nvarchar` value to `char` or `varchar`, SQL Server writes a character the code page
 lacks as its best fit or `?`. The converter does the same with `mssql_compat.best_fit_1252`; with
 the compat schema disabled the conversion keeps the character, and this says so.
+
+### S2P3056 GraphShortestPath (Info)
+
+`SHORTEST_PATH` becomes a `LATERAL` recursive query beside the start table: a breadth-first search
+that reaches each node once, so the rows are one shortest path from each start to every node it can
+reach (the start too, when a cycle returns to it), as in SQL Server. `+` and `{1,n}`, both pattern
+forms, several hops in the repeated group, several searches and `LAST_NODE` convert; the
+`WITHIN GROUP (GRAPH PATH)` aggregates run over arrays the search collects along the path.
+
+- **Ties.** Where several paths to a node are equally short, either engine takes one of them, not
+  necessarily the same one, so an aggregate along the path can differ.
+- **Speed.** One search per start row. Each keeps the nodes it has reached in an array, so a search
+  that reaches many thousands of nodes slows down faster than the graph grows (one start over 3,000
+  nodes and 9,000 edges took 0.7 s on PostgreSQL 15). Index the edge table's `"$from_id"` (and
+  `"$to_id"` for searches against the arrows), and filter the start rows in `WHERE`.
 
 ## S2P4xxx — queries and DML
 

@@ -94,7 +94,7 @@ public static partial class PgWriter
                          + (t.Sample is { } sample ? $" TABLESAMPLE SYSTEM ({Expression(sample.Percent)})" + (sample.Seed is null ? "" : $" REPEATABLE ({Expression(sample.Seed)})") : ""),
         PgSubqueryRef s => $"{(s.Lateral ? "LATERAL " : "")}({Query(s.Query, inline: true)}) AS {Q(s.Alias)}" + (s.Columns.Count > 0 ? $" ({Columns(s.Columns)})" : ""),
         PgFunctionRef fn => $"{(fn.Lateral ? "LATERAL " : "")}{fn.Name}({string.Join(", ", fn.Arguments.Select(Expression))})"
-                            + AliasClause(fn.Alias) + (fn.Columns.Count > 0 ? $" ({Columns(fn.Columns)})" : ""),
+                            + (fn.WithOrdinality ? " WITH ORDINALITY" : "") + AliasClause(fn.Alias) + (fn.Columns.Count > 0 ? $" ({Columns(fn.Columns)})" : ""),
         PgJoin j => $"{FromItem(j.Left)} {j.Kind} {JoinRight(j.Right)}" + (j.On is null ? "" : $" ON {Expression(j.On)}"),
         PgXmlTable x => XmlTable(x) + AliasClause(x.Alias),
         _ => throw new ArgumentException(f.GetType().Name),

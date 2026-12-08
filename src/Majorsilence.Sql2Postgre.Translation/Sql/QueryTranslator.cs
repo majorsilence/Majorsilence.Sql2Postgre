@@ -96,6 +96,9 @@ public sealed partial class QueryTranslator
     {
         var scope = _model.QueryScope(spec, outer.Scope, outer.Schema);
         var c = outer.With(scope);
+        var paths = PathSearches(spec, c);
+        if (paths is not null)
+            c = c.WithPaths(paths);
         var aliases = spec.SelectElements.OfType<SelectScalarExpression>().Where(s => s.ColumnName is not null)
             .Select(s => s.ColumnName.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -103,7 +106,8 @@ public sealed partial class QueryTranslator
         {
             Distinct = spec.UniqueRowFilter == UniqueRowFilter.Distinct,
             Targets = spec.SelectElements.Select(e => Target(e, c)).ToList(),
-            From = spec.FromClause?.TableReferences.Select(r => FromItem(r, c, outer)).ToList() ?? [],
+            From = spec.FromClause?.TableReferences.Where(r => paths is null || r is not NamedTableReference { ForPath: true })
+                .Select(r => FromItem(r, c, outer)).ToList() ?? [],
             Where = spec.WhereClause?.SearchCondition is { } where ? _x.Boolean(where, c) : null,
             GroupBy = GroupBy(spec.GroupByClause, c),
             Having = spec.HavingClause?.SearchCondition is { } having ? _x.Boolean(having, c) : null,
@@ -112,6 +116,9 @@ public sealed partial class QueryTranslator
             Offset = spec.OffsetClause is null ? null : _x.Scalar(spec.OffsetClause.OffsetExpression, c),
             Limit = spec.OffsetClause?.FetchExpression is null ? null : _x.Scalar(spec.OffsetClause.FetchExpression, c),
         };
+        // The searches are built last: the select list and ORDER BY say what each collects.
+        if (paths is not null)
+            select = select with { From = [.. select.From, .. paths.Searches.Select(s => PathSearch(s, spec, paths, c))], Where = WithoutTrue(select.Where) };
         return spec.TopRowFilter is null ? select : Top(select, spec.TopRowFilter, c);
     }
 

@@ -1,0 +1,32 @@
+CREATE TABLE dbo.Person (ID int NOT NULL PRIMARY KEY, Name nvarchar(20), Born date, Balance decimal(10, 2), Code char(4)) AS NODE;
+CREATE TABLE dbo.City (ID int NOT NULL PRIMARY KEY, Name nvarchar(20)) AS NODE;
+CREATE TABLE dbo.Friend (Weight int) AS EDGE;
+CREATE TABLE dbo.LivesIn AS EDGE;
+GO
+CREATE VIEW dbo.Reach AS
+SELECT p1.Name,
+    STRING_AGG(p2.Name, '->') WITHIN GROUP (GRAPH PATH) AS Path,
+    LAST_VALUE(p2.Born) WITHIN GROUP (GRAPH PATH) AS Born,
+    AVG(p2.Balance) WITHIN GROUP (GRAPH PATH) AS Balance,
+    MAX(p2.Code) WITHIN GROUP (GRAPH PATH) AS Code,
+    SUM(f.Weight) WITHIN GROUP (GRAPH PATH) AS Total
+FROM dbo.Person AS p1, dbo.Friend FOR PATH AS f, dbo.Person FOR PATH AS p2
+WHERE MATCH(SHORTEST_PATH(p1(-(f)->p2)+)) AND p1.Name = N'Ann';
+GO
+CREATE VIEW dbo.Meet AS
+SELECT a.Name AS A, b.Name AS B, COUNT(p2.Name) WITHIN GROUP (GRAPH PATH) AS StepsA, COUNT(p3.Name) WITHIN GROUP (GRAPH PATH) AS StepsB
+FROM dbo.Person AS a, dbo.Friend FOR PATH AS f, dbo.Person FOR PATH AS p2, dbo.Person AS b, dbo.Friend FOR PATH AS f2, dbo.Person FOR PATH AS p3
+WHERE MATCH(SHORTEST_PATH((p2-(f)->)+a) AND SHORTEST_PATH(b(<-(f2)-p3){1,3}) AND LAST_NODE(p2) = LAST_NODE(p3));
+GO
+CREATE VIEW dbo.Neighbourhood AS
+SELECT p1.Name, c2.Name AS City, STRING_AGG(c.Name, ',') WITHIN GROUP (GRAPH PATH) AS Cities
+FROM dbo.Person AS p1, dbo.Friend FOR PATH AS f, dbo.Person FOR PATH AS p2, dbo.LivesIn FOR PATH AS l, dbo.City FOR PATH AS c,
+    dbo.LivesIn FOR PATH AS l2, dbo.Person FOR PATH AS p3, dbo.Friend FOR PATH AS f3, dbo.Person FOR PATH AS p4, dbo.LivesIn AS home, dbo.City AS c2
+WHERE MATCH(SHORTEST_PATH(p1(-(f)->p2-(l)->c<-(l2)-p3)+) AND SHORTEST_PATH(LAST_NODE(p3)(-(f3)->p4){1,2}) AND LAST_NODE(p4)-(home)->c2);
+GO
+CREATE PROCEDURE dbo.Unfriend AS
+UPDATE p1 SET Name = p1.Name FROM dbo.Person AS p1, dbo.Friend FOR PATH AS f, dbo.Person FOR PATH AS p2 WHERE MATCH(SHORTEST_PATH(p1(-(f)->p2)+));
+GO
+CREATE PROCEDURE dbo.Everything AS
+SELECT * FROM dbo.Person AS p1, dbo.Friend FOR PATH AS f, dbo.Person FOR PATH AS p2 WHERE MATCH(SHORTEST_PATH(p1(-(f)->p2)+));
+GO

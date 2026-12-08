@@ -896,7 +896,7 @@ BEGIN
 END;
 $$;
 
--- sql2pg:object Procedure public.shortest status=Manual
+-- sql2pg:object Procedure public.shortest status=Converted
 CREATE FUNCTION public.shortest()
 RETURNS TABLE (name varchar(50), path text)
 LANGUAGE plpgsql
@@ -904,11 +904,8 @@ STABLE
 AS $$
 #variable_conflict use_column
 BEGIN
-    /* sql2pg:untranslated S2P3052
-    SELECT p1.Name, STRING_AGG(p2.Name, '->') WITHIN GROUP (GRAPH PATH) AS Path
-        FROM dbo.Person AS p1, dbo.Friend FOR PATH AS f, dbo.Person FOR PATH AS p2
-        WHERE MATCH(SHORTEST_PATH(p1(-(f)->p2)+));
-    */
+    RETURN QUERY SELECT CAST(p1.name AS varchar) AS name, CAST((SELECT string_agg(u.v, '->' ORDER BY u.i) FROM unnest(p2_path.path_v1) WITH ORDINALITY AS u (v, i)) AS text) AS path
+        FROM public.person AS p1, LATERAL (WITH RECURSIVE graph_walk AS (SELECT path_step.path_end, path_step.path_depth, array_agg(path_step.path_end) OVER () AS path_visited, path_step.path_v1 FROM (SELECT p2."$node_id" AS path_end, 1 AS path_depth, ARRAY[CAST(p2.name AS text)] AS path_v1, row_number() OVER (PARTITION BY p2."$node_id") AS path_rank FROM public.friend AS f, public.person AS p2 WHERE f."$from_id" = p1."$node_id" AND f."$to_id" = p2."$node_id") AS path_step WHERE path_step.path_rank = 1 UNION ALL SELECT path_step.path_end, path_step.path_depth, path_step.path_visited || array_agg(path_step.path_end) OVER () AS path_visited, path_step.path_v1 FROM (SELECT p2."$node_id" AS path_end, graph_walk.path_depth + 1 AS path_depth, graph_walk.path_visited, graph_walk.path_v1 || CAST(p2.name AS text) AS path_v1, row_number() OVER (PARTITION BY p2."$node_id") AS path_rank FROM graph_walk, public.friend AS f, public.person AS p2 WHERE f."$from_id" = graph_walk.path_end AND f."$to_id" = p2."$node_id" AND p2."$node_id" <> ALL (graph_walk.path_visited)) AS path_step WHERE path_step.path_rank = 1) SELECT path_end, path_depth, path_v1 FROM graph_walk) AS p2_path;
 END;
 $$;
 
