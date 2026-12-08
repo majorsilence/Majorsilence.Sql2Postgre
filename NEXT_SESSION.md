@@ -1,18 +1,19 @@
 # Handoff: start here
 
 Instructions for a new session. Point it at this file ("read NEXT_SESSION.md and carry on") or
-paste it. Written 2026-12-08, `main` at the WP A.16 commit.
+paste it. Written 2026-12-08, `main` at the WP 4.36 commit.
 
 ## State
 
 - A SQL Server → PostgreSQL converter (.NET 10, ScriptDom for T-SQL, Roslyn for C#/VB application
   code), with helper functions in an `mssql_compat` schema.
 - **Nothing is in flight.** The working tree is clean and everything is pushed to `main`.
-- **Nothing in the plan is open.** `docs/IMPLEMENTATION_PLAN.md` WPs 4.1–4.35 and A.1–A.16 are all
+- **Nothing in the plan is open.** `docs/IMPLEMENTATION_PLAN.md` WPs 4.1–4.36 and A.1–A.16 are all
   done.
-- **Your job:** the suggested list of 2026-12-07 (WPs 4.34, 4.35 and A.16) is finished. What is
-  left under "What could come next" is niche: ask the maintainer what they want before starting
-  any of it. A new WP goes into the plan first.
+- **Your job:** the suggested list of 2026-12-07 (WPs 4.34, 4.35 and A.16) is finished, and the
+  maintainer chose graph paths from what was left (WP 4.36, 2026-12-08). What is left under "What
+  could come next" is niche: ask the maintainer what they want before starting any of it. A new WP
+  goes into the plan first.
 
 ## Read first
 
@@ -102,19 +103,20 @@ paste it. Written 2026-12-08, `main` at the WP A.16 commit.
 | 4.34 | sys.time_zone_info and the tzoffset date part | 6aab8f6 |
 | 4.35 | Characters code page 1252 lacks | fd6f8bf |
 | A.16 | EF Core's full-text Contains and FreeText | 3b1c8e6 |
+| 4.36 | Graph paths (SHORTEST_PATH) | fc18309 |
 
 Stages 0–3 and Stage A's WPs A.1–A.6 (the C#/VB code converter) were already done.
 
 ## Where the tests stand
 
-All passing:
+All passing, after WP 4.36:
 
-- unit: 703 (after A.16);
-- integration on 18: 982 (after A.16);
-- corpus: 234 on each of 15–19, no S2P9001 (after 4.35; six timeouts under load on 17, passing on
+- unit: 704;
+- integration on 18: 999;
+- corpus: 234 on each of 15–19, no S2P9001 (`MigratesWithPgAudit` read-timed out on 18, passing on
   rerun);
-- integration subsets on 15, 16, 17 and 19: 430 each after 4.35, and the code-conversion and
-  full-text tests (74 each) after A.16.
+- integration subsets (code conversion, function grid, time zones, table-valued parameters, catalog,
+  code page, hash, compress, procedural, graph, query, full-text) on 15, 16, 17 and 19: 597 each.
 
 The full integration suite was last run on every version after WP 4.32 (919 on each of 15–19).
 
@@ -147,8 +149,9 @@ work.
   of building `sql2pg-postgis:19`.
 - **`.dacpac` input** through the `Microsoft.SqlServer.DacFx` package: a dependency only, in its
   own optional project, with its license reviewed first. Never copy its source.
-- **Graph paths**: `SHORTEST_PATH`, `LAST_NODE` and `STRING_AGG … WITHIN GROUP (GRAPH PATH)`
-  (S2P3052) would need a recursive query. `PREDICT` (S2P3053) has no PostgreSQL counterpart.
+- **Graph paths** (WP 4.36) are translated in a `SELECT`; S2P3052 is left for them in `UPDATE`,
+  `DELETE`, `MERGE`, `FOR XML` / `FOR JSON` and `SELECT *`. `PREDICT` (S2P3053) has no PostgreSQL
+  counterpart.
 - **XML DML still reported** (S2P3040): namespace prefixes in inserted XML, and decimal `div`.
 
 ## Commands
@@ -180,6 +183,8 @@ SQL2PG_PG_VERSION=18 dotnet test tests/Majorsilence.Sql2Postgre.Corpus.Tests
     queries changed.
 - **Filtering:** test names contain parentheses, so filter like
   `--filter "FullyQualifiedName~CompileScanTests&Name~WideWorld"`.
+- **`MigratesWithPgAudit`** (corpus, 18) has read-timed out under load on three runs in a row, and
+  passed on rerun each time: start there if a corpus scan fails.
 - **Corpus backups** are git-ignored: a new worktree copies them from an earlier one under
   `.claude/worktrees/*/tests/corpus/`, or downloads them with `scripts/download-corpus.sh`.
 - **Corpus results** go to `tests/corpus/results/*-pg<N>.json`, which git does not track.
