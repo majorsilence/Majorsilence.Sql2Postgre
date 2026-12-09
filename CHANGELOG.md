@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Publishing:** `publish-nuget.yml` reads `NUGET_USER` from the repository secret, where it is
+  set; it read a repository variable, so the 0.1.0 publish run failed at the NuGet login.
+
 ## 0.1.0 - 2026-12-09
 
 The first release. It converts a SQL Server database to PostgreSQL 15 to 19 (18 is the default)
