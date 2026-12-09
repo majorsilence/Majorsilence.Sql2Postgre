@@ -395,7 +395,7 @@ public sealed partial class Sql2PgCli(TextWriter output, TextWriter error)
         if (all.Count == 0)
             return;
         await output.WriteLineAsync();
-        await output.WriteLineAsync($"Estimated effort: {DiagnosticCodes.Effort(all)} points (Info 0, Warning 1, Error 5; heavier for code to rewrite by hand).");
+        await output.WriteLineAsync($"Estimated effort: {DiagnosticCodes.Effort(all)} points (each diagnostic counts Info 0, Warning 1, Error 5; more for code to rewrite by hand).");
         var hardest = result.Objects.Select(o => (Object: o, Effort: DiagnosticCodes.Effort(o.Diagnostics))).Where(x => x.Effort > 0)
             .OrderByDescending(x => x.Effort).ThenBy(x => x.Object.TargetName, StringComparer.Ordinal).Take(10).ToList();
         if (hardest.Count > 0)

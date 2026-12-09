@@ -30,7 +30,7 @@ public class TimeZoneBothEnginesTests
         // The same for the retired Mid-Atlantic zone: summer time that no IANA zone has.
         ["Mid-Atlantic Standard Time"] = Instants.Where(i => i.Contains("-04-", StringComparison.Ordinal) || i.Contains("-07-", StringComparison.Ordinal)).ToArray(),
         // The engines' time zone data differ on Morocco from late 2026.
-        ["Morocco Standard Time"] = ["2026-10-15 12:00:00"],
+        ["Morocco Standard Time"] = ["2026-01-15 12:00:00", "2026-10-15 12:00:00"],
     };
 
     /// <summary>
@@ -49,7 +49,9 @@ public class TimeZoneBothEnginesTests
         var sqlServer = await BothEngines.RunSqlServerAsync(query);
         var postgres = await BothEngines.RunPostgresAsync(translation.Body, translation.Prelude);
 
-        string[] differ = [.. KnownDifferences.Keys, "Cuba Standard Time"];
+        // Alberta, British Columbia and Manitoba are the zones newer SQL Server 2022 images added (permanent
+        // summer time, which Windows flags as summer time); the offset agrees, the flag may not.
+        string[] differ = [.. KnownDifferences.Keys, "Cuba Standard Time", "Alberta Standard Time", "British Columbia Standard Time", "Manitoba Standard Time"];
         List<string> Rows(QueryResult result) =>
             result.Rows.Select(r => differ.Contains(r[0]) ? r[0] : string.Join(' ', r)).Order(StringComparer.Ordinal).ToList();
         Assert.That(Rows(postgres), Is.EqualTo(Rows(sqlServer)));

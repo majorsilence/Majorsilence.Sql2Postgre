@@ -15,6 +15,7 @@ BEGIN
     zone := CASE lower(name)
         WHEN 'afghanistan standard time' THEN 'Asia/Kabul'
         WHEN 'alaskan standard time' THEN 'America/Anchorage'
+        WHEN 'alberta standard time' THEN 'America/Edmonton'
         WHEN 'aleutian standard time' THEN 'America/Adak'
         WHEN 'altai standard time' THEN 'Asia/Barnaul'
         WHEN 'arab standard time' THEN 'Asia/Riyadh'
@@ -32,6 +33,7 @@ BEGIN
         WHEN 'bangladesh standard time' THEN 'Asia/Dhaka'
         WHEN 'belarus standard time' THEN 'Europe/Minsk'
         WHEN 'bougainville standard time' THEN 'Pacific/Bougainville'
+        WHEN 'british columbia standard time' THEN 'America/Vancouver'
         WHEN 'canada central standard time' THEN 'America/Regina'
         WHEN 'cape verde standard time' THEN 'Atlantic/Cape_Verde'
         WHEN 'caucasus standard time' THEN 'Asia/Yerevan'
@@ -78,6 +80,7 @@ BEGIN
         WHEN 'lord howe standard time' THEN 'Australia/Lord_Howe'
         WHEN 'magadan standard time' THEN 'Asia/Magadan'
         WHEN 'magallanes standard time' THEN 'America/Punta_Arenas'
+        WHEN 'manitoba standard time' THEN 'America/Winnipeg'
         WHEN 'marquesas standard time' THEN 'Pacific/Marquesas'
         WHEN 'mauritius standard time' THEN 'Indian/Mauritius'
         WHEN 'mid-atlantic standard time' THEN 'Etc/GMT+2'
@@ -208,11 +211,11 @@ $$;
 CREATE OR REPLACE VIEW {schema}.sys_time_zone_info AS
 SELECT z.name, {schema}.offset_text(t.utc_offset) AS current_utc_offset, t.is_dst AS is_currently_dst
 FROM (SELECT n.name, {schema}.time_zone(n.name) AS zone FROM unnest(ARRAY[
-    'Afghanistan Standard Time', 'Alaskan Standard Time', 'Aleutian Standard Time', 'Altai Standard Time',
+    'Afghanistan Standard Time', 'Alaskan Standard Time', 'Alberta Standard Time', 'Aleutian Standard Time', 'Altai Standard Time',
     'Arab Standard Time', 'Arabian Standard Time', 'Arabic Standard Time', 'Argentina Standard Time',
     'Astrakhan Standard Time', 'Atlantic Standard Time', 'AUS Central Standard Time', 'Aus Central W. Standard Time',
     'AUS Eastern Standard Time', 'Azerbaijan Standard Time', 'Azores Standard Time', 'Bahia Standard Time',
-    'Bangladesh Standard Time', 'Belarus Standard Time', 'Bougainville Standard Time', 'Canada Central Standard Time',
+    'Bangladesh Standard Time', 'Belarus Standard Time', 'Bougainville Standard Time', 'British Columbia Standard Time', 'Canada Central Standard Time',
     'Cape Verde Standard Time', 'Caucasus Standard Time', 'Cen. Australia Standard Time',
     'Central America Standard Time', 'Central Asia Standard Time', 'Central Brazilian Standard Time',
     'Central Europe Standard Time', 'Central European Standard Time', 'Central Pacific Standard Time',
@@ -225,7 +228,7 @@ FROM (SELECT n.name, {schema}.time_zone(n.name) AS zone FROM unnest(ARRAY[
     'Hawaiian Standard Time', 'India Standard Time', 'Iran Standard Time', 'Israel Standard Time',
     'Jordan Standard Time', 'Kaliningrad Standard Time', 'Kamchatka Standard Time', 'Korea Standard Time',
     'Libya Standard Time', 'Line Islands Standard Time', 'Lord Howe Standard Time', 'Magadan Standard Time',
-    'Magallanes Standard Time', 'Marquesas Standard Time', 'Mauritius Standard Time', 'Mid-Atlantic Standard Time',
+    'Magallanes Standard Time', 'Manitoba Standard Time', 'Marquesas Standard Time', 'Mauritius Standard Time', 'Mid-Atlantic Standard Time',
     'Middle East Standard Time', 'Montevideo Standard Time', 'Morocco Standard Time', 'Mountain Standard Time',
     'Mountain Standard Time (Mexico)', 'Myanmar Standard Time', 'N. Central Asia Standard Time',
     'Namibia Standard Time', 'Nepal Standard Time', 'New Zealand Standard Time', 'Newfoundland Standard Time',

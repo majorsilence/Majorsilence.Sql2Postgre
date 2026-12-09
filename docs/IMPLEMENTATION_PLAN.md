@@ -391,7 +391,7 @@ warnings; `dotnet pack` produces seven `.nupkg` files.
 #### WP 0.2 — CI and release (S)
 
 - `.github/workflows/build.yml` modelled on majorsilence.crystal's: jobs `test` (ubuntu +
-  windows, unit tests only), `containers` (ubuntu, matrix `pg: [15, 16, 17, 18]`, runs
+  windows, unit tests only), `containers` (ubuntu, matrix `pg: [15, 16, 17, 18, 19]`, runs
   Integration tests with `SQL2PG_PG_VERSION`), `pack`, and `release` (draft GitHub release on
   `v*` tags). `publish-nuget.yml` pushes on release published with Trusted Publishing.
 - Permissions minimal (`contents: read`; `contents: write` only on `release`).

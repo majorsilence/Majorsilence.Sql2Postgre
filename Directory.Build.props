@@ -7,7 +7,7 @@
     <PackageProjectUrl>https://github.com/majorsilence/Majorsilence.Sql2Postgre</PackageProjectUrl>
     <RepositoryUrl>https://github.com/majorsilence/Majorsilence.Sql2Postgre</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+    <PackageLicenseExpression>MIT OR Apache-2.0 OR BSD-3-Clause</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>

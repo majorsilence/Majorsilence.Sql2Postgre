@@ -833,11 +833,13 @@ Code that asks SQL Server about itself is answered from the converted database:
   aliases, date formats, first days, month and day names, LCIDs). PostgreSQL has no server
   languages (dates and messages follow `lc_time` and `lc_messages`), so the view only lists them:
   `SET LANGUAGE` and `@@LANGUAGE` are not affected.
-- **`sys.time_zone_info`** lists SQL Server 2022's 141 zone names, with `current_utc_offset` and
+- **`sys.time_zone_info`** lists SQL Server 2022's 144 zone names (141, and Alberta, British Columbia and
+  Manitoba, which later 2022 images added), with `current_utc_offset` and
   `is_currently_dst` from PostgreSQL's time zone data for the IANA zone each maps to
   (`mssql_compat.sys_time_zone_info`, part of the `time_zone` helper, not the name table). The
   engines' data can differ: Kamchatka and Mid-Atlantic Standard Time have a summer time in
-  SQL Server that no IANA zone has, and Morocco and Cuba differ from late 2026.
+  SQL Server that no IANA zone has, Morocco and Cuba differ from late 2026, and the three Canadian
+  zones (permanent summer time) agree on the offset but not always on `is_currently_dst`.
 - **Without the table:**
   - `DB_ID`, `DB_NAME` read `pg_database`.
   - `IS_ROLEMEMBER` is `pg_has_role`; `db_owner` is the database's owner.

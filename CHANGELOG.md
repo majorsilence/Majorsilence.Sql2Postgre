@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-09
+
+The first release. It converts a SQL Server database to PostgreSQL 15 to 19 (18 is the default)
+and checks the result against both engines:
+
+- **Schema:** tables, types, keys, indexes, sequences, defaults, computed columns, temporal
+  tables, graph tables, full-text indexes and more, written as ordered PostgreSQL scripts
+  (`sql2pg schema`, `apply`, `assess`).
+- **Data:** copied with binary `COPY`, in parallel, resumable and incremental, verified by count
+  or checksum (`sql2pg data`, `migrate`).
+- **T-SQL code:** views, functions, stored procedures, triggers and ad-hoc queries become SQL
+  and PL/pgSQL, with helper functions in an `mssql_compat` schema for built-ins PostgreSQL
+  lacks (`sql2pg translate`).
+- **Application code:** C# and VB.NET using ADO.NET, Dapper, Dapper.Contrib or Entity Framework
+  Core is converted to use Npgsql (`sql2pg code`).
+- **Output is stock PostgreSQL** plus the permitted extensions (PostGIS, pgvector, pgcrypto,
+  pg_trgm, pg_cron, pgaudit, hstore, uuid-ossp, pg_stat_statements), each used only when a
+  converted object needs it.
+- **Reported, not converted:** nothing is dropped silently. What cannot be translated stays in
+  the output as a comment with a stable diagnostic code and the object is reported as needing a
+  person (encrypted modules, CLR objects, and the other cases `docs/diagnostics.md` lists under
+  Error). `.dacpac` input is not supported yet.
+
+The entries below are every change made while the tool was built, newest first.
+
+- **Time zones newer SQL Server images list:** `mssql_compat.time_zone` maps Alberta, British
+  Columbia and Manitoba Standard Time (`America/Edmonton`, `America/Vancouver`,
+  `America/Winnipeg`), which later `mcr.microsoft.com/mssql/server:2022` images added to
+  `sys.time_zone_info` (144 zones, not 141). `AT TIME ZONE` with those names raised "cannot be
+  found" on PostgreSQL. The offsets agree with SQL Server's; `is_currently_dst` can differ for
+  them, and Morocco's offset differs in January 2026.
+- **Packaging:** the packages declare the license as the SPDX expression
+  `MIT OR Apache-2.0 OR BSD-3-Clause` (they named the `LICENSE` file, which still ships in each
+  package); the README is rewritten for a first release. `sql2pg assess`'s effort line says the
+  points are per diagnostic ("each diagnostic counts Info 0, Warning 1, Error 5").
+
 - **Graph paths** (WP 4.36): `SHORTEST_PATH`, `LAST_NODE` and the `WITHIN GROUP (GRAPH PATH)`
   aggregates translate in a `SELECT` (they were S2P3052), each search a `LATERAL` recursive query:
   core PostgreSQL, no helper. Where several paths are equally short, which one is followed can
