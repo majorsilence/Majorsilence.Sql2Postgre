@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- **Publishing:** `publish-nuget.yml` reads `NUGET_USER` from the repository secret, where it is
-  set; it read a repository variable, so the 0.1.0 publish run failed at the NuGet login.
+- **Publishing:** `publish-nuget.yml` takes `NUGET_USER` from a repository variable or secret; it
+  read only the variable, and with the secret set the 0.1.0 publish run failed at the NuGet login.
 
 ## 0.1.0 - 2026-12-09
 
