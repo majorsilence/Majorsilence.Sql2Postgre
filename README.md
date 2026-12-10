@@ -6,6 +6,8 @@ C# and VB.NET application code that talks to them. The T-SQL is converted to Pos
 PL/pgSQL, the data is copied with binary `COPY`, and the result is verified against a real
 PostgreSQL.
 
+Website: <https://majorsilence.github.io/Majorsilence.Sql2Postgre/>
+
 - **Targets PostgreSQL 15 to 19**, with 18 the default (`--target-version`). Output written for
   one version runs on it; newer syntax has a fallback for older versions or a diagnostic.
 - **Output is stock PostgreSQL.** Core features, plus a short list of permitted extensions that

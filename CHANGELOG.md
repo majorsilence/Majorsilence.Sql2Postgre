@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Project website**: a GitHub Pages site in `site/` (overview, real before/after conversions,
+  commands, getting started, links to the docs), published by `.github/workflows/pages.yml` on
+  every push to `main` that changes it. Set the repository's Pages source to GitHub Actions.
 - **SQL Server 2025's grammar** (WP 4.37, first part): T-SQL is parsed with the SQL Server 2025
   parser (`TSql170Parser`; it was 2022's), so 2025 syntax no longer stops a module at a parse
   error. Every 2022 golden file translates as before. `CURRENT_DATE` translates to `current_date`;

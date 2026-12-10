@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sql2pg: SQL Server to PostgreSQL, verified</title>
+<meta name="description" content="Majorsilence.Sql2Postgre: a .NET library and dotnet tool that converts a SQL Server database (schema, data, T-SQL code and application code) to stock PostgreSQL, then proves the result by running it.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap top-inner">
+    <a class="brand" href="#"><img src="favicon.svg" alt="" width="28" height="28"> sql2pg</a>
+    <nav>
+      <a href="#examples">Examples</a>
+      <a href="#features">Features</a>
+      <a href="#commands">Commands</a>
+      <a href="#docs">Docs</a>
+      <a href="https://github.com/majorsilence/Majorsilence.Sql2Postgre">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+
+<section class="hero">
+  <div class="wrap">
+    <p class="eyebrow">Majorsilence.Sql2Postgre</p>
+    <h1>Move a SQL Server database to PostgreSQL, and prove it worked.</h1>
+    <p class="lede">
+      A .NET library and <code>dotnet tool</code> that converts schema, data, T-SQL code and the
+      C#/VB.NET code that calls it, then applies the result to a real PostgreSQL and checks it.
+      The output is plain, stock PostgreSQL. Anything it cannot convert is reported with a
+      diagnostic code, never dropped.
+    </p>
+    <div class="install">
+      <pre><code class="shell">dotnet tool install --global Majorsilence.Sql2Postgre.Cli</code></pre>
+      <button class="copy" type="button" data-copy="dotnet tool install --global Majorsilence.Sql2Postgre.Cli" aria-label="Copy install command">Copy</button>
+    </div>
+    <div class="cta">
+      <a class="btn primary" href="#start">Get started</a>
+      <a class="btn" href="https://github.com/majorsilence/Majorsilence.Sql2Postgre">View on GitHub</a>
+    </div>
+    <ul class="badges">
+      <li>PostgreSQL 15 – 19</li>
+      <li>.NET 10</li>
+      <li>MIT · Apache 2.0 · BSD 3-Clause</li>
+    </ul>
+  </div>
+</section>
+
+<section id="examples" class="band">
+  <div class="wrap">
+    <h2>What the output looks like</h2>
+    <p class="section-lede">Real output of <code>sql2pg</code>; long lines re-wrapped to fit. The converter knows the
+      schema, so it knows <code>IsActive</code> is a <code>bit</code> and that
+      <code>SCOPE_IDENTITY()</code> refers to the identity column it just inserted.</p>
+
+    <div class="tabs" role="tablist" aria-label="Conversion examples">
+      <button role="tab" id="tab-query" aria-controls="panel-query" aria-selected="true">Query</button>
+      <button role="tab" id="tab-table" aria-controls="panel-table" aria-selected="false" tabindex="-1">Tables</button>
+      <button role="tab" id="tab-proc" aria-controls="panel-proc" aria-selected="false" tabindex="-1">Stored procedure</button>
+    </div>
+
+    <div class="panel" role="tabpanel" id="panel-query" aria-labelledby="tab-query">
+      <div class="compare">
+        <figure>
+          <figcaption><span class="dot mssql"></span>T-SQL</figcaption>
+<pre><code class="sql">SELECT TOP (10)
+       c.CustomerName,
+       ISNULL(o.Total, 0) AS Total,
+       DATEADD(day, 30, o.OrderDate) AS DueDate
+FROM dbo.Customers AS c
+CROSS APPLY (SELECT TOP (1) Total, OrderDate
+             FROM dbo.Orders
+             WHERE CustomerId = c.CustomerId
+             ORDER BY OrderDate DESC) AS o
+WHERE c.IsActive = 1
+  AND o.OrderDate &gt;= GETDATE() - 90
+ORDER BY o.Total DESC;</code></pre>
+        </figure>
+        <figure>
+          <figcaption><span class="dot pg"></span>PostgreSQL</figcaption>
+<pre><code class="sql">SELECT c.customername, COALESCE(o.total, 0) AS total,
+       o.orderdate + 30 * interval '1 day' AS duedate
+FROM public.customers AS c
+CROSS JOIN LATERAL (SELECT total, orderdate
+                    FROM public.orders
+                    WHERE customerid = c.customerid
+                    ORDER BY orderdate DESC NULLS LAST
+                    LIMIT 1) AS o
+WHERE c.isactive = true
+  AND o.orderdate &gt;= localtimestamp + -90 * interval '1 day'
+ORDER BY o.total DESC NULLS LAST
+LIMIT 10;</code></pre>
+        </figure>
+      </div>
+      <p class="note"><code>TOP</code> → <code>LIMIT</code>, <code>CROSS APPLY</code> → <code>LATERAL</code>,
+        <code>ISNULL</code> → <code>COALESCE</code>, date arithmetic → intervals, <code>bit = 1</code> → <code>boolean</code>,
+        and <code>NULLS LAST</code> on descending sorts so rows come back in the order SQL Server gives them.</p>
+    </div>
+
+    <div class="panel" role="tabpanel" id="panel-table" aria-labelledby="tab-table" hidden>
+      <div class="compare">
+        <figure>
+          <figcaption><span class="dot mssql"></span>T-SQL</figcaption>
+<pre><code class="sql">CREATE TABLE dbo.Customers (
+    CustomerId   int IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    CustomerName nvarchar(100) NOT NULL,
+    IsActive     bit NOT NULL DEFAULT 1,
+    CreatedAt    datetime2(3) NOT NULL DEFAULT SYSDATETIME(),
+    RowGuid      uniqueidentifier NOT NULL DEFAULT NEWID()
+);
+
+CREATE TABLE dbo.Orders (
+    OrderId    int IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    CustomerId int NOT NULL
+               REFERENCES dbo.Customers (CustomerId),
+    OrderDate  datetime NOT NULL,
+    Total      money NULL
+);</code></pre>
+        </figure>
+        <figure>
+          <figcaption><span class="dot pg"></span>PostgreSQL</figcaption>
+<pre><code class="sql">-- 05-tables.sql
+CREATE TABLE public.customers (
+    customerid integer GENERATED BY DEFAULT AS IDENTITY
+               (START WITH 1 INCREMENT BY 1) NOT NULL,
+    customername varchar(100) NOT NULL,
+    isactive boolean DEFAULT true NOT NULL,
+    createdat timestamp(3) DEFAULT localtimestamp NOT NULL,
+    rowguid uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+CREATE TABLE public.orders (
+    orderid integer GENERATED BY DEFAULT AS IDENTITY
+            (START WITH 1 INCREMENT BY 1) NOT NULL,
+    customerid integer NOT NULL,
+    orderdate timestamp(3) NOT NULL,
+    total numeric(19,4)
+);
+
+-- 08-constraints.sql, 09-foreign-keys.sql (after the data)
+ALTER TABLE public.customers ADD CONSTRAINT customers_pkey
+    PRIMARY KEY (customerid);
+ALTER TABLE public.orders ADD CONSTRAINT orders_pkey
+    PRIMARY KEY (orderid);
+ALTER TABLE public.orders ADD CONSTRAINT orders_customerid_fkey
+    FOREIGN KEY (customerid) REFERENCES public.customers (customerid);</code></pre>
+        </figure>
+      </div>
+      <p class="note">Scripts are written per phase (schemas, types, tables, code, indexes,
+        constraints, foreign keys, triggers), so data loads before keys and indexes are built.
+        <code>money</code> becomes <code>numeric(19,4)</code>, not PostgreSQL's locale-dependent <code>money</code>.</p>
+    </div>
+
+    <div class="panel" role="tabpanel" id="panel-proc" aria-labelledby="tab-proc" hidden>
+      <div class="compare">
+        <figure>
+          <figcaption><span class="dot mssql"></span>T-SQL</figcaption>
+<pre><code class="sql">CREATE PROCEDURE dbo.AddOrder
+    @CustomerId int,
+    @Total money,
+    @OrderId int OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    BEGIN TRY
+        IF NOT EXISTS (SELECT 1 FROM dbo.Customers
+                       WHERE CustomerId = @CustomerId
+                         AND IsActive = 1)
+            THROW 50001, 'Unknown or inactive customer', 1;
+        INSERT INTO dbo.Orders (CustomerId, OrderDate, Total)
+        VALUES (@CustomerId, GETDATE(), @Total);
+        SET @OrderId = SCOPE_IDENTITY();
+    END TRY
+    BEGIN CATCH
+        PRINT 'AddOrder failed: ' + ERROR_MESSAGE();
+        THROW;
+    END CATCH
+END</code></pre>
+        </figure>
+        <figure>
+          <figcaption><span class="dot pg"></span>PL/pgSQL</figcaption>
+<pre><code class="sql">CREATE PROCEDURE public.addorder(customerid integer,
+    total numeric(19,4), INOUT orderid integer DEFAULT NULL)
+LANGUAGE plpgsql
+AS $$
+#variable_conflict use_column
+DECLARE
+    sql2pg_identity numeric(38,0);
+    sql2pg_error_message text;
+BEGIN
+    BEGIN
+        IF NOT EXISTS (SELECT 1 FROM public.customers
+                       WHERE customerid = addorder.customerid
+                         AND isactive = true) THEN
+            RAISE EXCEPTION USING MESSAGE = 'Unknown or inactive customer',
+                ERRCODE = 'P0001', DETAIL = 'mssql_error=50001';
+        END IF;
+        INSERT INTO public.orders (customerid, orderdate, total)
+        VALUES (addorder.customerid, localtimestamp, addorder.total)
+        RETURNING orderid
+        INTO sql2pg_identity;
+        addorder.orderid := CAST(trunc(sql2pg_identity) AS integer);
+    EXCEPTION
+        WHEN OTHERS THEN
+            GET STACKED DIAGNOSTICS sql2pg_error_message = MESSAGE_TEXT;
+            RAISE NOTICE '%', COALESCE('AddOrder failed: ' || sql2pg_error_message, '');
+            RAISE;
+    END;
+END;
+$$;</code></pre>
+        </figure>
+      </div>
+      <p class="note">Converted with one warning, <code>S2P5044 TryUndoesWrites</code>: in PostgreSQL an
+        exception block rolls back the writes made inside it, which a T-SQL <code>TRY</code> does not.
+        Behavioural differences like this are reported, not hidden.</p>
+    </div>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <h2>What it converts</h2>
+    <div class="grid">
+      <article class="card">
+        <h3>Assess</h3>
+        <p>Convert without writing anything and get an HTML or JSON report: every object, whether it
+          converts cleanly, with warnings, or needs a person, and why.</p>
+      </article>
+      <article class="card">
+        <h3>Schema</h3>
+        <p>Tables, types, identity, sequences, defaults, computed columns, keys, check constraints,
+          indexes (included, filtered, full-text) and temporal tables, ordered by dependency.</p>
+      </article>
+      <article class="card">
+        <h3>T-SQL code</h3>
+        <p>Views, scalar and table-valued functions, procedures and triggers become SQL and PL/pgSQL:
+          <code>TRY…CATCH</code>, cursors, temp tables, table variables, literal dynamic SQL,
+          <code>MERGE</code>, <code>OUTPUT</code>, <code>FOR XML</code> / <code>FOR JSON</code>.</p>
+      </article>
+      <article class="card">
+        <h3>Ad-hoc SQL</h3>
+        <p><code>sql2pg translate</code> converts <code>.sql</code> files — reports, application queries,
+          scripts — with or without a database to resolve names and types against.</p>
+      </article>
+      <article class="card">
+        <h3>Data</h3>
+        <p>Parallel binary <code>COPY</code> with value transforms, identity reset, row-count and checksum
+          verification, and incremental sync by rowversion or change tracking.</p>
+      </article>
+      <article class="card">
+        <h3>Application code</h3>
+        <p><code>sql2pg code</code> rewrites C# and VB.NET that uses ADO.NET, Dapper, Dapper.Contrib or
+          EF Core to use Npgsql, including SQL strings, procedure calls and connection strings.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap two-col">
+    <div>
+      <h2>Stock PostgreSQL, nothing else</h2>
+      <p>Everything emitted runs on a community PostgreSQL server: core features, plus only these
+        extensions, each emitted only when a converted object needs it, and each can be switched off.</p>
+      <ul class="pills">
+        <li>PostGIS</li><li>pgvector</li><li>pgcrypto</li><li>pg_trgm</li>
+        <li>pg_cron</li><li>pgaudit</li><li>hstore</li><li>uuid-ossp</li><li>pg_stat_statements</li>
+      </ul>
+      <p>No C functions, no forks, no compatibility layer. Built-ins with no inline equivalent use an
+        optional <code>mssql_compat</code> schema of ordinary SQL and PL/pgSQL functions that the
+        generated script creates itself.</p>
+    </div>
+    <div>
+      <h2>Nothing dropped silently</h2>
+      <p>A construct the converter cannot translate stays in the output as the original T-SQL in a
+        comment, with a stable diagnostic code, and the object is marked as needing manual work.</p>
+<pre class="diag"><code>Most frequent diagnostics (see docs/diagnostics.md):
+  S2P2002 Info         2  ClusteredIgnored
+  S2P5044 Warning      1  TryUndoesWrites</code></pre>
+      <p>Every code is documented: what it means and what to do about it.
+        <a href="https://github.com/majorsilence/Majorsilence.Sql2Postgre/blob/main/docs/diagnostics.md">Diagnostics reference →</a></p>
+    </div>
+  </div>
+</section>
+
+<section id="verified">
+  <div class="wrap">
+    <h2>Verified against both engines</h2>
+    <div class="grid three">
+      <article class="card plain">
+        <h3>Golden tests</h3>
+        <p>Every translation rule has a T-SQL-in, PostgreSQL-out test that fails without it.</p>
+      </article>
+      <article class="card plain">
+        <h3>Both-engines tests</h3>
+        <p>SQL Server and PostgreSQL run in containers; the T-SQL and its translation are executed and
+          their answers compared. Behaviour is established by running SQL Server, not assumed.</p>
+      </article>
+      <article class="card plain">
+        <h3>Public corpus</h3>
+        <p>AdventureWorks, WideWorldImporters, Northwind and pubs are converted, applied, loaded and
+          queried on every supported PostgreSQL version in CI.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="commands" class="band">
+  <div class="wrap">
+    <h2>Commands</h2>
+    <table class="cmds">
+      <tbody>
+        <tr><td><code>sql2pg assess</code></td><td>Convert without writing anything and report what converts, with warnings, or needs a person.</td></tr>
+        <tr><td><code>sql2pg schema</code></td><td>Write the PostgreSQL schema as one script per phase, plus <code>report.json</code>.</td></tr>
+        <tr><td><code>sql2pg apply</code></td><td>Run the scripts <code>sql2pg schema</code> wrote against a PostgreSQL database.</td></tr>
+        <tr><td><code>sql2pg data</code></td><td>Copy table data from SQL Server to PostgreSQL; <code>--since state.json</code> copies only what changed.</td></tr>
+        <tr><td><code>sql2pg migrate</code></td><td>Schema, data, then constraints, indexes and code, then verification.</td></tr>
+        <tr><td><code>sql2pg translate</code></td><td>Translate T-SQL scripts (queries and DML) to PostgreSQL, one <code>.pgsql</code> per <code>.sql</code>.</td></tr>
+        <tr><td><code>sql2pg code</code></td><td>Convert C# and VB.NET code from SQL Server to PostgreSQL (Npgsql).</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="start">
+  <div class="wrap">
+    <h2>Get started</h2>
+    <ol class="steps">
+      <li>
+        <h3>Install the tool</h3>
+<pre><code class="shell">dotnet tool install --global Majorsilence.Sql2Postgre.Cli</code></pre>
+      </li>
+      <li>
+        <h3>See what you are dealing with</h3>
+        <p>A connection string or a folder of <code>.sql</code> scripts both work as the source.</p>
+<pre><code class="shell">sql2pg assess --source "Server=.;Database=Shop;Integrated Security=true;TrustServerCertificate=true" --html report.html</code></pre>
+      </li>
+      <li>
+        <h3>Migrate</h3>
+<pre><code class="shell">sql2pg migrate --source "Server=.;Database=Shop;..." --target "Host=localhost;Database=shop;Username=postgres"</code></pre>
+        <p>Or step by step: <code>schema</code> → review the scripts → <code>apply</code> → <code>data</code>.
+          Pick an older server with <code>--target-version 15</code>; the default is 18.</p>
+      </li>
+      <li>
+        <h3>Convert the application</h3>
+<pre><code class="shell">sql2pg code ./src/Shop.sln --out ./converted --source "Server=.;Database=Shop;..."</code></pre>
+      </li>
+    </ol>
+    <p>Choices you make once — name style, schema map, type overrides, extensions, target version —
+      go in a JSON file passed with <code>--config sql2pg.json</code>.</p>
+  </div>
+</section>
+
+<section id="docs" class="band">
+  <div class="wrap">
+    <h2>Documentation</h2>
+    <div class="grid">
+      <a class="card link" href="https://github.com/majorsilence/Majorsilence.Sql2Postgre/blob/main/README.md">
+        <h3>README</h3><p>Overview and license.</p>
+      </a>
+      <a class="card link" href="https://github.com/majorsilence/Majorsilence.Sql2Postgre/blob/main/ROADMAP.md">
+        <h3>Roadmap</h3><p>Design, architecture, the translation catalogue and the stages.</p>
+      </a>
+      <a class="card link" href="https://github.com/majorsilence/Majorsilence.Sql2Postgre/blob/main/docs/diagnostics.md">
+        <h3>Diagnostics</h3><p>Every <code>S2Pxxxx</code> code, what it means and what to do.</p>
+      </a>
+      <a class="card link" href="https://github.com/majorsilence/Majorsilence.Sql2Postgre/blob/main/docs/code-conversion.md">
+        <h3>Converting application code</h3><p>ADO.NET, Dapper, Dapper.Contrib and EF Core to Npgsql.</p>
+      </a>
+      <a class="card link" href="https://github.com/majorsilence/Majorsilence.Sql2Postgre/blob/main/CHANGELOG.md">
+        <h3>Changelog</h3><p>What changed in each release.</p>
+      </a>
+      <a class="card link" href="https://www.nuget.org/packages/Majorsilence.Sql2Postgre.Cli">
+        <h3>NuGet</h3><p>The <code>sql2pg</code> tool and the libraries behind it.</p>
+      </a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Majorsilence.Sql2Postgre is tri-licensed under your choice of MIT, Apache 2.0 or BSD 3-Clause.
+      <a href="https://github.com/majorsilence/Majorsilence.Sql2Postgre/blob/main/LICENSE">License</a> ·
+      <a href="https://github.com/majorsilence/Majorsilence.Sql2Postgre">Source</a> ·
+      <a href="https://github.com/majorsilence/Majorsilence.Sql2Postgre/issues">Issues</a></p>
+    <p class="muted">SQL Server is a trademark of Microsoft. PostgreSQL is a trademark of the PostgreSQL Community Association. This project is not affiliated with either.</p>
+  </div>
+</footer>
+
+<script src="site.js"></script>
+</body>
+</html>
