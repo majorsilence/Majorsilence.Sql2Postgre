@@ -103,14 +103,32 @@ jobs:
     permissions:
       contents: write   # to create the release
     steps:
+      - uses: actions/checkout@v6
       - uses: actions/download-artifact@v6
         with:
           name: nuget-packages
           path: artifacts
+      # The release body is the tag's CHANGELOG section ("## 0.2.0 - 2027-01-15" for v0.2.0) and a
+      # link to the whole file; GitHub's generated notes follow it.
+      - name: Release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '/^## / { if (found) exit; if ($2 == v) { found = 1; next } } found { print }' CHANGELOG.md > release-notes.md
+          if [[ ! -s release-notes.md ]]; then
+            echo "::warning::CHANGELOG.md has no section for $version"
+          elif (( $(wc -c < release-notes.md) > 100000 )); then
+            echo "::warning::The CHANGELOG section for $version is over 100 kB; the release links to it instead"
+            : > release-notes.md
+          fi
+          printf '\nEvery change is in [CHANGELOG.md](%s/%s/blob/%s/CHANGELOG.md).\n' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" >> release-notes.md
       - name: Create GitHub Release (draft)
         uses: softprops/action-gh-release@v2
         with:
           name: Majorsilence.Sql2Postgre ${{ github.ref_name }}
+          body_path: release-notes.md
           generate_release_notes: true
           draft: true
           files: artifacts/*

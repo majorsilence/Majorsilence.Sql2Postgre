@@ -4,6 +4,16 @@
 
 - **Publishing:** `publish-nuget.yml` takes `NUGET_USER` from a repository variable or secret; it
   read only the variable, and with the secret set the 0.1.0 publish run failed at the NuGet login.
+- **Release notes:** the draft release `build.yml` makes for a `v*` tag starts with that version's
+  CHANGELOG section and a link to the whole file (it had only GitHub's generated notes).
+- **Version:** `Directory.Build.props` says 0.1.1, the next version after the 0.1.0 release
+  (packages built from `main` without a tag said 0.1.0).
+- **Tests:** test processes build the Docker test images one at a time, through a lock file.
+  `dotnet test` runs the net10.0 and net11.0 tests at once, and one process could delete the
+  image the other had just built ("No such image: sql2pg-mssql-fts:2022", seen in CI on 15).
+- **Tests:** when a corpus backup's restore fails in SQL Server recovery (error 41316, internal
+  error code 0x82000007, most of the red CI runs), the corpus tests write SQL Server's error log
+  to the output, free its caches and restore once more.
 
 ## 0.1.0 - 2026-12-09
 

@@ -1,7 +1,7 @@
 <Project>
 
   <PropertyGroup>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <Authors>Peter Gill</Authors>
     <Company>Majorsilence</Company>
     <PackageProjectUrl>https://github.com/majorsilence/Majorsilence.Sql2Postgre</PackageProjectUrl>

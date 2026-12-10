@@ -1,12 +1,15 @@
 # Handoff: start here
 
 Instructions for a new session. Point it at this file ("read NEXT_SESSION.md and carry on") or
-paste it. Written 2026-12-08, `main` at the WP 4.36 commit.
+paste it. Written 2026-12-10, after the 0.1.0 release.
 
 ## State
 
 - A SQL Server → PostgreSQL converter (.NET 10, ScriptDom for T-SQL, Roslyn for C#/VB application
   code), with helper functions in an `mssql_compat` schema.
+- **0.1.0 is released** (2026-12-09): tag `v0.1.0`, a published GitHub release, and all eight
+  packages with symbols on nuget.org (`dotnet tool install -g Majorsilence.Sql2Postgre.Cli`).
+  `main` is now 0.1.1 (`Directory.Build.props`); see "Making a release".
 - **Nothing is in flight.** The working tree is clean and everything is pushed to `main`.
 - **Nothing in the plan is open.** `docs/IMPLEMENTATION_PLAN.md` WPs 4.1–4.36 and A.1–A.16 are all
   done.
@@ -53,6 +56,22 @@ paste it. Written 2026-12-08, `main` at the WP 4.36 commit.
   - the codes documented;
   - the corpus scan with 0 apply / copy / verify failures and no S2P9001, on 15–19;
   - BACKLOG (a Done line with the numbers, plus departures and findings), CHANGELOG, and the docs.
+
+## Making a release
+
+1. Set `<Version>` in `Directory.Build.props` to the release version.
+2. Move the entries under `## Unreleased` into a `## <version> - <date>` section of `CHANGELOG.md`
+   and leave `## Unreleased` empty above it.
+3. Commit and push to `main`, and wait for CI on that commit to be green.
+4. Push the tag: `git tag v<version>` and `git push origin v<version>`. `build.yml` builds and tests
+   the tag again, packs with the tag's version, and its `release` job drafts a GitHub release with
+   the packages attached. The body is the version's CHANGELOG section, a link to the whole file,
+   then GitHub's generated notes.
+5. **The maintainer publishes the draft.** Publishing runs `publish-nuget.yml`, which pushes to
+   nuget.org with Trusted Publishing (OIDC; `NUGET_USER` is a repository variable or secret).
+   Never publish the draft or push to NuGet yourself.
+6. Afterwards set `<Version>` to the next version (a patch while `## Unreleased` holds only fixes;
+   the next minor version once a WP adds a feature) and update this file.
 
 ## Done so far
 
@@ -109,16 +128,26 @@ Stages 0–3 and Stage A's WPs A.1–A.6 (the C#/VB code converter) were already
 
 ## Where the tests stand
 
-All passing, after WP 4.36:
+CI on `main` for the 0.1.0 release and the commit after it (2026-12-09), on net10.0 and net11.0:
 
-- unit: 704;
-- integration on 18: 999;
-- corpus: 234 on each of 15–19, no S2P9001 (`MigratesWithPgAudit` read-timed out on 18, passing on
-  rerun);
-- integration subsets (code conversion, function grid, time zones, table-valued parameters, catalog,
-  code page, hash, compress, procedural, graph, query, full-text) on 15, 16, 17 and 19: 597 each.
+- unit: 704 (Ubuntu and Windows);
+- integration: 999 on each of 15–19 (on 16 one is skipped);
+- corpus: 234 on each of 15–19, no S2P9001.
 
-The full integration suite was last run on every version after WP 4.32 (919 on each of 15–19).
+**CI flakes**, all in the `containers` jobs:
+
+- *"No such image: sql2pg-mssql-fts:2022"* (2 of the last 30 failed jobs). `dotnet test` runs the
+  net10.0 and net11.0 tests at once, and one process deleted the image the other had just built
+  (Testcontainers' `WithDeleteIfExists`). Fixed 2026-12-10: `Engines.BuildAsync` holds a lock
+  file in the temporary folder while it builds.
+- *"Restore operation failed … internal error code '0x82000007'"* (SQL Server error 41316; 16 of
+  the 30), when restoring WideWorldImportersDW or the data-load copy of WideWorldImporters
+  (each with memory-optimized tables) after WideWorldImporters is already in the same 3 GB
+  container. Since 2026-12-10 `CorpusSource.RestoreAsync` writes SQL Server's error log to the
+  test output, frees SQL Server's caches and restores once more. If it still fails, read that
+  log in the job output: the next step is a separate container for each backup or a larger
+  `MSSQL_MEMORY_LIMIT_MB`.
+- `MigratesWithPgAudit` read timeouts under load (below).
 
 ## What could come next
 

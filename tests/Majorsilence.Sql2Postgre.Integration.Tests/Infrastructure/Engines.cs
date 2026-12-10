@@ -125,8 +125,15 @@ public static class Engines
     /// label). A rebuild replaces the old image, so runs leave no untagged images behind; the
     /// image is kept between runs.
     /// </summary>
+    /// <remarks>
+    /// A lock file makes test processes build one image at a time. <c>dotnet test</c> runs the
+    /// net10.0 and net11.0 builds at once, and Testcontainers checks for the image, pulls the base
+    /// images, then deletes any image of that name and builds: a second process that checked
+    /// before the first tagged its image deleted it under the first ("No such image").
+    /// </remarks>
     private static async Task<string> BuildAsync(string folder, string name, IReadOnlyDictionary<string, string> arguments)
     {
+        await using var buildLock = await ImageLockAsync(name);
         string directory = Path.Combine(Infrastructure(), folder);
         string hash = BuiltFrom(directory, arguments);
         var builder = new ImageFromDockerfileBuilder()
@@ -142,6 +149,27 @@ public static class Engines
         var image = builder.Build();
         await image.CreateAsync();
         return image.FullName;
+    }
+
+    /// <summary>
+    /// An exclusive lock, across processes, on building the image <paramref name="name"/>: a file
+    /// in the temporary folder opened with no sharing, waited for while another process holds it.
+    /// </summary>
+    private static async Task<FileStream> ImageLockAsync(string name)
+    {
+        string file = Path.Combine(Path.GetTempPath(), "sql2pg-image-" + string.Concat(name.Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-')) + ".lock");
+        var deadline = DateTime.UtcNow.AddMinutes(30);
+        while (true)
+        {
+            try
+            {
+                return new FileStream(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1));
+            }
+        }
     }
 
     /// <summary>A hash of the folder's files (names and contents) and the build arguments.</summary>
