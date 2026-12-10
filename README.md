@@ -4,6 +4,8 @@ A .NET library and `dotnet tool` for migrating Microsoft SQL Server databases to
 schema, data, and T-SQL code (views, functions, stored procedures, triggers and ad-hoc SQL)
 converted to PostgreSQL SQL and PL/pgSQL, then verified against a real PostgreSQL.
 
+Website: <https://majorsilence.github.io/Majorsilence.Sql2Postgre/>
+
 Status: planning. [ROADMAP.md](ROADMAP.md) explains the design;
 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) is the step-by-step build plan.
 

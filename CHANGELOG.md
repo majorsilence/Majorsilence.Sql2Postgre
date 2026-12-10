@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Project website**: a GitHub Pages site in `site/` (overview, real before/after conversions,
+  commands, getting started, links to the docs), published by `.github/workflows/pages.yml` on
+  every push to `main` that changes it. Set the repository's Pages source to GitHub Actions.
 - **PostgreSQL 15, 16 and 17** (WP 4.17): the output runs on every version from 15 to 18; 18
   stays the default. Pick the version with `targetVersion` in the config or the new
   `--target-version` option (`assess`, `schema`, `migrate`, `translate`, `code`).
