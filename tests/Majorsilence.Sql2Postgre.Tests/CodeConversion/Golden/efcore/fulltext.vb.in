@@ -1,0 +1,14 @@
+Imports System.Linq
+Imports Microsoft.EntityFrameworkCore
+
+Public Class DocContext
+    Inherits DbContext
+
+    Public ReadOnly Property Docs As DbSet(Of Doc)
+
+    Public Function Search(words As String) As Integer
+        Return Docs.Count(Function(d) EF.Functions.Contains(d.Body, "apple", 1033)) +
+            Docs.Count(Function(d) Not EF.Functions.FreeText(EF.Property(Of String)(d, "Title"), words, 1031)) +
+            Docs.Count(Function(d) EF.Functions.Contains(d.Body, words))
+    End Function
+End Class

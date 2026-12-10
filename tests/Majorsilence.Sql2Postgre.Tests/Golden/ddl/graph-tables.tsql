@@ -1,0 +1,52 @@
+CREATE TABLE dbo.Person (ID int NOT NULL PRIMARY KEY, Name nvarchar(50) NULL) AS NODE;
+GO
+CREATE TABLE dbo.City (ID int NOT NULL PRIMARY KEY, Name nvarchar(50) NULL) AS NODE;
+GO
+CREATE TABLE dbo.Friend (Since int NULL, CONSTRAINT EC_Friend CONNECTION (dbo.Person TO dbo.Person) ON DELETE CASCADE) AS EDGE;
+GO
+CREATE TABLE dbo.Likes (Rating int NULL, CONSTRAINT EC_Likes CONNECTION (dbo.Person TO dbo.City, dbo.Person TO dbo.Person)) AS EDGE;
+GO
+CREATE TABLE dbo.LivesIn AS EDGE;
+GO
+CREATE INDEX IX_Likes ON dbo.Likes ($from_id, $to_id);
+GO
+CREATE VIEW dbo.Friendships AS
+SELECT a.Name AS Person, b.Name AS Friend, f.Since
+FROM dbo.Person AS a, dbo.Friend AS f, dbo.Person AS b
+WHERE MATCH(a-(f)->b);
+GO
+CREATE VIEW dbo.FriendsOfFriends AS
+SELECT a.Name AS Person, c.Name AS FriendOfFriend
+FROM dbo.Person AS a, dbo.Friend AS f1, dbo.Person AS b, dbo.Friend AS f2, dbo.Person AS c
+WHERE MATCH(a-(f1)->b-(f2)->c) AND a.ID <> c.ID;
+GO
+CREATE VIEW dbo.LikedBy AS
+SELECT c.Name AS City, p.Name AS Person
+FROM dbo.City AS c, dbo.Likes AS l, dbo.Person AS p
+WHERE MATCH(c<-(l)-p);
+GO
+CREATE VIEW dbo.Ids AS
+SELECT $node_id AS NodeId, OBJECT_ID_FROM_NODE_ID($node_id) AS ObjectId, GRAPH_ID_FROM_NODE_ID($node_id) AS GraphId,
+       NODE_ID_FROM_PARTS(OBJECT_ID('dbo.Person'), ID) AS Rebuilt
+FROM dbo.Person;
+GO
+CREATE PROCEDURE dbo.AddFriend @From int, @To int, @Since int AS
+BEGIN
+    INSERT dbo.Friend VALUES ((SELECT $node_id FROM dbo.Person WHERE ID = @From), (SELECT $node_id FROM dbo.Person WHERE ID = @To), @Since);
+    INSERT dbo.Friend ($from_id, $to_id) SELECT a.$node_id, b.$node_id FROM dbo.Person AS a, dbo.Person AS b WHERE a.ID = @To AND b.ID = @From;
+    SELECT e.$edge_id, e.$from_id, e.$to_id FROM dbo.Friend AS e;
+END;
+GO
+CREATE PROCEDURE dbo.Shortest AS
+BEGIN
+    SELECT p1.Name, STRING_AGG(p2.Name, '->') WITHIN GROUP (GRAPH PATH) AS Path
+    FROM dbo.Person AS p1, dbo.Friend FOR PATH AS f, dbo.Person FOR PATH AS p2
+    WHERE MATCH(SHORTEST_PATH(p1(-(f)->p2)+));
+END;
+GO
+CREATE PROCEDURE dbo.Score AS
+BEGIN
+    DECLARE @model varbinary(max) = (SELECT TOP (1) Model FROM dbo.Models);
+    SELECT d.ID, p.Score FROM PREDICT(MODEL = @model, DATA = dbo.Person AS d) WITH (Score float) AS p;
+END;
+GO

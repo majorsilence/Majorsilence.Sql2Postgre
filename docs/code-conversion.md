@@ -95,8 +95,25 @@ types in full:
   `web.config`/`app.config` (whose SqlClient `providerName` becomes `Npgsql`). The files are
   edited in place, and diagnostics name the setting, never its value. Database projects
   (`.sqlproj`, `.dbproj`) are left as they are (S2P8051).
-- **Reported:** `SqlBulkCopy` (S2P8004), table-valued parameters (S2P8003), `SqlTypes` (S2P8007),
-  and SqlClient-only features (S2P8008).
+- **Classes added to the project.** Where Npgsql has nothing of the same shape, the converter
+  writes a class of its own, in C# or VB, once into the project's folder (the folder of the
+  `.csproj`/`.vbproj`, else the input's root):
+  - `SqlBulkCopy` (S2P8004, Warning) → `PostgresBulkCopy`, the same members over Npgsql's binary
+    COPY;
+  - table-valued parameters (S2P8003, Warning): `SqlDbType.Structured` → `NpgsqlDbType.Unknown`,
+    the value wrapped in `PostgresTableValue.From(…)`, which writes a `DataTable` or data reader as
+    the text of the converted routine's composite array; `TypeName` is removed. With Dapper,
+    `rows.AsTableValuedParameter(…)` (and a `DataTable` in a call's anonymous object) becomes
+    `PostgresDapperTableValue.From(rows)`, a parameter that adds itself the same way;
+  - `SqlDataRecord` and `SqlMetaData` (the rows of an `IEnumerable<SqlDataRecord>`) →
+    `PostgresDataRecord` and `PostgresMetaData`, with the same constructors and setters;
+  - SqlTypes (S2P8007): `SqlString`, `SqlInt32` and the rest are .NET's own and stay. The
+    reader's `GetSql…` getters stay too, served by `PostgresSqlTypes` (extension methods on any
+    data reader); parameter values in a file that uses SqlTypes go through
+    `PostgresSqlTypes.Value(…)`, since Npgsql writes no SqlTypes value; reading `parameter.SqlValue`
+    becomes `PostgresSqlTypes.SqlValue(parameter)`.
+- **Reported:** SqlClient-only features (S2P8008), `GetSqlJson` / `GetSqlVector`, and an
+  `AsTableValuedParameter` call with no receiver (S2P8003, Error).
 
 ## SQL in code
 
@@ -128,8 +145,9 @@ SQL found in these places is translated from T-SQL and written back where it was
     are bigint, which `(int)command.ExecuteScalar()` cannot unbox.
   - `EXEC proc @a, @b` with parameters becomes `CALL proc(a => @a, b => @b)`, or `SELECT * FROM
     f(…)` for a procedure converted to a function (that needs `--source`).
-  - Procedural T-SQL in a command is reported (S2P8012), as are `mssql_compat` helpers the SQL
-    needs (S2P8013).
+  - Procedural T-SQL in a command is reported (S2P8012). `mssql_compat` helpers the SQL needs
+    are reported (S2P8013) and written to `sql2pg-compat.sql` at the output's root, to run once
+    against the database.
 
 ## Stored procedure calls
 
@@ -186,9 +204,23 @@ In files that import `Microsoft.EntityFrameworkCore`:
   `OnModelCreating` names every table, column, key, index and foreign key as the converted
   schema does: lower case, with schemas through the schema map. It also gives `DateTime`
   properties `timestamp without time zone`, the converted type of datetime and datetime2
-  (S2P8041).
+  (S2P8041). An expression-bodied `OnModelCreating` is given a block body.
+- **SQL Server's EF functions** (S2P8042, Warning): `EF.Functions.DateDiffDay(a, b)` and the other
+  `DateDiff…` methods, `IsDate`, `IsNumeric`, `DateFromParts`, `DateTimeFromParts`,
+  `DateTime2FromParts`, `SmallDateTimeFromParts`, `TimeFromParts`, `DateTimeOffsetFromParts`,
+  `AtTimeZone` and `DataLength` become methods of
+  `PostgresEfFunctions`, a class the converter adds to the project, which EF maps to
+  `mssql_compat` helpers and PostgreSQL's `make_date` and `octet_length`, with SQL Server's
+  results. `PostgresEfFunctions.Register(modelBuilder)` is added to `OnModelCreating` (in the
+  DbContext's file, wherever the queries are), and the helpers go to `sql2pg-compat.sql`.
+- **Full-text search** (S2P8042, Warning): `EF.Functions.Contains` and `FreeText` become
+  `EF.Functions.ToTsVector(config, column).Matches(…)` over the converted full-text index, with the
+  index's configuration read from `--source` and the condition read by
+  `PostgresEfFunctions.ContainsQuery` or `FreeTextQuery`. Without a configuration to be known they
+  are reported.
 - **Raw SQL** (`FromSqlRaw`, `FromSql`, `ExecuteSql…`) is translated like other SQL in code.
-- **Reported:** `EF.Functions` methods only SQL Server translates, and temporal tables (S2P8042).
+- **Reported:** other `EF.Functions` methods only SQL Server translates, and temporal tables
+  (S2P8042).
   Migrations made for SQL Server are reported too; regenerate them instead of converting them
   (S2P8043).
 - **Project files.** `Microsoft.EntityFrameworkCore.SqlServer` becomes

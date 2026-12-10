@@ -1,0 +1,48 @@
+using System;
+using System.Data;
+using System.Data.SqlTypes;
+using Npgsql;
+using NpgsqlTypes;
+
+class People
+{
+    private readonly NpgsqlParameter _shared = new NpgsqlParameter();
+
+    public void Copy(NpgsqlConnection connection, SqlString name, SqlInt32 age)
+    {
+        using var read = new NpgsqlCommand("SELECT name, age, born FROM public.person", connection);
+        using var reader = read.ExecuteReader();
+        while (reader.Read())
+        {
+            SqlString n = reader.GetSqlString(0);
+            SqlInt32 a = reader.GetSqlInt32(1);
+            object born = reader.GetSqlValue(2);
+            var json = reader.GetSqlJson(3);
+        }
+
+        using var write = new NpgsqlCommand("INSERT INTO public.person (name, age, note) VALUES (@name, @age, @note)", connection);
+        write.Parameters.AddWithValue("@name", PostgresSqlTypes.Value(name));
+        write.Parameters.Add("@age", NpgsqlDbType.Integer).Value = PostgresSqlTypes.Value(age);
+        write.Parameters.Add(new NpgsqlParameter("@note", PostgresSqlTypes.Value(SqlString.Null)));
+        write.Parameters.Add(new NpgsqlParameter { ParameterName = "@born", Value = PostgresSqlTypes.Value(SqlDateTime.Null) });
+        write.Parameters.AddWithValue("@literal", "text");
+        write.Parameters.AddWithValue("@none", DBNull.Value);
+        var p = write.CreateParameter();
+        p.Value = PostgresSqlTypes.Value(SqlBoolean.True);
+        NpgsqlParameter q = new("@q", NpgsqlDbType.Numeric);
+        q.Value = PostgresSqlTypes.Value(new SqlMoney(1.5m));
+        write.Parameters["@age"].Value = PostgresSqlTypes.Value(a());
+        _shared.Value = PostgresSqlTypes.Value(age);
+        object current = PostgresSqlTypes.SqlValue(q);
+        var other = new Other();
+        other.Value = age;
+        write.ExecuteNonQuery();
+    }
+
+    private static SqlInt32 a() => 1;
+
+    private sealed class Other
+    {
+        public SqlInt32 Value { get; set; }
+    }
+}

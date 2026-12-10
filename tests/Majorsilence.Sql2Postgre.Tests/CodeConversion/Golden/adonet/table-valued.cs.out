@@ -1,0 +1,40 @@
+using System.Collections.Generic;
+using System.Data;
+using Dapper;
+using Npgsql;
+using NpgsqlTypes;
+
+class Orders
+{
+    public void Insert(NpgsqlConnection connection, DataTable orders, DataTable lines, DataTable ids, IDataReader more)
+    {
+        using var command = new NpgsqlCommand("public.insertorders", connection) { CommandType = CommandType.StoredProcedure };
+        // In an initializer, with the type's name.
+        command.Parameters.Add(new NpgsqlParameter("@Orders", NpgsqlDbType.Unknown) { Value = PostgresTableValue.From(orders) });
+        // Add(…).Value.
+        command.Parameters.Add("@Lines", NpgsqlDbType.Unknown).Value = PostgresTableValue.From(lines);
+        // AddWithValue, then the type.
+        var p = command.Parameters.AddWithValue("@Ids", PostgresTableValue.From(ids));
+        p.NpgsqlDbType = NpgsqlDbType.Unknown;
+        // A variable, its value set later.
+        var q = new NpgsqlParameter("@More", NpgsqlDbType.Unknown);
+        q.Value = PostgresTableValue.From(more);
+        command.Parameters.Add(q);
+        command.ExecuteNonQuery();
+    }
+
+    public void Configure(NpgsqlParameter parameter)
+    {
+        parameter.NpgsqlDbType = NpgsqlDbType.Unknown;
+    }
+
+    public IEnumerable<PostgresDataRecord> Records()
+    {
+        var record = new PostgresDataRecord(new PostgresMetaData("Id", NpgsqlDbType.Integer));
+        record.SetInt32(0, 1);
+        yield return record;
+    }
+
+    public void WithDapper(NpgsqlConnection connection, DataTable ids) =>
+        connection.Execute("public.touch", new { Ids = PostgresDapperTableValue.From(ids) }, commandType: CommandType.StoredProcedure);
+}

@@ -25,6 +25,9 @@ public sealed partial class SemanticModel
     private readonly HashSet<ObjectName> _sequences = new(ObjectNameComparer.Instance);
     private readonly Dictionary<ObjectName, TSqlStatement> _moduleTrees = new(ObjectNameComparer.Instance);
     private readonly Dictionary<ObjectName, Module> _modules = new(ObjectNameComparer.Instance);
+    private readonly Dictionary<ObjectName, Module> _dynamicModules = new(ObjectNameComparer.Instance);
+    private readonly HashSet<ObjectName> _conflictingDynamicModules = new(ObjectNameComparer.Instance);
+    private readonly Dictionary<ObjectName, CreateSecurityPolicyStatement> _securityPolicies = new(ObjectNameComparer.Instance);
     private readonly HashSet<ObjectName> _resolvingViews = new(ObjectNameComparer.Instance);
     private readonly List<Diagnostic> _diagnostics = [];
     private readonly List<ObjectDependency> _dependencies = [];
@@ -76,6 +79,79 @@ public sealed partial class SemanticModel
             _moduleTrees[m.Name] = statement;
         }
 
+        // Procedures, functions and triggers that procedures create with dynamic SQL of known text:
+        // callers of them resolve, and DROP TRIGGER finds their tables. They are not converted on
+        // their own (they do not exist until the procedure runs); the dynamic SQL converts them.
+        foreach (var statement in _moduleTrees.Values.ToList())
+        {
+            if (statement is not ProcedureStatementBody { StatementList: { } body })
+                continue;
+            foreach (var (created, text) in Sql.DynamicSqlText.CreatedModules(body.Statements))
+            {
+                if (created is CreateSecurityPolicyStatement policy)
+                {
+                    var policyName = new ObjectName(policy.Name.SchemaIdentifier?.Value ?? DefaultSchema, policy.Name.BaseIdentifier.Value);
+                    _securityPolicies.TryAdd(policyName, policy);
+                    continue;
+                }
+                var written = Sql.DynamicSqlText.CreatedName(created)!;
+                // Dynamic SQL resolves an unqualified name in the caller's default schema.
+                var name = new ObjectName(written.SchemaIdentifier?.Value ?? DefaultSchema, written.BaseIdentifier.Value);
+                if (_dynamicModules.TryGetValue(name, out var known))
+                {
+                    if (!Sql.DynamicSqlText.SameDefinition(known.Definition, text))
+                        _conflictingDynamicModules.Add(name);
+                    continue;
+                }
+                if (_modules.ContainsKey(name))
+                    continue;
+                var kind = created switch
+                {
+                    ProcedureStatementBody => ObjectKind.Procedure,
+                    FunctionStatementBody => ObjectKind.Function,
+                    _ => ObjectKind.Trigger,
+                };
+                var module = new Module(name, kind, text);
+                _dynamicModules[name] = module;
+                _modules[name] = module;
+                _moduleTrees[name] = created;
+            }
+        }
+
+        // Indexes routines create (in the body or in dynamic SQL of known text): their columns
+        // must be indexable. A full-text index on a table that has none is also the table's, so
+        // full-text searches of the table translate.
+        foreach (var statement in _moduleTrees.Values.ToList())
+        {
+            if (statement is not ProcedureStatementBody { StatementList: { } body })
+                continue;
+            var finder = new CreatedIndexFinder();
+            statement.Accept(finder);
+            foreach (var (e, at) in Sql.DynamicSqlText.DynamicExecutes(body.Statements))
+                if (Sql.DynamicSqlText.Constant(e, at) is { } sql
+                    && new TSql160Parser(initialQuotedIdentifiers: true).Parse(new StringReader(sql), out var dynamicErrors) is TSqlScript dynamic
+                    && dynamicErrors.Count == 0)
+                    dynamic.Accept(finder);
+            foreach (var index in finder.Indexes)
+            {
+                var on = new ObjectName(index.OnName.SchemaIdentifier?.Value ?? DefaultSchema, index.OnName.BaseIdentifier.Value);
+                foreach (var column in index.Columns.Select(c => c.Column).Concat(index.IncludeColumns))
+                    if (column.MultiPartIdentifier?.Identifiers is [.., var last])
+                        _routineIndexedColumns.Add($"{on}.{last.Value}");
+            }
+            foreach (var ft in finder.FullText)
+            {
+                var tableName = new ObjectName(ft.OnName.SchemaIdentifier?.Value ?? DefaultSchema, ft.OnName.BaseIdentifier.Value);
+                foreach (var column in ft.FullTextIndexColumns)
+                    _routineIndexedColumns.Add($"{tableName}.{column.Name.Value}");
+                if (_tables.TryGetValue(tableName, out var table) && !table.Indexes.Any(i => i.Type == "fulltext"))
+                    _tables[tableName] = table with
+                    {
+                        Indexes = [.. table.Indexes, FullTextIndexReader.Read(ft, table.Name, table.PrimaryKey, table.Uniques, table.Indexes)],
+                    };
+            }
+        }
+
         // Routine signatures first: a view or function may use a table-valued function.
         foreach (var (name, statement) in _moduleTrees)
             if (statement is FunctionStatementBody or ProcedureStatementBody)
@@ -97,6 +173,32 @@ public sealed partial class SemanticModel
 
     public Table? Table(ObjectName name) => _tables.GetValueOrDefault(name);
 
+    private readonly HashSet<string> _routineIndexedColumns = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Whether a procedure creates an index (ordinary or full-text) on the column.</summary>
+    public bool IsIndexedByRoutine(ObjectName table, string column) => _routineIndexedColumns.Contains($"{table}.{column}");
+
+    private readonly Dictionary<ObjectName, XmlSchemaTypes?> _xmlSchemaTypes = new(ObjectNameComparer.Instance);
+
+    /// <summary>
+    /// The element types of typed xml's schema collection (<c>Person.Survey</c> or <c>DOCUMENT
+    /// Person.Survey</c>, a one-part name in <paramref name="defaultSchema"/>); null when the
+    /// collection is not known or cannot be read.
+    /// </summary>
+    public XmlSchemaTypes? XmlSchemaTypesOf(string collection, string defaultSchema)
+    {
+        string name = collection.StartsWith("DOCUMENT ", StringComparison.Ordinal) ? collection["DOCUMENT ".Length..] : collection;
+        int dot = name.LastIndexOf('.');
+        var key = dot < 0 ? new ObjectName(defaultSchema, name) : new ObjectName(name[..dot], name[(dot + 1)..]);
+        if (!_xmlSchemaTypes.TryGetValue(key, out var types))
+        {
+            var source = Source.XmlSchemaCollections?.FirstOrDefault(x => ObjectNameComparer.Instance.Equals(x.Name, key));
+            types = source is null ? null : XmlSchemaTypes.Read(source.Schemas);
+            _xmlSchemaTypes[key] = types;
+        }
+        return types;
+    }
+
     public RelationInfo? Relation(ObjectName name)
     {
         if (_relations.TryGetValue(name, out var r))
@@ -109,6 +211,20 @@ public sealed partial class SemanticModel
     public RoutineInfo? Routine(ObjectName name) => _routines.GetValueOrDefault(name);
 
     public Module? Module(ObjectName name) => _modules.GetValueOrDefault(name);
+
+    /// <summary>
+    /// A procedure, function or trigger that a procedure of the database creates with dynamic SQL
+    /// (null for a module of the database itself, or when two procedures create it differently).
+    /// </summary>
+    public Module? DynamicModule(ObjectName name) =>
+        _conflictingDynamicModules.Contains(name) ? null : _dynamicModules.GetValueOrDefault(name);
+
+    /// <summary>A security policy a procedure creates with dynamic SQL (its CREATE SECURITY POLICY), or null.</summary>
+    public CreateSecurityPolicyStatement? SecurityPolicy(ObjectName name) => _securityPolicies.GetValueOrDefault(name);
+
+    /// <summary>The modules procedures create with dynamic SQL, in name order.</summary>
+    public IEnumerable<Module> DynamicModules =>
+        _dynamicModules.Values.OrderBy(m => m.Name.ToString(), StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The parsed CREATE statement of a module, or null when it did not parse (or is encrypted).</summary>
     public TSqlStatement? ModuleTree(ObjectName name) => _moduleTrees.GetValueOrDefault(name);
@@ -210,6 +326,7 @@ public sealed partial class SemanticModel
         ParameterlessCall p => p.ParameterlessCallType == ParameterlessCallType.CurrentTimestamp
             ? new SqlServerType("datetime") : new SqlServerType("nvarchar", 128),
         FunctionCall f => Function(f, scope, contextSchema),
+        AtTimeZoneCall => new SqlServerType("datetimeoffset", Scale: 7),
         LeftFunctionCall l => TypeRules.BuiltinReturnType("LEFT", l.Parameters.Select(x => TypeOf(x, scope, contextSchema)).ToList()),
         RightFunctionCall r => TypeRules.BuiltinReturnType("RIGHT", r.Parameters.Select(x => TypeOf(x, scope, contextSchema)).ToList()),
         ScalarSubquery s => OutputColumns(s.QueryExpression, scope, contextSchema).FirstOrDefault()?.Type,
@@ -619,6 +736,16 @@ public sealed partial class SemanticModel
                 found.Add(name);
         }
         return found;
+    }
+
+    private sealed class CreatedIndexFinder : TSqlFragmentVisitor
+    {
+        public List<CreateFullTextIndexStatement> FullText { get; } = [];
+        public List<CreateIndexStatement> Indexes { get; } = [];
+
+        public override void Visit(CreateFullTextIndexStatement node) => FullText.Add(node);
+
+        public override void Visit(CreateIndexStatement node) => Indexes.Add(node);
     }
 
     private sealed class ReferenceCollector : TSqlFragmentVisitor

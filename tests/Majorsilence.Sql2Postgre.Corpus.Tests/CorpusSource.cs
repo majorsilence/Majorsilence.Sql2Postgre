@@ -98,9 +98,56 @@ public static class CorpusSource
                 i++;
             }
         }
-        await using var restore = new SqlCommand(
-            $"RESTORE DATABASE [{database}] FROM DISK = N'{path}' WITH {string.Join(", ", moves)}, REPLACE", conn) { CommandTimeout = 0 };
-        await restore.ExecuteNonQueryAsync();
+        string sql = $"RESTORE DATABASE [{database}] FROM DISK = N'{path}' WITH {string.Join(", ", moves)}, REPLACE";
+        try
+        {
+            await ExecuteAsync(conn, sql);
+        }
+        catch (SqlException ex) when (ex.Errors.Cast<SqlError>().Any(e => e.Number == RecoveryFailed))
+        {
+            await RestoreAgainAsync(master, database, sql, ex.Message.Split('\n')[0]);
+        }
+    }
+
+    /// <summary>
+    /// In CI the second or third backup with memory-optimized tables (WideWorldImporters, its DW,
+    /// the data-load copy) sometimes fails recovery in the 3 GB container. SQL Server's log, written
+    /// to the test output, says why; freeing its caches and restoring again gets past it. SQL Server
+    /// closes the connection the restore failed on, so this opens a new one.
+    /// </summary>
+    private static async Task RestoreAgainAsync(string master, string database, string sql, string reason)
+    {
+        SqlConnection.ClearAllPools();
+        await using var conn = new SqlConnection(master);
+        await conn.OpenAsync();
+        await TestContext.Progress.WriteLineAsync($"Restoring {database} failed recovery ({reason}); SQL Server's log:");
+        try
+        {
+            await using var log = new SqlCommand("EXEC sys.sp_readerrorlog 0, 1", conn) { CommandTimeout = 0 };
+            await using var reader = await log.ExecuteReaderAsync();
+            var lines = new List<string>();
+            while (await reader.ReadAsync())
+                lines.Add($"  {reader.GetDateTime(0):HH:mm:ss} {reader.GetString(2)}");
+            foreach (string line in lines.TakeLast(60))
+                await TestContext.Progress.WriteLineAsync(line);
+        }
+        catch (SqlException ex)
+        {
+            await TestContext.Progress.WriteLineAsync($"  (the log could not be read: {ex.Message})");
+        }
+        await ExecuteAsync(conn, $"IF DB_ID(N'{database}') IS NOT NULL DROP DATABASE [{database}]");
+        await ExecuteAsync(conn, "CHECKPOINT; DBCC DROPCLEANBUFFERS; DBCC FREESYSTEMCACHE('ALL');");
+        await ExecuteAsync(conn, sql);
+        await TestContext.Progress.WriteLineAsync($"Restoring {database} again succeeded.");
+    }
+
+    /// <summary>SQL Server's error 41316: a restore whose recovery failed (internal error code 0x82000007).</summary>
+    private const int RecoveryFailed = 41316;
+
+    private static async Task ExecuteAsync(SqlConnection conn, string sql)
+    {
+        await using var cmd = new SqlCommand(sql, conn) { CommandTimeout = 0 };
+        await cmd.ExecuteNonQueryAsync();
     }
 
     /// <summary>

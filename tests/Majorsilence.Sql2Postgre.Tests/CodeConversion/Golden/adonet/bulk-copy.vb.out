@@ -1,0 +1,17 @@
+Imports System.Data
+Imports Npgsql
+
+Public Class Loader
+    Public Sub Load(connectionString As String, rows As DataTable)
+        Using bulk As New PostgresBulkCopy(connectionString, PostgresBulkCopyOptions.TableLock)
+            bulk.DestinationTableName = "dbo.Item"
+            bulk.ColumnMappings.Add("Name", "Name")
+            AddHandler bulk.SqlRowsCopied, New PostgresRowsCopiedEventHandler(AddressOf OnCopied)
+            bulk.WriteToServer(rows)
+        End Using
+    End Sub
+
+    Private Sub OnCopied(sender As Object, e As PostgresRowsCopiedEventArgs)
+        Console.WriteLine(e.RowsCopied)
+    End Sub
+End Class

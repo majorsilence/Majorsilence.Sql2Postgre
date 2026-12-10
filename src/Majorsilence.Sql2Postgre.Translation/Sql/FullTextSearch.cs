@@ -68,4 +68,39 @@ public static class FullTextSearch
     /// </summary>
     public static PgExpr Vector(string config, PgExpr column, SqlServerType type) =>
         new PgFunctionCall("to_tsvector", [PgLiteral.String(config), type.Name == "xml" ? new PgCast(column, "text") : column]);
+
+    /// <summary>
+    /// The keys of the GIN index a full-text index becomes: <see cref="Vector"/> of each column
+    /// PostgreSQL can index as text. <paramref name="kept"/> says whether the table kept a (mapped)
+    /// column; <paramref name="unmapped"/> hears of what the index leaves out or cannot carry over.
+    /// </summary>
+    public static List<PgIndexKey> GinKeys(Table t, FullTextIndex info, Names.NameMapper names, Func<string, bool> kept, Action<Severity, string> unmapped)
+    {
+        var keys = new List<PgIndexKey>();
+        foreach (var column in info.Columns)
+        {
+            var c = t.Columns.FirstOrDefault(x => x.Name.Equals(column.Name, StringComparison.OrdinalIgnoreCase));
+            string mapped = names.Column(t.Name, column.Name);
+            if (c is null || !kept(mapped))
+            {
+                unmapped(Severity.Warning, $"{t.Name}.{column.Name} is not a column the table kept, so the full-text index leaves it out.");
+                continue;
+            }
+            if (!IsText(c.Type))
+            {
+                unmapped(Severity.Warning, $"{t.Name}.{column.Name} holds {c.Type.Name} documents"
+                    + (column.TypeColumn is null ? "" : $" typed by {column.TypeColumn}")
+                    + ", which SQL Server reads through its filters for each file type; PostgreSQL text search has none, so the full-text index leaves the column out. Extract the text into a column of its own to search it.");
+                continue;
+            }
+            if (Config(column.Language) is null)
+                unmapped(Severity.Warning, $"The full-text language {FullTextLanguages.Name(column.Language!.Value)} of {t.Name}.{column.Name} has no PostgreSQL text search configuration; it is indexed with simple (lower-cased words, no stemming, no stop words).");
+            keys.Add(new PgIndexKey(mapped, Expression: Vector(ColumnConfig(column), new PgColumnRef(mapped), c.Type)));
+        }
+        if (!info.StopList.Equals(FullTextIndex.SystemStopList, StringComparison.OrdinalIgnoreCase))
+            unmapped(Severity.Info, info.StopList.Equals(FullTextIndex.NoStopList, StringComparison.OrdinalIgnoreCase)
+                ? $"The full-text index on {t.Name} has STOPLIST = OFF; PostgreSQL's configuration drops its own stop words, so searches for them match nothing."
+                : $"The full-text index on {t.Name} uses the stoplist {info.StopList}; PostgreSQL's configuration uses its own stop words. A text search dictionary with that list can replace them.");
+        return keys;
+    }
 }

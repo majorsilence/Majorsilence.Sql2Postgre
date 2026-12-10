@@ -106,6 +106,11 @@ public class QueryBothEnginesTests
     [TestCase("SELECT name FROM shop.customer c WHERE c.customer_id = ANY (SELECT customer_id FROM shop.[order] WHERE order_date > '2024-01-31')")]
     [TestCase("SELECT c.name, (SELECT COUNT(*) FROM shop.[order] o WHERE o.customer_id = c.customer_id) AS orders FROM shop.customer c")]
     [TestCase("SELECT order_id, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date) AS rn, SUM(order_id) OVER () AS total FROM shop.[order]")]
+    [TestCase("SELECT product_id, SUM(product_id) OVER w AS total, ROW_NUMBER() OVER (w ORDER BY product_id) AS rn FROM shop.product WINDOW w AS (PARTITION BY parent_id)")]
+    [TestCase("SELECT product_id, LAG(name) OVER byid AS previous, COUNT(*) OVER running AS n FROM shop.product WINDOW byid AS (ORDER BY product_id), running AS (byid ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)")]
+    [TestCase("SELECT TRIM(LEADING N'g' FROM name) AS a, TRIM(TRAILING N'dt' FROM name) AS b, TRIM(BOTH N'rt' FROM name) AS c, TRIM(N'ro' FROM name) AS d FROM shop.product")]
+    [TestCase("SELECT COUNT(*) AS n FROM shop.product TABLESAMPLE (100 PERCENT) REPEATABLE (7)")]
+    [TestCase("SELECT p.product_id FROM shop.product AS p TABLESAMPLE SYSTEM (100 PERCENT)")]
     [TestCase("SELECT v.a, v.b FROM (VALUES (1, N'x'), (2, N'y')) AS v (a, b)")]
     [TestCase("SELECT value FROM STRING_SPLIT(N'a,b,c', ',')")]
     [TestCase("SELECT name FROM shop.customer WITH (NOLOCK) WHERE is_active = 1 OPTION (RECOMPILE)")]
@@ -174,5 +179,23 @@ public class QueryBothEnginesTests
             return Task.CompletedTask;
         }
         return Same(dml);
+    }
+
+    [TestCase("SELECT product_id, LAST_VALUE(parent_id) IGNORE NULLS OVER (ORDER BY product_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS v FROM shop.product")]
+    [TestCase("SELECT product_id, FIRST_VALUE(parent_id) IGNORE NULLS OVER (ORDER BY product_id DESC) AS v FROM shop.product")]
+    [TestCase("SELECT product_id, LAG(parent_id) IGNORE NULLS OVER (ORDER BY product_id) AS v, LEAD(parent_id, 1, 0) IGNORE NULLS OVER (ORDER BY product_id) AS w FROM shop.product")]
+    [TestCase("SELECT product_id, LAG(parent_id) RESPECT NULLS OVER (ORDER BY product_id) AS v FROM shop.product")]
+    [TestCase("SELECT id, v, LEAD(v, 1, 0) IGNORE NULLS OVER (ORDER BY id) AS l1, LEAD(v, 2, 0) IGNORE NULLS OVER (ORDER BY id) AS l2, LAG(v, 1, -1) IGNORE NULLS OVER (ORDER BY id) AS g1, LAG(v, 2, -1) IGNORE NULLS OVER (ORDER BY id) AS g2, LEAD(v, 2) IGNORE NULLS OVER (ORDER BY id) AS l3 FROM (VALUES (1, NULL), (2, 10), (3, NULL), (4, 20), (5, NULL), (6, NULL), (7, 30), (8, NULL)) AS t (id, v)")]
+    [TestCase("SELECT id, k, FIRST_VALUE(v) IGNORE NULLS OVER (PARTITION BY k ORDER BY id) AS f, LAST_VALUE(v) IGNORE NULLS OVER (PARTITION BY k ORDER BY id) AS l, LAG(v, 3, 0) IGNORE NULLS OVER (PARTITION BY k ORDER BY id DESC) AS g FROM (VALUES (1, 1, NULL), (2, 1, 10), (3, 2, NULL), (4, 1, 20), (5, 2, 5), (6, 2, NULL), (7, 1, NULL)) AS t (id, k, v)")]
+    public Task IgnoreNulls(string tsql)
+    {
+        // IGNORE NULLS is new in PostgreSQL 19: before it, it is reported (RESPECT NULLS is the default).
+        if (tsql.Contains("IGNORE", StringComparison.Ordinal) && Engines.TargetVersion < 19)
+        {
+            var ex = Assert.Throws<UntranslatableException>(() => Translate(tsql));
+            Assert.That(ex!.Code, Is.EqualTo(DiagnosticCodes.IgnoreNulls));
+            return Task.CompletedTask;
+        }
+        return Same(tsql);
     }
 }

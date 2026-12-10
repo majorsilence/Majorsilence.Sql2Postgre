@@ -29,7 +29,10 @@ internal static class CatalogQueries
         SELECT t.object_id, SCHEMA_NAME(t.schema_id) AS schema_name, t.name,
                (SELECT SUM(p.rows) FROM sys.partitions p WHERE p.object_id = t.object_id AND p.index_id IN (0, 1)) AS row_count,
                ps.name AS period_start, pe.name AS period_end,
-               OBJECT_SCHEMA_NAME(t.history_table_id) AS history_schema, OBJECT_NAME(t.history_table_id) AS history_name
+               OBJECT_SCHEMA_NAME(t.history_table_id) AS history_schema, OBJECT_NAME(t.history_table_id) AS history_name,
+               CASE WHEN t.history_retention_period > 0
+                    THEN CAST(t.history_retention_period AS nvarchar(10)) + N' ' + t.history_retention_period_unit_desc
+                         + CASE WHEN t.history_retention_period > 1 THEN N'S' ELSE N'' END END AS history_retention
         FROM sys.tables t
         LEFT JOIN sys.periods sp ON sp.object_id = t.object_id
         LEFT JOIN sys.columns ps ON ps.object_id = sp.object_id AND ps.column_id = sp.start_column_id
@@ -49,15 +52,52 @@ internal static class CatalogQueries
                c.is_rowguidcol, c.is_sparse,
                CAST(ic.seed_value AS bigint) AS identity_seed, CAST(ic.increment_value AS bigint) AS identity_increment,
                dc.definition AS default_definition, CASE WHEN dc.is_system_named = 0 THEN dc.name END AS default_name,
-               cc.definition AS computed_definition, cc.is_persisted
+               cc.definition AS computed_definition, cc.is_persisted,
+               c.is_hidden, mc.masking_function, c.encryption_type_desc,
+               CASE WHEN c.is_xml_document = 1 THEN N'DOCUMENT ' ELSE N'' END + SCHEMA_NAME(xsc.schema_id) + N'.' + xsc.name AS xml_schema_collection
         FROM sys.columns c
         JOIN sys.types ut ON ut.user_type_id = c.user_type_id
         LEFT JOIN sys.identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id
         LEFT JOIN sys.default_constraints dc ON dc.parent_object_id = c.object_id AND dc.parent_column_id = c.column_id
         LEFT JOIN sys.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id
+        LEFT JOIN sys.masked_columns mc ON mc.object_id = c.object_id AND mc.column_id = c.column_id AND mc.is_masked = 1
+        LEFT JOIN sys.xml_schema_collections xsc ON xsc.xml_collection_id = c.xml_collection_id AND c.xml_collection_id > 0
         JOIN sys.objects o ON o.object_id = c.object_id
         WHERE (o.type = 'U' AND o.is_ms_shipped = 0) OR o.type = 'TT'
         ORDER BY c.object_id, c.column_id;
+        """;
+
+    // Edge constraints (SQL Server 2019+): each clause's FROM and TO node tables. Older servers
+    // have no sys.edge_constraints, so the query runs only when it is there.
+    public const string EdgeConstraints = """
+        IF OBJECT_ID(N'sys.edge_constraints') IS NOT NULL
+            EXEC sp_executesql N'
+                SELECT ec.parent_object_id AS object_id, ec.object_id AS constraint_id,
+                       CASE WHEN ec.is_system_named = 0 THEN ec.name END AS name, ec.delete_referential_action,
+                       OBJECT_SCHEMA_NAME(c.from_object_id) AS from_schema, OBJECT_NAME(c.from_object_id) AS from_name,
+                       OBJECT_SCHEMA_NAME(c.to_object_id) AS to_schema, OBJECT_NAME(c.to_object_id) AS to_name
+                FROM sys.edge_constraints ec
+                JOIN sys.edge_constraint_clauses c ON c.object_id = ec.object_id
+                WHERE ec.is_ms_shipped = 0
+                ORDER BY ec.parent_object_id, ec.name, c.clause_number';
+        ELSE
+            SELECT CAST(NULL AS int) AS object_id, CAST(NULL AS int) AS constraint_id, CAST(NULL AS sysname) AS name,
+                   CAST(NULL AS tinyint) AS delete_referential_action, CAST(NULL AS sysname) AS from_schema, CAST(NULL AS sysname) AS from_name,
+                   CAST(NULL AS sysname) AS to_schema, CAST(NULL AS sysname) AS to_name
+            WHERE 1 = 0;
+        """;
+
+    public const string FullTextCatalogs = """
+        SELECT name, is_default FROM sys.fulltext_catalogs ORDER BY name;
+        """;
+
+    // The XML schema collections of the database (1 is the built-in sys collection).
+    public const string XmlSchemaCollections = """
+        SELECT SCHEMA_NAME(c.schema_id) AS schema_name, c.name,
+               CAST(XML_SCHEMA_NAMESPACE(SCHEMA_NAME(c.schema_id), c.name) AS nvarchar(max)) AS schemas
+        FROM sys.xml_schema_collections c
+        WHERE c.xml_collection_id > 1
+        ORDER BY schema_name, c.name;
         """;
 
     public const string KeyConstraints = """
@@ -93,8 +133,11 @@ internal static class CatalogQueries
     public const string FullTextIndexes = """
         SELECT fi.object_id, c.name, fic.column_id, fic.language_id, tc.name AS type_column,
                kc.name AS key_column,
-               CASE WHEN fi.stoplist_id IS NULL THEN 'OFF' WHEN fi.stoplist_id = 0 THEN 'SYSTEM' ELSE sl.name END AS stoplist
+               CASE WHEN fi.stoplist_id IS NULL THEN 'OFF' WHEN fi.stoplist_id = 0 THEN 'SYSTEM' ELSE sl.name END AS stoplist,
+               ki.name AS key_index, fc.name AS catalog, fi.change_tracking_state_desc
         FROM sys.fulltext_indexes fi
+        LEFT JOIN sys.indexes ki ON ki.object_id = fi.object_id AND ki.index_id = fi.unique_index_id
+        LEFT JOIN sys.fulltext_catalogs fc ON fc.fulltext_catalog_id = fi.fulltext_catalog_id
         JOIN sys.fulltext_index_columns fic ON fic.object_id = fi.object_id
         JOIN sys.columns c ON c.object_id = fic.object_id AND c.column_id = fic.column_id
         LEFT JOIN sys.columns tc ON tc.object_id = fic.object_id AND tc.column_id = fic.type_column_id

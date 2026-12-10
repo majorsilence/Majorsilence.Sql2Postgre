@@ -1,0 +1,34 @@
+Imports System
+Imports System.Data
+Imports System.Data.SqlTypes
+Imports Microsoft.Data.SqlClient
+
+Public Class People
+    Public Sub Copy(connection As SqlConnection, name As SqlString, age As SqlInt32)
+        Using read As New SqlCommand("SELECT Name, Age FROM dbo.Person", connection)
+            Using reader = read.ExecuteReader()
+                While reader.Read()
+                    Dim n As SqlString = reader.GetSqlString(0)
+                    Dim a As SqlInt32 = reader.GetSqlInt32(1)
+                    Dim values(1) As Object
+                    reader.GetSqlValues(values)
+                End While
+            End Using
+        End Using
+
+        Using write As New SqlCommand("INSERT INTO dbo.Person (Name, Age, Note) VALUES (@name, @age, @note)", connection)
+            write.Parameters.AddWithValue("@name", name)
+            write.Parameters.Add("@age", SqlDbType.Int).Value = age
+            write.Parameters.Add(New SqlParameter("@note", SqlString.Null))
+            write.Parameters.Add(New SqlParameter With {.ParameterName = "@born", .SqlValue = SqlDateTime.Null})
+            write.Parameters.AddWithValue("@none", DBNull.Value)
+            Dim p As New SqlParameter("@flag", SqlDbType.Bit)
+            p.SqlValue = SqlBoolean.True
+            write.Parameters.Add(p)
+            write.Parameters("@age").Value = age
+            Dim current = write.Parameters("@age").SqlValue
+            Dim flag = p.SqlValue
+            write.ExecuteNonQuery()
+        End Using
+    End Sub
+End Class

@@ -7,11 +7,11 @@ class Loader
 {
     public void Load(NpgsqlConnection connection, DataTable rows)
     {
-        using var bulk = new SqlBulkCopy(connection) { DestinationTableName = "dbo.item" };
+        using var bulk = new PostgresBulkCopy(connection) { DestinationTableName = "dbo.item" };
         bulk.WriteToServer(rows);
 
         var command = new NpgsqlCommand("public.import_items", connection) { CommandType = CommandType.StoredProcedure };
-        command.Parameters.Add(new NpgsqlParameter("@items", SqlDbType.Structured) { Value = rows });
+        command.Parameters.Add(new NpgsqlParameter("@items", NpgsqlDbType.Unknown) { Value = PostgresTableValue.From(rows) });
         connection.InfoMessage += (_, e) => System.Console.WriteLine(e.Message);
         using var reader = command.ExecuteReader();
         SqlString name = reader.GetSqlString(0);

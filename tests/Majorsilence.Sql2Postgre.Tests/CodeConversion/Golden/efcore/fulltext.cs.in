@@ -1,0 +1,17 @@
+using System.Linq;
+using Microsoft.EntityFrameworkCore;
+
+public class DocContext : DbContext
+{
+    public DbSet<Doc> Docs => Set<Doc>();
+
+    public int Search(string words, int lcid) =>
+        Docs.Count(d => EF.Functions.Contains(d.Body, "\"apple\" AND \"pie\"", 1033))
+        + Docs.Count(d => !EF.Functions.FreeText(
+            d.Title!, // the heading
+            words,
+            1036))
+        + Docs.Count(d => EF.Functions.Contains(d.Body, words))
+        + Docs.Count(d => EF.Functions.Contains(d.Body, words, lcid))
+        + Docs.Count(d => EF.Functions.Contains(searchCondition: words, propertyReference: d.Body));
+}

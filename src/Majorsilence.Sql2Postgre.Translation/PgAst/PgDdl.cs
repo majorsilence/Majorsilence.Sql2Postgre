@@ -60,6 +60,9 @@ public sealed record PgCreateTrigger(string Name, PgName Table, string Timing, s
     public string? OldTable { get; init; }
 
     public bool ForEachRow { get; init; }
+
+    /// <summary>The function's arguments (TG_ARGV), each written as a string literal.</summary>
+    public IReadOnlyList<string> Arguments { get; init; } = [];
 }
 
 /// <summary><c>TRUNCATE TABLE name [RESTART IDENTITY]</c>.</summary>
@@ -116,6 +119,36 @@ public sealed record PgEnableTrigger(PgName Table, string Trigger, bool Enable) 
 
 /// <summary><c>DROP ROUTINE [IF EXISTS] name</c>: a procedure or a function (sql2pg never overloads a name).</summary>
 public sealed record PgDropRoutine(PgName Name, bool IfExists) : PgStatement;
+
+/// <summary><c>DROP TRIGGER [IF EXISTS] name ON table</c>.</summary>
+public sealed record PgDropTrigger(string Name, PgName Table, bool IfExists) : PgStatement;
+
+/// <summary>
+/// <c>CREATE POLICY name ON table FOR command [USING (…)] [WITH CHECK (…)]</c>: a permissive
+/// row-level security policy for one command (SELECT, INSERT, UPDATE or DELETE).
+/// </summary>
+public sealed record PgCreatePolicy(string Name, PgName Table, string Command, PgExpr? Using, PgExpr? WithCheck) : PgStatement;
+
+/// <summary><c>DROP POLICY [IF EXISTS] name ON table</c>.</summary>
+public sealed record PgDropPolicy(string Name, PgName Table, bool IfExists) : PgStatement;
+
+/// <summary><c>ALTER TABLE table ENABLE | DISABLE | FORCE | NO FORCE ROW LEVEL SECURITY</c>.</summary>
+public sealed record PgRowSecurity(PgName Table, string Action) : PgStatement;
+
+/// <summary><c>ALTER SEQUENCE name RESTART [WITH value]</c>.</summary>
+public sealed record PgRestartSequence(PgName Name, PgExpr? Value) : PgStatement;
+
+/// <summary><c>CREATE ROLE name</c> (a role that cannot log in).</summary>
+public sealed record PgCreateRole(string Name) : PgStatement;
+
+/// <summary><c>DROP ROLE [IF EXISTS] name</c>.</summary>
+public sealed record PgDropRole(string Name, bool IfExists) : PgStatement;
+
+/// <summary><c>GRANT role TO member</c>, or <c>REVOKE role FROM member</c>.</summary>
+public sealed record PgGrantRole(string Role, string Member, bool Revoke) : PgStatement;
+
+/// <summary><c>ALTER ROLE name RENAME TO new_name</c>.</summary>
+public sealed record PgRenameRole(string Name, string NewName) : PgStatement;
 
 /// <summary>
 /// The original T-SQL of something that could not be translated, kept in the output as a block

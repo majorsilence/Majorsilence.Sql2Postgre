@@ -13,9 +13,9 @@ public enum ResultSetStyle { Function, Refcursor }
 public sealed record ConversionOptions
 {
     public const int MinTargetVersion = 15;
-    public const int MaxTargetVersion = 18;
+    public const int MaxTargetVersion = 19;
 
-    /// <summary>The PostgreSQL major version the output is written for (15–18).</summary>
+    /// <summary>The PostgreSQL major version the output is written for (15–19; 18 by default).</summary>
     public int TargetVersion { get; init; } = 18;
 
     public NameStyle NameStyle { get; init; } = NameStyle.Lower;
@@ -95,6 +95,7 @@ public sealed class SortedStringSetConverter : JsonConverter<IReadOnlySet<string
 public static class PermittedExtensions
 {
     public const string Hstore = "hstore";
+    public const string PgAudit = "pgaudit";
     public const string PgCron = "pg_cron";
     public const string PgStatStatements = "pg_stat_statements";
     public const string PgTrgm = "pg_trgm";
@@ -104,5 +105,5 @@ public static class PermittedExtensions
     public const string Vector = "vector";
 
     public static readonly IReadOnlySet<string> All = new SortedSet<string>(StringComparer.Ordinal)
-        { Hstore, PgCron, PgStatStatements, PgTrgm, PgCrypto, PostGis, UuidOssp, Vector };
+        { Hstore, PgAudit, PgCron, PgStatStatements, PgTrgm, PgCrypto, PostGis, UuidOssp, Vector };
 }

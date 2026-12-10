@@ -105,6 +105,7 @@ public static partial class SqlServerScriptReader
         public List<CheckConstraint> Checks { get; } = [];
         public List<TableIndex> Indexes { get; } = [];
         public SystemTimePeriod? Period { get; set; }
+        public GraphTable? Graph { get; set; }
     }
 
     private sealed class ReaderState
@@ -115,6 +116,8 @@ public static partial class SqlServerScriptReader
         private readonly List<Sequence> _sequences = [];
         private readonly Dictionary<ObjectName, UserType> _userTypes = [];
         private readonly List<Module> _modules = [];
+        private readonly List<XmlSchemaCollection> _xmlSchemaCollections = [];
+        private readonly List<FullTextCatalog> _fullTextCatalogs = [];
 
         public void Add(TSqlStatement statement)
         {
@@ -135,6 +138,16 @@ public static partial class SqlServerScriptReader
                     break;
                 case CreateSequenceStatement seq:
                     AddSequence(seq);
+                    break;
+                case CreateFullTextCatalogStatement catalog:
+                    _fullTextCatalogs.RemoveAll(c => c.Name.Equals(catalog.Name.Value, StringComparison.OrdinalIgnoreCase));
+                    if (catalog.IsDefault)
+                        for (int i = 0; i < _fullTextCatalogs.Count; i++)
+                            _fullTextCatalogs[i] = _fullTextCatalogs[i] with { IsDefault = false };
+                    _fullTextCatalogs.Add(new FullTextCatalog(catalog.Name.Value, catalog.IsDefault));
+                    break;
+                case CreateXmlSchemaCollectionStatement { Expression: StringLiteral schemas } xsc:
+                    _xmlSchemaCollections.Add(new XmlSchemaCollection(Track(NameOf(xsc.Name)), schemas.Value));
                     break;
                 case CreateTableStatement ct:
                     AddTable(ct);
@@ -234,9 +247,18 @@ public static partial class SqlServerScriptReader
         private void AddTable(CreateTableStatement ct)
         {
             var table = new TableBuilder(Track(NameOf(ct.SchemaObjectName)));
-            var definition = ct.Definition;
+            // An edge table may have no columns of its own (CREATE TABLE t AS EDGE): no definition.
+            var definition = ct.Definition ?? new TableDefinition();
             var pkColumns = PrimaryKeyColumns(definition);
             int ordinal = 0;
+            // A graph table's pseudo-columns come first, as sys.columns lists them.
+            if (ct.AsNode || ct.AsEdge)
+            {
+                table.Graph = new GraphTable(ct.AsEdge ? GraphKind.Edge : GraphKind.Node, []);
+                GraphColumn[] pseudo = ct.AsEdge ? [GraphColumn.EdgeId, GraphColumn.FromId, GraphColumn.ToId] : [GraphColumn.NodeId];
+                foreach (var g in pseudo)
+                    table.Columns.Add(GraphColumns.Column(g, ++ordinal));
+            }
             foreach (var column in definition.ColumnDefinitions)
             {
                 string columnName = column.ColumnIdentifier.Value;
@@ -255,7 +277,7 @@ public static partial class SqlServerScriptReader
             {
                 var versioning = ct.Options.OfType<SystemVersioningTableOption>().FirstOrDefault(o => o.OptionState == OptionState.On);
                 table.Period = new SystemTimePeriod(period.StartTimeColumn.Value, period.EndTimeColumn.Value,
-                    versioning?.HistoryTable is { } history ? NameOf(history) : null);
+                    versioning?.HistoryTable is { } history ? NameOf(history) : null, Retention(versioning?.RetentionPeriod));
                 if (versioning is not null && versioning.HistoryTable is null)
                     Diagnostics.Add(new Diagnostic(DiagnosticCodes.SystemVersioning, Severity.Warning, table.Name,
                         $"{table.Name} is system-versioned without HISTORY_TABLE: SQL Server names the history table itself, so a script does not have it. Its history is not kept."));
@@ -290,7 +312,7 @@ public static partial class SqlServerScriptReader
                 computed is null ? nullable : true, identity,
                 c.DefaultConstraint is null ? null : TextOf(c.DefaultConstraint.Expression),
                 c.DefaultConstraint?.ConstraintIdentifier?.Value, computed, c.IsRowGuidCol,
-                c.StorageOptions?.SparseOption == SparseColumnOption.Sparse);
+                c.StorageOptions?.SparseOption == SparseColumnOption.Sparse, ColumnFeatureReader.Of(c));
         }
 
         private void AddConstraint(TableBuilder table, ConstraintDefinition constraint, IReadOnlyList<string> columnScope, bool trusted)
@@ -313,6 +335,14 @@ public static partial class SqlServerScriptReader
                     break;
                 case CheckConstraintDefinition ck:
                     table.Checks.Add(new CheckConstraint(name, TextOf(ck.CheckCondition), IsDisabled: false, IsNotTrusted: !trusted));
+                    break;
+                case GraphConnectionConstraintDefinition edge when table.Graph is { IsEdge: true } graph:
+                    table.Graph = graph with
+                    {
+                        Constraints = [.. graph.Constraints, new EdgeConstraint(name,
+                            edge.FromNodeToNodeList.Select(c => new EdgeConnection(NameOf(c.FromNode), NameOf(c.ToNode))).ToList(),
+                            Action(edge.DeleteAction))],
+                    };
                     break;
                 case DefaultConstraintDefinition df when df.Column is not null:
                     int i = table.Columns.FindIndex(c => string.Equals(c.Name, df.Column.Value, StringComparison.OrdinalIgnoreCase));
@@ -341,8 +371,18 @@ public static partial class SqlServerScriptReader
             if (!_tables.TryGetValue(NameOf(set.SchemaObjectName), out var table) || table.Period is null)
                 return;
             foreach (var option in set.Options.OfType<SystemVersioningTableOption>())
-                table.Period = table.Period with { HistoryTable = option.OptionState == OptionState.On && option.HistoryTable is { } h ? NameOf(h) : null };
+                table.Period = table.Period with
+                {
+                    HistoryTable = option.OptionState == OptionState.On && option.HistoryTable is { } h ? NameOf(h) : null,
+                    Retention = option.OptionState == OptionState.On ? Retention(option.RetentionPeriod) : null,
+                };
         }
+
+        /// <summary>HISTORY_RETENTION_PERIOD as the catalog query spells it (<c>6 MONTHS</c>, <c>1 YEAR</c>); null for INFINITE or none.</summary>
+        private static string? Retention(RetentionPeriodDefinition? retention) =>
+            retention is { IsInfinity: false, Duration: { } duration }
+                ? $"{duration.Value} {retention.Units.ToString().ToUpperInvariant().TrimEnd('S')}{(duration.Value == "1" ? "" : "S")}"
+                : null;
 
         /// <summary><c>ALTER TABLE … NOCHECK CONSTRAINT</c> disables a foreign key or check, and SQL Server then no longer trusts it.</summary>
         private void AlterEnforcement(AlterTableConstraintModificationStatement mod)
@@ -394,43 +434,13 @@ public static partial class SqlServerScriptReader
                 table.Indexes.Add(new TableIndex(name, columns.Select(c => new IndexColumn(c)).ToList(), [], false, false, null, type));
         }
 
-        /// <summary>
-        /// A full-text index, named as the catalog reader names it. Its key is the KEY INDEX's single
-        /// column (the primary key's when the name is not one the script gave).
-        /// </summary>
+        /// <summary>A full-text index, named as the catalog reader names it (<see cref="FullTextIndexReader"/>).</summary>
         private void AddFullTextIndex(CreateFullTextIndexStatement ft)
         {
             if (!_tables.TryGetValue(NameOf(ft.OnName), out var table))
                 return;
-            string keyIndex = ft.KeyIndexName.Value;
-            bool Named(string? name) => string.Equals(name, keyIndex, StringComparison.OrdinalIgnoreCase);
-            var keys = Named(table.PrimaryKey?.Name) ? table.PrimaryKey!.Columns
-                : table.Uniques.FirstOrDefault(u => Named(u.Name))?.Columns
-                ?? table.Indexes.FirstOrDefault(i => Named(i.Name))?.Keys
-                ?? table.PrimaryKey?.Columns;
-            var columns = new List<FullTextColumn>();
-            foreach (var c in ft.FullTextIndexColumns)
-            {
-                int? language = null;
-                if (c.LanguageTerm is { } term)
-                {
-                    string written = term.Identifier?.Value ?? TextOf(term.ValueExpression);
-                    language = FullTextLanguages.Parse(written);
-                    if (language is null)
-                        Diagnostics.Add(new Diagnostic(DiagnosticCodes.FullTextSettingUnmapped, Severity.Warning, table.Name,
-                            $"The full-text language {written} of {table.Name}.{c.Name.Value} is not one SQL Server lists; the column is indexed as English."));
-                }
-                columns.Add(new FullTextColumn(c.Name.Value, language, c.TypeColumn?.Value));
-            }
-            var stopList = ft.Options.OfType<StopListFullTextIndexOption>().FirstOrDefault() switch
-            {
-                null => FullTextIndex.SystemStopList,
-                { IsOff: true } => FullTextIndex.NoStopList,
-                { StopListName: { } name } => name.Value,
-                _ => FullTextIndex.SystemStopList,
-            };
-            table.Indexes.Add(new TableIndex($"fulltext_{table.Name.Name}", columns.Select(c => new IndexColumn(c.Name)).ToList(), [], false, false, null,
-                "fulltext", new FullTextIndex(keys is [var key] ? key.Name : null, columns, stopList)));
+            table.Indexes.Add(FullTextIndexReader.Read(ft, table.Name, table.PrimaryKey, table.Uniques, table.Indexes,
+                message => Diagnostics.Add(new Diagnostic(DiagnosticCodes.FullTextSettingUnmapped, Severity.Warning, table.Name, message))));
         }
 
         private void AddModule(SchemaObjectName name, ObjectKind kind, TSqlStatement statement, ObjectName? parent = null) =>
@@ -442,7 +452,7 @@ public static partial class SqlServerScriptReader
             var tables = _tables.Values.Select(t => new Table(t.Name,
                     t.Columns.Select(ResolveAlias).ToList(), t.PrimaryKey, t.Uniques.ToList(),
                     t.ForeignKeys.ToList(), t.Checks.ToList(),
-                    t.Indexes.OrderBy(i => i.Name, StringComparer.Ordinal).ToList(), Period: t.Period))
+                    t.Indexes.OrderBy(i => i.Name, StringComparer.Ordinal).ToList(), Period: t.Period, Graph: t.Graph))
                 .OrderBy(t => t.Name.Schema, StringComparer.Ordinal).ThenBy(t => t.Name.Name, StringComparer.Ordinal)
                 .ToList();
             var userTypes = _userTypes.Values.Select(u => u with { TableColumns = u.TableColumns.Select(ResolveAlias).ToList() })
@@ -451,7 +461,7 @@ public static partial class SqlServerScriptReader
                 _sequences.OrderBy(s => s.Name.Schema, StringComparer.Ordinal).ThenBy(s => s.Name.Name, StringComparer.Ordinal).ToList(),
                 userTypes,
                 _modules.OrderBy(m => m.Name.Schema, StringComparer.Ordinal).ThenBy(m => m.Name.Name, StringComparer.Ordinal).ToList(),
-                []);
+                [], XmlSchemaCollections: _xmlSchemaCollections.ToList(), FullTextCatalogs: _fullTextCatalogs.ToList());
             return new SourceReadResult(db, Diagnostics);
         }
 
@@ -471,7 +481,14 @@ public static partial class SqlServerScriptReader
     private static IndexColumn IndexColumnOf(ColumnWithSortOrder c) =>
         new(ColumnName(c.Column), c.SortOrder == SortOrder.Descending);
 
-    private static string ColumnName(ColumnReferenceExpression c) => c.MultiPartIdentifier.Identifiers[^1].Value;
+    private static string ColumnName(ColumnReferenceExpression c) => c.ColumnType switch
+    {
+        ColumnType.PseudoColumnGraphNodeId => GraphColumns.Name(GraphColumn.NodeId),
+        ColumnType.PseudoColumnGraphEdgeId => GraphColumns.Name(GraphColumn.EdgeId),
+        ColumnType.PseudoColumnGraphFromId => GraphColumns.Name(GraphColumn.FromId),
+        ColumnType.PseudoColumnGraphToId => GraphColumns.Name(GraphColumn.ToId),
+        _ => c.MultiPartIdentifier.Identifiers[^1].Value,
+    };
 
     private static ReferentialAction Action(DeleteUpdateAction action) => action switch
     {

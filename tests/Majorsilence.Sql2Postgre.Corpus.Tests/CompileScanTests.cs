@@ -70,6 +70,29 @@ public class CompileScanTests
     }
 
     /// <summary>
+    /// WideWorldImporters migrated with <c>pgaudit</c> into a PostgreSQL that has it loaded: its two
+    /// auditing procedures convert (they are Manual without it), and nothing else is.
+    /// </summary>
+    [Test]
+    public async Task MigratesWithPgAudit()
+    {
+        var entry = CorpusEntry.All.Single(e => e.Database == "WideWorldImporters");
+        var options = CorpusMigration.DefaultOptions with { Extensions = new HashSet<string> { PermittedExtensions.PgAudit } };
+        await using var target = await PostgresDatabase.CreateAsync("wwi_audit", (await Engines.PgAuditAsync()).GetConnectionString());
+        var migrated = await CorpusMigration.MigrateAsync(entry, options, target.ConnectionString);
+        var result = Summarize(migrated);
+        Record(result, "-pgaudit");
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.ApplyFailures, Is.Empty, "objects that are not Manual must apply");
+            Assert.That(result.CopyFailures, Is.Empty, "every table must copy");
+            Assert.That(result.VerifyFailures, Is.Empty, "every table must verify");
+            Assert.That(result.DiagnosticsByCode.Keys, Has.None.StartsWith(DiagnosticCodes.InternalError), "no internal errors (S2P9001)");
+            Assert.That(migrated.Conversion.Objects.Where(o => o.Status == ObjectStatus.Manual).Select(o => o.TargetName), Is.Empty);
+        });
+    }
+
+    /// <summary>
     /// A deliberately wrong mapping (an identity column typed as date) must be reported. If this
     /// passes silently the scan cannot see failures and its zeros mean nothing.
     /// </summary>

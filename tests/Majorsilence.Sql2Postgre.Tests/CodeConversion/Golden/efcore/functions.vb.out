@@ -1,0 +1,51 @@
+Imports System
+Imports System.Linq
+Imports Microsoft.EntityFrameworkCore
+
+Public Class ShopContext
+    Inherits DbContext
+
+    Public ReadOnly Property Orders As DbSet(Of Order)
+        Get
+            Return [Set](Of Order)()
+        End Get
+    End Property
+
+    Protected Overrides Sub OnModelCreating(modelBuilder As ModelBuilder)
+        modelBuilder.Entity(Of Order)().ToTable("Order", "dbo")
+        PostgresEfFunctions.Register(modelBuilder)
+        ' sql2pg: name tables, columns, keys, indexes and foreign keys as the converted schema does.
+        For Each entity In modelBuilder.Model.GetEntityTypes()
+            If entity.GetTableName() IsNot Nothing Then entity.SetTableName(entity.GetTableName().ToLowerInvariant())
+            If entity.GetSchema() IsNot Nothing Then entity.SetSchema(If(entity.GetSchema().ToLowerInvariant() = "dbo", "public", entity.GetSchema().ToLowerInvariant()))
+            For Each [property] In entity.GetProperties()
+                [property].SetColumnName([property].GetColumnName().ToLowerInvariant())
+                ' datetime and datetime2 are converted to timestamp (without time zone); Npgsql's default for DateTime is timestamptz.
+                If ([property].ClrType Is GetType(Date) OrElse [property].ClrType Is GetType(Date?)) AndAlso [property].FindAnnotation("Relational:ColumnType") Is Nothing Then
+                    [property].SetColumnType("timestamp without time zone")
+                End If
+            Next
+            For Each key In entity.GetKeys()
+                key.SetName(key.GetName()?.ToLowerInvariant())
+            Next
+            For Each foreignKey In entity.GetForeignKeys()
+                foreignKey.SetConstraintName(foreignKey.GetConstraintName()?.ToLowerInvariant())
+            Next
+            For Each index In entity.GetIndexes()
+                index.SetDatabaseName(index.GetDatabaseName()?.ToLowerInvariant())
+            Next
+        Next
+    End Sub
+End Class
+
+Public Class Order
+    Public Property Id As Integer
+    Public Property Placed As DateTime
+    Public Property Code As String
+End Class
+
+Public Module Reports
+    Public Function Late(db As ShopContext) As Integer
+        Return db.Orders.Count(Function(o) PostgresEfFunctions.DateDiff("hour", o.Placed, DateTime.Now) > 48 AndAlso Not (PostgresEfFunctions.IsNumeric(o.Code) = 1))
+    End Function
+End Module

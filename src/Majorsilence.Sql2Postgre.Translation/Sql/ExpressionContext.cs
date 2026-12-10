@@ -56,16 +56,31 @@ public sealed class ExpressionContext
     /// </summary>
     public Func<string, string, PgExpr>? ReturningColumn { get; init; }
 
-    public ExpressionContext With(Scope scope) =>
+    /// <summary>The query's SHORTEST_PATH searches (WP 4.36); null outside such a query.</summary>
+    public GraphPaths? Paths { get; init; }
+
+    /// <summary>Inside a search, where its FOR PATH tables are read (elsewhere only the GRAPH PATH aggregates read them).</summary>
+    public bool InPath { get; init; }
+
+    public ExpressionContext WithPaths(GraphPaths paths) => Copy(Scope, paths, InPath);
+
+    public ExpressionContext InsidePath() => Copy(Scope, Paths, true);
+
+    private ExpressionContext Copy(Scope scope, GraphPaths? paths, bool inPath) =>
         new(scope, Schema, Owner, Diagnostics, Extensions, CompatFunctions)
         {
             QualifyColumns = QualifyColumns, RequireImmutable = RequireImmutable, InsideJson = InsideJson, ReturningColumn = ReturningColumn,
+            Paths = paths, InPath = inPath,
         };
+
+    public ExpressionContext With(Scope scope) =>
+        Copy(scope, Paths, InPath);
 
     public ExpressionContext WithInsideJson() =>
         new(Scope, Schema, Owner, Diagnostics, Extensions, CompatFunctions)
         {
             QualifyColumns = QualifyColumns, RequireImmutable = RequireImmutable, InsideJson = true, ReturningColumn = ReturningColumn,
+            Paths = Paths, InPath = InPath,
         };
 
     public ExpressionContext WithReturning(Scope scope, Func<string, string, PgExpr> column) =>

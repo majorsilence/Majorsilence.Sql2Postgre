@@ -170,11 +170,27 @@ public sealed partial class ExpressionTranslator
         }
     }
 
-    /// <summary>A property (<c>Lat</c>, <c>Long</c>, <c>STX</c>, <c>STY</c>, <c>Z</c>, <c>M</c>, <c>STSrid</c>).</summary>
+    /// <summary>
+    /// A property (<c>Lat</c>, <c>Long</c>, <c>STX</c>, <c>STY</c>, <c>Z</c>, <c>M</c>, <c>STSrid</c>).
+    /// Without PostGIS the column holds the WKB SQL Server's <c>STAsBinary()</c> wrote, which has a
+    /// point's x and y (a geography's longitude and latitude) but not its Z, M or SRID.
+    /// </summary>
     private PgExpr SpatialProperty(SpatialCall call, TSqlFragment source, ExpressionContext c)
     {
         if (!options.AllowsExtension(PermittedExtensions.PostGis))
-            throw Untranslatable(source, "a spatial property", DiagnosticCodes.SpatialMethod);
+        {
+            int axis = call.Method switch
+            {
+                "long" when call.IsGeography => 0,
+                "lat" when call.IsGeography => 1,
+                "stx" when !call.IsGeography => 0,
+                "sty" when !call.IsGeography => 1,
+                "lat" or "long" or "stx" or "sty" => throw Untranslatable(source, $"{call.Method} on {call.Type}", DiagnosticCodes.SpatialMethod),
+                _ => throw Untranslatable(source, $"the spatial property {call.Method} without postgis (the WKB a column holds then has no Z, M or SRID)",
+                    DiagnosticCodes.SpatialMethod),
+            };
+            return CompatIn("wkb_point", "wkb_point_coord", [Scalar(call.Target!, c), new PgLiteral(axis.ToString(System.Globalization.CultureInfo.InvariantCulture))], c, source);
+        }
         c.Extensions.Add(PermittedExtensions.PostGis);
         return SpatialPropertyValue(call, Scalar(call.Target!, c), source)
             ?? throw Untranslatable(source, "this spatial property", DiagnosticCodes.SpatialMethod);

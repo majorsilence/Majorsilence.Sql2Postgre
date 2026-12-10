@@ -1,0 +1,244 @@
+' Added by sql2pg code: System.Data.SqlTypes with Npgsql.
+' SqlString, SqlInt32 and the other SqlTypes are .NET's own and keep working. What was SqlClient's:
+' - SqlDataReader's GetSql... getters: these extension methods give any data reader the same
+'   getters, so reader.GetSqlString(0) works unchanged on an NpgsqlDataReader.
+' - Sending a SqlTypes value as a parameter: Npgsql writes none, so the converter wrapped
+'   parameter values in PostgresSqlTypes.Value, which gives the plain value SqlClient sends.
+' Differences from SqlClient:
+' - Reading parameter.SqlValue becomes PostgresSqlTypes.SqlValue(parameter): the SqlTypes value for
+'   the parameter's value (a converted money is a SqlDecimal, not a SqlMoney).
+' - A SqlString has the default culture and compare options, not the column's collation.
+' - A SqlDecimal has the value's precision and scale, not the column's.
+' - GetSqlValue picks the type from the PostgreSQL column: a converted tinyint (smallint) gives
+'   SqlInt16, a converted money (numeric(19,4)) SqlDecimal; timestamp(3) and timestamp(0), the
+'   converted datetime and smalldatetime, give SqlDateTime, other timestamps DateTime.
+Option Strict On
+Imports System
+Imports System.Data
+Imports System.Data.Common
+Imports System.Data.SqlTypes
+Imports System.Globalization
+Imports System.IO
+Imports System.Runtime.CompilerServices
+Imports System.Xml
+
+Public Module PostgresSqlTypes
+    <Extension>
+    Public Function GetSqlString(record As IDataRecord, i As Integer) As SqlString
+        Return If(record.IsDBNull(i), SqlString.Null, New SqlString(record.GetString(i)))
+    End Function
+
+    <Extension>
+    Public Function GetSqlInt16(record As IDataRecord, i As Integer) As SqlInt16
+        Return If(record.IsDBNull(i), SqlInt16.Null, New SqlInt16(Convert.ToInt16(record.GetValue(i), CultureInfo.InvariantCulture)))
+    End Function
+
+    <Extension>
+    Public Function GetSqlInt32(record As IDataRecord, i As Integer) As SqlInt32
+        Return If(record.IsDBNull(i), SqlInt32.Null, New SqlInt32(Convert.ToInt32(record.GetValue(i), CultureInfo.InvariantCulture)))
+    End Function
+
+    <Extension>
+    Public Function GetSqlInt64(record As IDataRecord, i As Integer) As SqlInt64
+        Return If(record.IsDBNull(i), SqlInt64.Null, New SqlInt64(Convert.ToInt64(record.GetValue(i), CultureInfo.InvariantCulture)))
+    End Function
+
+    <Extension>
+    Public Function GetSqlByte(record As IDataRecord, i As Integer) As SqlByte
+        Return If(record.IsDBNull(i), SqlByte.Null, New SqlByte(Convert.ToByte(record.GetValue(i), CultureInfo.InvariantCulture)))
+    End Function
+
+    <Extension>
+    Public Function GetSqlBoolean(record As IDataRecord, i As Integer) As SqlBoolean
+        Return If(record.IsDBNull(i), SqlBoolean.Null, New SqlBoolean(record.GetBoolean(i)))
+    End Function
+
+    <Extension>
+    Public Function GetSqlDecimal(record As IDataRecord, i As Integer) As SqlDecimal
+        Return If(record.IsDBNull(i), SqlDecimal.Null, New SqlDecimal(record.GetDecimal(i)))
+    End Function
+
+    <Extension>
+    Public Function GetSqlMoney(record As IDataRecord, i As Integer) As SqlMoney
+        Return If(record.IsDBNull(i), SqlMoney.Null, New SqlMoney(record.GetDecimal(i)))
+    End Function
+
+    <Extension>
+    Public Function GetSqlDouble(record As IDataRecord, i As Integer) As SqlDouble
+        Return If(record.IsDBNull(i), SqlDouble.Null, New SqlDouble(Convert.ToDouble(record.GetValue(i), CultureInfo.InvariantCulture)))
+    End Function
+
+    <Extension>
+    Public Function GetSqlSingle(record As IDataRecord, i As Integer) As SqlSingle
+        Return If(record.IsDBNull(i), SqlSingle.Null, New SqlSingle(Convert.ToSingle(record.GetValue(i), CultureInfo.InvariantCulture)))
+    End Function
+
+    <Extension>
+    Public Function GetSqlDateTime(record As IDataRecord, i As Integer) As SqlDateTime
+        Return If(record.IsDBNull(i), SqlDateTime.Null, New SqlDateTime(record.GetDateTime(i)))
+    End Function
+
+    <Extension>
+    Public Function GetSqlGuid(record As IDataRecord, i As Integer) As SqlGuid
+        Return If(record.IsDBNull(i), SqlGuid.Null, New SqlGuid(record.GetGuid(i)))
+    End Function
+
+    <Extension>
+    Public Function GetSqlBinary(record As IDataRecord, i As Integer) As SqlBinary
+        Return If(record.IsDBNull(i), SqlBinary.Null, New SqlBinary(CType(record.GetValue(i), Byte())))
+    End Function
+
+    <Extension>
+    Public Function GetSqlBytes(record As IDataRecord, i As Integer) As SqlBytes
+        Return If(record.IsDBNull(i), SqlBytes.Null, New SqlBytes(CType(record.GetValue(i), Byte())))
+    End Function
+
+    <Extension>
+    Public Function GetSqlChars(record As IDataRecord, i As Integer) As SqlChars
+        Return If(record.IsDBNull(i), SqlChars.Null, New SqlChars(record.GetString(i).ToCharArray()))
+    End Function
+
+    <Extension>
+    Public Function GetSqlXml(record As IDataRecord, i As Integer) As SqlXml
+        Return If(record.IsDBNull(i), SqlXml.Null, XmlValue(record.GetString(i)))
+    End Function
+
+    ''' <summary>The column's value as a SqlTypes value, or as the plain value where SqlClient gives one (date, time, timestamptz).</summary>
+    <Extension>
+    Public Function GetSqlValue(record As IDataRecord, i As Integer) As Object
+        Dim type As Type = record.GetFieldType(i)
+        Dim name As String = record.GetDataTypeName(i)
+        Dim isNull As Boolean = record.IsDBNull(i)
+        If type Is GetType(String) Then
+            If name = "xml" Then Return If(isNull, SqlXml.Null, XmlValue(record.GetString(i)))
+            Return record.GetSqlString(i)
+        End If
+        If type Is GetType(Char) Then Return If(isNull, SqlString.Null, New SqlString(record.GetValue(i).ToString()))
+        If type Is GetType(Short) Then Return record.GetSqlInt16(i)
+        If type Is GetType(Integer) Then Return record.GetSqlInt32(i)
+        If type Is GetType(Long) Then Return record.GetSqlInt64(i)
+        If type Is GetType(Byte) Then Return record.GetSqlByte(i)
+        If type Is GetType(Boolean) Then Return record.GetSqlBoolean(i)
+        If type Is GetType(Decimal) Then Return record.GetSqlDecimal(i)
+        If type Is GetType(Double) Then Return record.GetSqlDouble(i)
+        If type Is GetType(Single) Then Return record.GetSqlSingle(i)
+        If type Is GetType(Guid) Then Return record.GetSqlGuid(i)
+        If type Is GetType(Byte()) Then Return record.GetSqlBinary(i)
+        If type Is GetType(DateTime) AndAlso (name = "timestamp(3) without time zone" OrElse name = "timestamp(0) without time zone") Then
+            If isNull Then Return SqlDateTime.Null
+            Dim moment As DateTime = record.GetDateTime(i)
+            If moment >= SqlDateTime.MinValue.Value AndAlso moment <= SqlDateTime.MaxValue.Value Then Return New SqlDateTime(moment)
+            Return moment
+        End If
+        ' Npgsql reads date and time as DateOnly and TimeOnly; SqlClient gives DateTime and TimeSpan.
+        If type.FullName = "System.DateOnly" Then
+            If isNull Then Return DBNull.Value
+            Return record.GetDateTime(i)
+        End If
+        Dim reader = TryCast(record, DbDataReader)
+        If type.FullName = "System.TimeOnly" AndAlso reader IsNot Nothing Then
+            If isNull Then Return DBNull.Value
+            Return reader.GetFieldValue(Of TimeSpan)(i)
+        End If
+        Return record.GetValue(i)
+    End Function
+
+    ''' <summary>The row's values as GetSqlValue gives them; the number of values written.</summary>
+    <Extension>
+    Public Function GetSqlValues(record As IDataRecord, values As Object()) As Integer
+        If values Is Nothing Then Throw New ArgumentNullException(NameOf(values))
+        Dim count As Integer = Math.Min(values.Length, record.FieldCount)
+        For i As Integer = 0 To count - 1
+            values(i) = record.GetSqlValue(i)
+        Next
+        Return count
+    End Function
+
+    ''' <summary>
+    ''' A parameter value as SqlClient sends it: a SqlTypes value's plain value, or DBNull.Value for
+    ''' its Null; anything else unchanged.
+    ''' </summary>
+    Public Function Value(x As Object) As Object
+        Dim n = TryCast(x, INullable)
+        If n Is Nothing Then Return x
+        If n.IsNull Then Return DBNull.Value
+        If TypeOf x Is SqlString Then Return DirectCast(x, SqlString).Value
+        If TypeOf x Is SqlInt16 Then Return DirectCast(x, SqlInt16).Value
+        If TypeOf x Is SqlInt32 Then Return DirectCast(x, SqlInt32).Value
+        If TypeOf x Is SqlInt64 Then Return DirectCast(x, SqlInt64).Value
+        If TypeOf x Is SqlByte Then Return CShort(DirectCast(x, SqlByte).Value)
+        If TypeOf x Is SqlBoolean Then Return DirectCast(x, SqlBoolean).Value
+        If TypeOf x Is SqlDecimal Then Return DirectCast(x, SqlDecimal).Value
+        If TypeOf x Is SqlMoney Then Return DirectCast(x, SqlMoney).Value
+        If TypeOf x Is SqlDouble Then Return DirectCast(x, SqlDouble).Value
+        If TypeOf x Is SqlSingle Then Return DirectCast(x, SqlSingle).Value
+        If TypeOf x Is SqlDateTime Then Return DirectCast(x, SqlDateTime).Value
+        If TypeOf x Is SqlGuid Then Return DirectCast(x, SqlGuid).Value
+        If TypeOf x Is SqlBinary Then Return DirectCast(x, SqlBinary).Value
+        If TypeOf x Is SqlBytes Then Return DirectCast(x, SqlBytes).Value
+        If TypeOf x Is SqlChars Then Return New String(DirectCast(x, SqlChars).Value)
+        If TypeOf x Is SqlXml Then Return DirectCast(x, SqlXml).Value
+        Return x
+    End Function
+
+    ''' <summary>
+    ''' A parameter's value as the SqlTypes value SqlParameter.SqlValue gives: from the value's type
+    ''' (Integer → SqlInt32, DateTime → SqlDateTime where it fits), a NULL from the parameter's DbType.
+    ''' </summary>
+    Public Function SqlValue(parameter As DbParameter) As Object
+        Dim value As Object = parameter.Value
+        If value Is Nothing OrElse TypeOf value Is DBNull Then
+            Select Case parameter.DbType
+                Case DbType.Int16
+                    Return SqlInt16.Null
+                Case DbType.Int32
+                    Return SqlInt32.Null
+                Case DbType.Int64
+                    Return SqlInt64.Null
+                Case DbType.Byte
+                    Return SqlByte.Null
+                Case DbType.Boolean
+                    Return SqlBoolean.Null
+                Case DbType.Decimal, DbType.VarNumeric
+                    Return SqlDecimal.Null
+                Case DbType.Currency
+                    Return SqlMoney.Null
+                Case DbType.Double
+                    Return SqlDouble.Null
+                Case DbType.Single
+                    Return SqlSingle.Null
+                Case DbType.DateTime, DbType.DateTime2, DbType.Date
+                    Return SqlDateTime.Null
+                Case DbType.Guid
+                    Return SqlGuid.Null
+                Case DbType.Binary
+                    Return SqlBinary.Null
+                Case DbType.Xml
+                    Return SqlXml.Null
+                Case Else
+                    Return SqlString.Null
+            End Select
+        End If
+        If TypeOf value Is String Then Return New SqlString(DirectCast(value, String))
+        If TypeOf value Is Short Then Return New SqlInt16(DirectCast(value, Short))
+        If TypeOf value Is Integer Then Return New SqlInt32(DirectCast(value, Integer))
+        If TypeOf value Is Long Then Return New SqlInt64(DirectCast(value, Long))
+        If TypeOf value Is Byte Then Return New SqlByte(DirectCast(value, Byte))
+        If TypeOf value Is Boolean Then Return New SqlBoolean(DirectCast(value, Boolean))
+        If TypeOf value Is Decimal Then Return New SqlDecimal(DirectCast(value, Decimal))
+        If TypeOf value Is Double Then Return New SqlDouble(DirectCast(value, Double))
+        If TypeOf value Is Single Then Return New SqlSingle(DirectCast(value, Single))
+        If TypeOf value Is DateTime Then
+            Dim moment = DirectCast(value, DateTime)
+            If moment >= SqlDateTime.MinValue.Value AndAlso moment <= SqlDateTime.MaxValue.Value Then Return New SqlDateTime(moment)
+            Return moment
+        End If
+        If TypeOf value Is Guid Then Return New SqlGuid(DirectCast(value, Guid))
+        If TypeOf value Is Byte() Then Return New SqlBinary(DirectCast(value, Byte()))
+        Return value
+    End Function
+
+    Private Function XmlValue(text As String) As SqlXml
+        Return New SqlXml(XmlReader.Create(New StringReader(text), New XmlReaderSettings With {.ConformanceLevel = ConformanceLevel.Fragment}))
+    End Function
+End Module

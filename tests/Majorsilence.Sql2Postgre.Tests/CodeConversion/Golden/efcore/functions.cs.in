@@ -1,0 +1,41 @@
+using System;
+using System.Linq;
+using Microsoft.EntityFrameworkCore;
+
+public sealed class Order
+{
+    public int Id { get; set; }
+    public DateTime Placed { get; set; }
+    public DateTime? Shipped { get; set; }
+    public string Code { get; set; } = "";
+}
+
+public sealed class ShopContext : DbContext
+{
+    public DbSet<Order> Orders => Set<Order>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+        modelBuilder.Entity<Order>().ToTable("Order", "dbo");
+}
+
+public static class Reports
+{
+    public static object Run(ShopContext db) =>
+        db.Orders
+            .Where(o => EF.Functions.DateDiffDay(o.Placed, o.Shipped) > 2 && !EF.Functions.IsDate(o.Code))
+            .Select(o => new
+            {
+                Months = EF.Functions.DateDiffMonth(o.Placed, DateTime.Now),
+                Numeric = EF.Functions.IsNumeric(o.Code),
+                Start = EF.Functions.DateFromParts(o.Placed.Year, 1, 1),
+                Nanos = EF.Functions.DateDiffNanosecond(o.Placed, o.Shipped),
+                Bytes = EF.Functions.DataLength(o.Code),
+                Built = EF.Functions.DateTimeFromParts(2024, 1, 2, 3, 4, 5, 6),
+                Built2 = EF.Functions.DateTime2FromParts(2024, 1, 2, 3, 4, 5, 6, 3),
+                Small = EF.Functions.SmallDateTimeFromParts(2024, 1, 2, 3, 4),
+                Clock = EF.Functions.TimeFromParts(1, 2, 3, 4, 3),
+                Offset = EF.Functions.DateTimeOffsetFromParts(2024, 1, 2, 3, 4, 5, 6, 1, 0, 3),
+                Zone = EF.Functions.AtTimeZone(o.Placed, "UTC"),
+            })
+            .ToList();
+}

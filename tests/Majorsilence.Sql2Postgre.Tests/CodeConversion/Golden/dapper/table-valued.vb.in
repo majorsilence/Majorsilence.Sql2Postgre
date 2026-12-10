@@ -1,0 +1,15 @@
+Imports System.Data
+Imports Dapper
+Imports Microsoft.Data.SqlClient
+
+Public Class Items
+    Public Function Add(connection As SqlConnection, items As DataTable) As Integer
+        connection.Execute("dbo.AddItems", New With {.Items = items.AsTableValuedParameter("dbo.ItemList")}, commandType:=CommandType.StoredProcedure)
+        Dim ids As New DataTable()
+        connection.Execute("dbo.AddItems", New With {.Items = ids}, commandType:=CommandType.StoredProcedure)
+        Dim parameters As New DynamicParameters()
+        parameters.Add("Items", ids.AsTableValuedParameter())
+        connection.Execute("dbo.AddItems", New With {.Items = SqlMapper.AsTableValuedParameter(items, "dbo.ItemList")}, commandType:=CommandType.StoredProcedure)
+        Return connection.QuerySingle(Of Integer)("SELECT COUNT(*) FROM dbo.ItemsFor(@Ids)", New With {.Ids = ids.AsTableValuedParameter()})
+    End Function
+End Class

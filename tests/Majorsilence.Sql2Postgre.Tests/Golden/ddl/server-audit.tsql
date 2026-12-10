@@ -1,0 +1,66 @@
+CREATE SCHEMA Sales;
+GO
+CREATE TABLE Sales.Ledger (Id int NOT NULL CONSTRAINT PK_Ledger PRIMARY KEY, Amount money NOT NULL);
+GO
+CREATE TABLE Sales.Notes (Id int NOT NULL CONSTRAINT PK_Notes PRIMARY KEY, Note nvarchar(100) NULL);
+GO
+CREATE PROCEDURE dbo.ApplyAuditing AS
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM sys.server_audits WHERE name = N'Shop_Audit')
+    BEGIN
+        DECLARE @SQL nvarchar(max) = N'
+USE master;
+CREATE SERVER AUDIT [Shop_Audit] TO APPLICATION_LOG WITH (QUEUE_DELAY = 1000, ON_FAILURE = CONTINUE);';
+        EXECUTE (@SQL);
+    END;
+    IF NOT EXISTS (SELECT 1 FROM sys.server_audit_specifications WHERE name = N'Shop_Server')
+    BEGIN
+        SET @SQL = N'
+USE master;
+CREATE SERVER AUDIT SPECIFICATION [Shop_Server] FOR SERVER AUDIT [Shop_Audit]
+ADD (AUDIT_CHANGE_GROUP),
+ADD (DATABASE_CHANGE_GROUP),
+ADD (DATABASE_ROLE_MEMBER_CHANGE_GROUP),
+ADD (FAILED_LOGIN_GROUP);';
+        EXECUTE (@SQL);
+    END;
+    IF NOT EXISTS (SELECT 1 FROM sys.database_audit_specifications WHERE name = N'Shop_Database')
+    BEGIN
+        SET @SQL = N'
+CREATE DATABASE AUDIT SPECIFICATION [Shop_Database] FOR SERVER AUDIT [Shop_Audit]
+ADD (SCHEMA_OBJECT_CHANGE_GROUP),
+ADD (SELECT ON OBJECT::[Sales].[Ledger] BY [public]),
+ADD (INSERT, UPDATE, DELETE ON OBJECT::Sales.Ledger BY [dbo]),
+ADD (SELECT ON SCHEMA::Sales BY [public]),
+ADD (EXECUTE ON DATABASE::Shop BY [public]),
+ADD (REFERENCES ON OBJECT::Sales.Ledger BY [public]);';
+        EXECUTE (@SQL);
+    END;
+END;
+GO
+CREATE PROCEDURE dbo.RemoveAuditing AS
+BEGIN
+    IF EXISTS (SELECT 1 FROM sys.database_audit_specifications WHERE name = N'Shop_Database')
+        EXECUTE (N'DROP DATABASE AUDIT SPECIFICATION Shop_Database;');
+    IF EXISTS (SELECT 1 FROM sys.server_audit_specifications WHERE name = N'Shop_Server')
+        EXECUTE (N'USE master; DROP SERVER AUDIT SPECIFICATION Shop_Server;');
+    IF EXISTS (SELECT 1 FROM sys.server_audits WHERE name = N'Shop_Audit')
+        EXECUTE (N'USE master; DROP SERVER AUDIT [Shop_Audit];');
+END;
+GO
+CREATE PROCEDURE dbo.SwitchAuditing @On bit AS
+BEGIN
+    IF @On = 1
+    BEGIN
+        ALTER SERVER AUDIT [Shop_Audit] WITH (STATE = ON);
+        ALTER SERVER AUDIT SPECIFICATION [Shop_Server] WITH (STATE = ON);
+        ALTER DATABASE AUDIT SPECIFICATION [Shop_Database] WITH (STATE = ON);
+    END
+    ELSE
+    BEGIN
+        ALTER DATABASE AUDIT SPECIFICATION [Shop_Database] WITH (STATE = OFF);
+        ALTER SERVER AUDIT SPECIFICATION [Shop_Server] WITH (STATE = OFF);
+        ALTER SERVER AUDIT [Shop_Audit] WITH (STATE = OFF);
+    END;
+    ALTER DATABASE AUDIT SPECIFICATION [Shop_Database] ADD (DELETE ON OBJECT::Sales.Notes BY [public]), DROP (SELECT ON SCHEMA::Sales BY [public]), DROP (DATABASE_CHANGE_GROUP);
+END;

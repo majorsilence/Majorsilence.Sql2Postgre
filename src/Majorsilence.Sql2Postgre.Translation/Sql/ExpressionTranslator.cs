@@ -58,8 +58,11 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
             ConvertCall convert => Convert(convert, c),
             TryCastCall tc => TryCast(tc.Parameter, tc.DataType, c),
             TryConvertCall tc when tc.Style is null => TryCast(tc.Parameter, tc.DataType, c),
+            TryConvertCall tc => TryConvert(tc, c),
             ParameterlessCall p => Parameterless(p),
+            FunctionCall f when IsOffsetExpression(f) => OffsetValue(f, c),
             FunctionCall f => Function(f, c),
+            AtTimeZoneCall zoned => OffsetValue(zoned, c),
             LeftFunctionCall l => new PgFunctionCall("left", [PaddedText(l.Parameters[0], c), Scalar(l.Parameters[1], c)]),
             RightFunctionCall r => new PgFunctionCall("right", [PaddedText(r.Parameters[0], c), Scalar(r.Parameters[1], c)]),
             NextValueForExpression n => NextValue(n, c),
@@ -84,6 +87,9 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
                 Compared(t.ThirdExpression, t.FirstExpression, c), t.TernaryExpressionType == BooleanTernaryExpressionType.NotBetween),
         LikePredicate like => Like(like, c),
         FullTextPredicate ft => FullTextPredicate(ft, c),
+        GraphMatchPredicate match => GraphMatch(match.Expression, c),
+        GraphMatchRecursivePredicate or GraphMatchLastNodePredicate =>
+            throw Untranslatable(e, "SHORTEST_PATH or LAST_NODE outside MATCH", DiagnosticCodes.GraphMatchUnsupported),
         UpdateCall update when ProceduralPredicate?.Invoke(update, c) is { } translated => translated,
         _ => SubqueryPredicate(e, c),
     };
@@ -111,11 +117,15 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
 
     private PgExpr Column(ColumnReferenceExpression col, ExpressionContext c)
     {
+        if (GraphPseudoColumn(col.ColumnType) is { } graph)
+            return GraphPseudo(col, graph, c);
         if (col.ColumnType != ColumnType.Regular || col.MultiPartIdentifier is null)
             throw Untranslatable(col, col.ColumnType == ColumnType.Wildcard ? "* outside COUNT(*)" : "this pseudo-column");
         var parts = col.MultiPartIdentifier.Identifiers.Select(i => i.Value).ToList();
         if (c.Scope.ResolveColumn(parts) is { } resolved)
         {
+            if (!c.InPath && c.Paths?.Of(resolved.Binding.Alias) is not null)
+                throw Untranslatable(col, "a FOR PATH table's column outside a WITHIN GROUP (GRAPH PATH) aggregate", DiagnosticCodes.GraphMatchUnsupported);
             string? qualifier = c.QualifyColumns && parts.Count >= 2 ? AliasFor(resolved.Binding) : null;
             if (c.ReturningColumn is { } returning && resolved.Binding.Alias?.ToLowerInvariant() is "inserted" or "deleted")
                 return returning(resolved.Binding.Alias.ToLowerInvariant(), TargetColumn(resolved.Binding, resolved.Column.Name));
@@ -203,6 +213,9 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         {
             bool ls = TypeRules.IsString(lt), rs = TypeRules.IsString(rt);
             bool ln = TypeRules.IsNumeric(lt), rn = TypeRules.IsNumeric(rt);
+            // Binary data plus binary data is their bytes one after the other.
+            if (TypeRules.IsBinary(lt) && TypeRules.IsBinary(rt))
+                return new PgBinary("||", Scalar(b.FirstExpression, c), Scalar(b.SecondExpression, c));
             // A string plus a number: SQL Server converts the string to the number's type.
             if (ls && rn || rs && ln)
                 return new PgBinary("+", ls ? ToType(b.FirstExpression, rt!, c) : Scalar(b.FirstExpression, c),
@@ -315,6 +328,7 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         var wholeType = TypeOf(whole, c);
         if (wholeType?.Name == "bit")
             return AsBoolean(translated);
+        translated = AsString(branch, translated, wholeType, c);
         // A char branch of a varchar result keeps its padding; of a longer char result it is padded to that length.
         if (TypeRules.IsString(wholeType) && TypeOf(branch, c) is { Name: "char" or "nchar" } branchType)
         {
@@ -372,6 +386,68 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         && TypeOf(operand, c) is { Collation: { } collation } type
         && collation.Contains("_CI", StringComparison.OrdinalIgnoreCase)
         && TypeRules.IsString(type);
+
+    /// <summary>
+    /// Whether the expression reads a column that gets the case-insensitive ICU collation
+    /// (<see cref="CaseInsensitiveStrategy.IcuCollation"/>): its value carries that collation,
+    /// through functions too, so substring searches of it are case-insensitive in SQL Server and
+    /// refused by PostgreSQL before 18.
+    /// </summary>
+    public bool MentionsCaseInsensitiveColumn(ScalarExpression e, ExpressionContext c)
+    {
+        if (options.CaseInsensitive != CaseInsensitiveStrategy.IcuCollation)
+            return false;
+        var finder = new ColumnFinder();
+        e.Accept(finder);
+        return finder.Columns.Any(col => TypeOf(col, c) is { Collation: { } collation } type
+            && collation.Contains("_CI", StringComparison.OrdinalIgnoreCase) && TypeRules.IsString(type));
+    }
+
+    private sealed class ColumnFinder : TSqlFragmentVisitor
+    {
+        public List<ColumnReferenceExpression> Columns { get; } = [];
+
+        public override void Visit(ColumnReferenceExpression node) => Columns.Add(node);
+
+        // A subquery's columns are its own; its result has the collation PostgreSQL derives there.
+        public override void ExplicitVisit(ScalarSubquery node)
+        {
+        }
+    }
+
+    /// <summary><c>lower(x COLLATE "default")</c>: a case-insensitive comparison by hand.</summary>
+    private static PgExpr Lowered(PgExpr x) => new PgFunctionCall("lower", [OnDefaultCollation(x)]);
+
+    private static PgExpr OnDefaultCollation(PgExpr x) => new PgTemplate("{0} COLLATE \"default\"", [x]);
+
+    /// <summary>A literal as a regular expression that matches it exactly (ARE syntax).</summary>
+    public static string RegexLiteral(string text) =>
+        System.Text.RegularExpressions.Regex.Replace(text, @"[\\.^$|?*+()\[\]{}]", m => "\\" + m.Value);
+
+    /// <summary>
+    /// The SQL that escapes a value for use as a regular expression matching it exactly: a
+    /// literal at conversion time, anything else at run time.
+    /// </summary>
+    public static PgExpr RegexEscaped(ScalarExpression source, PgExpr value) => source is StringLiteral s
+        ? PgLiteral.String(RegexLiteral(s.Value))
+        : new PgFunctionCall("regexp_replace", [OnDefaultCollation(value), PgLiteral.String(@"([\\.^$|?*+()\[\]{}])"), PgLiteral.String(@"\\\1"), PgLiteral.String("g")]);
+
+    /// <summary>
+    /// REPLACE under the case-insensitive collation before PostgreSQL 18, which allows no
+    /// replace() on it: <c>regexp_replace(s COLLATE "default", escaped find, escaped replacement, 'gi')</c>.
+    /// An empty find leaves the value as it is, as REPLACE does (a regular expression would match
+    /// between every character).
+    /// </summary>
+    private static PgExpr CaseInsensitiveReplace(PgExpr value, ScalarExpression findSource, PgExpr find, PgExpr replacement)
+    {
+        // In the replacement, a backslash starts \1 or \&: a literal one is doubled.
+        var escapedReplacement = new PgFunctionCall("replace", [OnDefaultCollation(replacement), PgLiteral.String("\\"), PgLiteral.String("\\\\")]);
+        PgExpr replaced = new PgFunctionCall("regexp_replace",
+            [OnDefaultCollation(value), RegexEscaped(findSource, find), escapedReplacement, PgLiteral.String("gi")]);
+        if (findSource is StringLiteral { Value.Length: > 0 })
+            return replaced;
+        return new PgCase(null, [new PgWhen(new PgBinary("=", OnDefaultCollation(find), PgLiteral.String("")), OnDefaultCollation(value))], replaced);
+    }
 
     private PgExpr LikeAsWritten(LikePredicate like, ExpressionContext c)
     {
@@ -492,6 +568,7 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
     {
         PgFunctionCall { Name: "rpad", Arguments: [var inner, PgLiteral] } => inner,
         PgFunctionCall { Name: "COALESCE" } f => f with { Arguments = f.Arguments.Select(Unpadded).ToList() },
+        PgFunctionCall { Arguments: [var inner] } f when f.Name.EndsWith(".best_fit_1252", StringComparison.Ordinal) => f with { Arguments = [Unpadded(inner)] },
         // These keep the input's trailing spaces at the end of their result (or cut them off), so
         // without them the result differs only in trailing spaces. RIGHT, REVERSE and REPLACE do not.
         PgFunctionCall { Name: "upper" or "lower" or "ltrim" or "left" or "substr", Arguments: [var first, ..] } f =>
@@ -536,7 +613,11 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         return mapped.PgType;
     }
 
-    private PgExpr Cast(ScalarExpression operand, DataTypeReference type, ExpressionContext c) => CastTo(operand, CastTarget(type, c, out _), c);
+    private PgExpr Cast(ScalarExpression operand, DataTypeReference type, ExpressionContext c)
+    {
+        string target = CastTarget(type, c, out var to);
+        return CastTo(operand, target, to, c, written: true);
+    }
 
     /// <summary>
     /// A value passed or assigned to something of <paramref name="target"/> type (a parameter, a
@@ -548,13 +629,23 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         var source = TypeOf(value, c);
         if (value is NullLiteral || source is null || !TypeRules.NeedsConversion(source, target))
             return Scalar(value, c);
-        return CastTo(value, types.Map(target with { UserTypeName = null }).PgType, c);
+        return CastTo(value, types.Map(target with { UserTypeName = null }).PgType, target, c);
     }
 
     /// <summary>The operand cast to a PostgreSQL type with T-SQL's CAST semantics.</summary>
-    private PgExpr CastTo(ScalarExpression operand, string target, ExpressionContext c)
+    /// <param name="written">A CAST or CONVERT the source writes, not an implicit conversion.</param>
+    private PgExpr CastTo(ScalarExpression operand, string target, SqlServerType to, ExpressionContext c, bool written = false)
     {
+        // A date or time type without an offset takes the wall-clock time of AT TIME ZONE and the offset functions.
+        if (IsLocalTimeType(to.Name) && LocalTime(operand, c) is { } local)
+            return new PgCast(local, target);
+        // Between binary and string types SQL Server keeps the bytes.
+        var from = TypeOf(operand, c);
+        if (TypeRules.IsString(from) && TypeRules.IsBinary(to))
+            return ToBinary(operand, from!, to, c);
         var inner = Scalar(operand, c);
+        if (TypeRules.IsBinary(from) && TypeRules.IsString(to))
+            return new PgCast(Decoded(inner, to, c, operand), target);
         if (target == "boolean" && inner is PgLiteral { Sql: "0" or "1" })
             return AsBoolean(inner);
         // SQL Server truncates a decimal or float cast to an integer type (12.5 -> 12, -12.5 -> -12);
@@ -572,12 +663,17 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         // char to varchar or text keeps its padding in SQL Server.
         if (target.StartsWith("varchar", StringComparison.Ordinal) || target == "text")
             inner = Padded(operand, inner, c);
+        if (written)
+            inner = BestFit(inner, operand, to, c);
         return new PgCast(inner, target);
     }
 
     private PgExpr TryCast(ScalarExpression operand, DataTypeReference type, ExpressionContext c)
     {
-        string target = CastTarget(type, c, out _);
+        string target = CastTarget(type, c, out var to);
+        // Binary data to a string cannot fail: the same as CAST.
+        if (TypeRules.IsBinary(TypeOf(operand, c)) && TypeRules.IsString(to))
+            return CastTo(operand, target, to, c);
         string? helper = target.Split('(')[0] switch
         {
             "smallint" => "try_cast_smallint",
@@ -592,7 +688,7 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         };
         var text = Text(operand, c);
         if (helper is null)
-            return new PgCast(text, target);
+            return new PgCast(BestFit(text, operand, to, c), target);
         return new PgCast(Compat(helper, [new PgCast(text, "text")], c, operand), target);
     }
 
@@ -608,6 +704,15 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         if (!options.UseCompatSchema)
             throw Untranslatable(source, $"this (it needs the mssql_compat helper {function}, and the compat schema is disabled)", DiagnosticCodes.CompatDisabled);
         c.CompatFunctions.Add(function);
+        return new PgFunctionCall($"{NameMapper.Quote(options.CompatSchemaName)}.{function}", args);
+    }
+
+    /// <summary>A function of an mssql_compat helper file that creates several (<c>xml_modify</c>).</summary>
+    public PgExpr CompatIn(string helper, string function, IReadOnlyList<PgExpr> args, ExpressionContext c, TSqlFragment source)
+    {
+        if (!options.UseCompatSchema)
+            throw Untranslatable(source, $"this (it needs the mssql_compat helper {function}, and the compat schema is disabled)", DiagnosticCodes.CompatDisabled);
+        c.CompatFunctions.Add(helper);
         return new PgFunctionCall($"{NameMapper.Quote(options.CompatSchemaName)}.{function}", args);
     }
 

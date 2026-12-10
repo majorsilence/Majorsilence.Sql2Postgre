@@ -19,14 +19,19 @@ public static class SampleProgram
             .Where(p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
             .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p)).ToList());
 
-    public static string Run(string source, string language, string connectionString, params Assembly[] references)
+    public static string Run(string source, string language, string connectionString, params Assembly[] references) =>
+        Run([source], language, connectionString, references);
+
+    /// <summary>A program of several files (the converted code and a helper class the converter added).</summary>
+    public static string Run(IReadOnlyList<string> sources, string language, string connectionString, params Assembly[] references)
     {
+        string source = string.Join("\n\n", sources);
         var refs = Runtime.Value.Concat(new[] { typeof(Microsoft.Data.SqlClient.SqlConnection).Assembly, typeof(Npgsql.NpgsqlConnection).Assembly }
             .Concat(references).Distinct().Select(a => MetadataReference.CreateFromFile(a.Location))).ToList();
         Compilation compilation = language == "VB"
-            ? VB.VisualBasicCompilation.Create($"sample_{Guid.NewGuid():N}", [VB.VisualBasicSyntaxTree.ParseText(source)], refs,
+            ? VB.VisualBasicCompilation.Create($"sample_{Guid.NewGuid():N}", sources.Select(s => VB.VisualBasicSyntaxTree.ParseText(s)), refs,
                 new VB.VisualBasicCompilationOptions(OutputKind.DynamicallyLinkedLibrary, optionStrict: VB.OptionStrict.On))
-            : CS.CSharpCompilation.Create($"sample_{Guid.NewGuid():N}", [CS.CSharpSyntaxTree.ParseText(source, new CS.CSharpParseOptions(CS.LanguageVersion.Latest))], refs,
+            : CS.CSharpCompilation.Create($"sample_{Guid.NewGuid():N}", sources.Select(s => CS.CSharpSyntaxTree.ParseText(s, new CS.CSharpParseOptions(CS.LanguageVersion.Latest))), refs,
                 new CS.CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
         using var stream = new MemoryStream();
         var emitted = compilation.Emit(stream);

@@ -68,6 +68,9 @@ public static class DiagnosticCodes
     /// <summary>A vector column is kept as real[] because the vector extension is disabled.</summary>
     public const string VectorAsArray = "S2P1107";
 
+    /// <summary>A node or edge table: its pseudo-columns are text columns of SQL Server's JSON ids, kept by the graph helper (WP 4.31).</summary>
+    public const string GraphTable = "S2P1108";
+
     /// <summary>No PostgreSQL type is known for the SQL Server type; it is written as text.</summary>
     public const string UnknownType = "S2P1199";
 
@@ -146,6 +149,18 @@ public static class DiagnosticCodes
     /// <summary>A SQL Server Agent job scheduled with pg_cron.</summary>
     public const string AgentJobScheduled = "S2P2025";
 
+    /// <summary>
+    /// An index's included columns could make its rows longer than a btree index row may be in
+    /// PostgreSQL (2704 bytes): the widest are left out of the index.
+    /// </summary>
+    public const string IncludedColumnDropped = "S2P2026";
+
+    /// <summary>A HIDDEN, masked or Always Encrypted column: PostgreSQL has no such column property.</summary>
+    public const string ColumnFeatureDropped = "S2P2027";
+
+    /// <summary>A temporal table's HISTORY_RETENTION_PERIOD: PostgreSQL keeps the history rows.</summary>
+    public const string HistoryRetention = "S2P2028";
+
     /// <summary>An expression uses T-SQL the translator does not handle yet; it is kept as a comment.</summary>
     public const string UnsupportedExpression = "S2P3001";
 
@@ -167,7 +182,7 @@ public static class DiagnosticCodes
     /// <summary>A JSON path that is not a simple literal $.a.b[n] path.</summary>
     public const string JsonPathUnsupported = "S2P3007";
 
-    /// <summary>HASHBYTES on nvarchar hashes UTF-16 bytes in SQL Server, UTF-8 in the translation.</summary>
+    /// <summary>HASHBYTES on nvarchar hashes UTF-16 bytes in SQL Server, UTF-8 in the translation without the compat schema.</summary>
     public const string HashEncodingDiffers = "S2P3008";
 
     /// <summary>The construct needs a permitted extension that the options disable.</summary>
@@ -230,6 +245,48 @@ public static class DiagnosticCodes
     /// <summary>sys.*, INFORMATION_SCHEMA.* or a metadata function answered from mssql_compat's catalog of converted objects.</summary>
     public const string CatalogEmulated = "S2P3044";
 
+    /// <summary>SESSION_CONTEXT(N'key') reads the session setting sql2pg.session_key (current_setting).</summary>
+    public const string SessionContext = "S2P3045";
+
+    /// <summary>
+    /// An IF on a server feature PostgreSQL answers with a constant (SERVERPROPERTY('IsXTPSupported') = 0):
+    /// the branch it never takes stays in the routine as a comment.
+    /// </summary>
+    public const string FeatureBranchNotTaken = "S2P3046";
+
+    /// <summary>
+    /// FIRST_VALUE, LAST_VALUE, LAG or LEAD with IGNORE NULLS: PostgreSQL 19 has it, earlier
+    /// versions do not.
+    /// </summary>
+    public const string IgnoreNulls = "S2P3047";
+
+    /// <summary>WITH XMLNAMESPACES: the namespaces it declares for FOR XML and xml methods are not translated.</summary>
+    public const string XmlNamespaces = "S2P3048";
+
+    /// <summary>TRY_CONVERT(datetime2 | date, s, 126 | 127): the ISO 8601 layouts SQL Server reads; one with a month name is NULL.</summary>
+    public const string TryConvertIso = "S2P3049";
+
+    /// <summary>Info: xml <c>modify()</c> rebuilds the document's text with an mssql_compat helper (WP 4.24).</summary>
+    public const string XmlModifyRebuilt = "S2P3050";
+
+    /// <summary>COMPRESS writes gzip without compressing: readable by DECOMPRESS, but not smaller and not SQL Server's bytes.</summary>
+    public const string CompressStored = "S2P3051";
+
+    /// <summary>A graph query PostgreSQL has no join for: SHORTEST_PATH, LAST_NODE (WP 4.31).</summary>
+    public const string GraphMatchUnsupported = "S2P3052";
+
+    /// <summary>PREDICT scores a machine-learning model inside SQL Server; PostgreSQL has no model scoring (WP 4.31).</summary>
+    public const string PredictUnsupported = "S2P3053";
+
+    /// <summary>A datetimeoffset from AT TIME ZONE or an offset function is the instant: its offset is not kept (WP 4.33).</summary>
+    public const string OffsetKeptAsInstant = "S2P3054";
+
+    /// <summary>A conversion to varchar keeps characters the code page lacks, with the compat schema disabled (WP 4.35).</summary>
+    public const string CodePageCharactersKept = "S2P3055";
+
+    /// <summary>SHORTEST_PATH is a breadth-first recursive query: which of several shortest paths it follows can differ (WP 4.36).</summary>
+    public const string GraphShortestPath = "S2P3056";
+
     /// <summary>TOP … PERCENT counts the rows first: the query runs twice.</summary>
     public const string TopPercent = "S2P4001";
 
@@ -275,6 +332,9 @@ public static class DiagnosticCodes
 
     /// <summary>MERGE … WHEN NOT MATCHED BY SOURCE for a PostgreSQL before 17: each action runs as a data-modifying CTE.</summary>
     public const string MergeBySource = "S2P4016";
+
+    /// <summary>TABLESAMPLE: PostgreSQL's SYSTEM method samples pages, as SQL Server does; ROWS has no core equivalent.</summary>
+    public const string TableSample = "S2P4017";
 
     // ---- 5xxx procedural code ----
 
@@ -374,6 +434,9 @@ public static class DiagnosticCodes
     /// <summary>Dynamic SQL splices text from a variable in as it stands.</summary>
     public const string DynamicSqlSpliced = "S2P5062";
 
+    /// <summary>EXEC (…) AS USER / LOGIN = '…': the converted EXECUTE runs as the caller.</summary>
+    public const string DynamicSqlContext = "S2P5063";
+
     /// <summary>DDL (CREATE, ALTER, DROP) inside a procedure, function or trigger.</summary>
     public const string DdlInRoutine = "S2P5070";
 
@@ -391,6 +454,21 @@ public static class DiagnosticCodes
 
     /// <summary>SYSTEM_VERSIONING switched off or on, or the period dropped or added, in a routine.</summary>
     public const string SystemVersioningInRoutine = "S2P5075";
+
+    /// <summary>
+    /// CREATE / DROP SECURITY POLICY as PostgreSQL row-level security: ENABLE and FORCE ROW LEVEL
+    /// SECURITY on each table and one policy per command (Info), or a form that is not translated (Error).
+    /// </summary>
+    public const string SecurityPolicy = "S2P5076";
+
+    /// <summary>CREATE / ALTER / DROP ROLE or sp_addrolemember in a routine, as PostgreSQL roles (cluster-wide).</summary>
+    public const string RoleDdl = "S2P5077";
+
+    /// <summary>CREATE / ALTER / DROP SERVER AUDIT and SERVER or DATABASE AUDIT SPECIFICATION in a routine, as rows and pgaudit settings.</summary>
+    public const string AuditDdl = "S2P5078";
+
+    /// <summary>An audit action group, action or option pgaudit has no counterpart for: it audits nothing there.</summary>
+    public const string AuditActionUnmapped = "S2P5079";
 
     // ---- 6xxx triggers ----
 
@@ -423,10 +501,10 @@ public static class DiagnosticCodes
     /// <summary>A SqlException member or error number with no Npgsql counterpart.</summary>
     public const string SqlExceptionMember = "S2P8002";
 
-    /// <summary>A table-valued parameter (SqlDbType.Structured).</summary>
+    /// <summary>A table-valued parameter (SqlDbType.Structured, Dapper's AsTableValuedParameter): sent through PostgresTableValue and PostgresDapperTableValue, classes the converter adds to the project (WP A.8, A.10).</summary>
     public const string TableValuedParameter = "S2P8003";
 
-    /// <summary>SqlBulkCopy: the Npgsql replacement (binary COPY) has a different shape.</summary>
+    /// <summary>SqlBulkCopy becomes PostgresBulkCopy, a class the converter adds to the project over binary COPY (WP A.7).</summary>
     public const string SqlBulkCopy = "S2P8004";
 
     /// <summary>Integrated Security in a connection string: PostgreSQL signs in differently.</summary>
@@ -435,7 +513,7 @@ public static class DiagnosticCodes
     /// <summary>Connection string keys with no Npgsql counterpart, or a SQL Server instance name.</summary>
     public const string ConnectionStringKeyDropped = "S2P8006";
 
-    /// <summary>System.Data.SqlTypes values.</summary>
+    /// <summary>System.Data.SqlTypes: SqlDataReader's GetSql… getters and SqlTypes parameter values, through PostgresSqlTypes (WP A.9).</summary>
     public const string SqlTypes = "S2P8007";
 
     /// <summary>A SqlClient feature with no Npgsql counterpart (query notifications, InfoMessage, XML readers, …).</summary>
@@ -471,7 +549,7 @@ public static class DiagnosticCodes
     /// <summary>EF Core model names: OnModelCreating names everything as the converted schema does.</summary>
     public const string EfNaming = "S2P8041";
 
-    /// <summary>An EF.Functions method or model feature (temporal tables) with no PostgreSQL counterpart.</summary>
+    /// <summary>A SQL Server EF.Functions method: through PostgresEfFunctions where an mssql_compat helper or a built-in has its behaviour (WP A.11), else reported, as are temporal tables.</summary>
     public const string EfSqlServerFunction = "S2P8042";
 
     /// <summary>EF Core migrations made for SQL Server: regenerate them.</summary>
@@ -503,7 +581,6 @@ public static class DiagnosticCodes
         [DependsOnUnconverted] = 0,
         [ExternalReference] = 8,
         [DynamicSqlUntranslatable] = 8,
-        [InsteadOfTable] = 8,
         [DdlTrigger] = 8,
         [ResultSetCursor] = 3,
         [DdlInRoutine] = 3,

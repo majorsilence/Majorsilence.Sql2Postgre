@@ -1,0 +1,387 @@
+' Added by sql2pg code: SqlBulkCopy over Npgsql's binary COPY (COPY … FROM STDIN (FORMAT BINARY)).
+' The converter rewrote SqlBulkCopy and its companion types to the ones below, which keep the
+' members applications use. Differences from SqlBulkCopy:
+' - COPY checks constraints and fires triggers whatever the options say (SqlBulkCopy does neither
+'   unless CheckConstraints or FireTriggers is given).
+' - A NULL is written as NULL even without KeepNulls (SqlBulkCopy writes the column's default).
+' - TableLock, UseInternalTransaction and the streaming and encryption options change nothing.
+' - Setting Abort in SqlRowsCopied throws OperationCanceledException (SqlClient's
+'   OperationAbortedException cannot be created outside it).
+' Names are matched to the converted table's: the destination as given, else without brackets,
+' in lower case, and with dbo read as public; a column by name ignoring case and underscores.
+Option Strict On
+Imports System
+Imports System.Collections.Generic
+Imports System.Collections.ObjectModel
+Imports System.Data
+Imports System.Data.Common
+Imports System.Data.SqlTypes
+Imports System.Linq
+Imports System.Threading
+Imports System.Threading.Tasks
+Imports Npgsql
+
+<Flags>
+Public Enum PostgresBulkCopyOptions
+    [Default] = 0
+    KeepIdentity = 1
+    CheckConstraints = 2
+    TableLock = 4
+    KeepNulls = 8
+    FireTriggers = 16
+    UseInternalTransaction = 32
+    AllowEncryptedValueModifications = 64
+End Enum
+
+Public NotInheritable Class PostgresBulkCopyColumnMapping
+    Public Sub New()
+    End Sub
+    Public Sub New(sourceColumn As String, destinationColumn As String)
+        Me.SourceColumn = sourceColumn
+        Me.DestinationColumn = destinationColumn
+    End Sub
+    Public Sub New(sourceColumnOrdinal As Integer, destinationOrdinal As Integer)
+        Me.SourceOrdinal = sourceColumnOrdinal
+        Me.DestinationOrdinal = destinationOrdinal
+    End Sub
+    Public Sub New(sourceColumn As String, destinationOrdinal As Integer)
+        Me.SourceColumn = sourceColumn
+        Me.DestinationOrdinal = destinationOrdinal
+    End Sub
+    Public Sub New(sourceColumnOrdinal As Integer, destinationColumn As String)
+        Me.SourceOrdinal = sourceColumnOrdinal
+        Me.DestinationColumn = destinationColumn
+    End Sub
+
+    Public Property SourceColumn As String
+    Public Property SourceOrdinal As Integer = -1
+    Public Property DestinationColumn As String
+    Public Property DestinationOrdinal As Integer = -1
+End Class
+
+Public NotInheritable Class PostgresBulkCopyColumnMappingCollection
+    Inherits Collection(Of PostgresBulkCopyColumnMapping)
+
+    Public Shadows Function Add(mapping As PostgresBulkCopyColumnMapping) As PostgresBulkCopyColumnMapping
+        MyBase.Add(mapping)
+        Return mapping
+    End Function
+    Public Shadows Function Add(sourceColumn As String, destinationColumn As String) As PostgresBulkCopyColumnMapping
+        Return Add(New PostgresBulkCopyColumnMapping(sourceColumn, destinationColumn))
+    End Function
+    Public Shadows Function Add(sourceColumnOrdinal As Integer, destinationOrdinal As Integer) As PostgresBulkCopyColumnMapping
+        Return Add(New PostgresBulkCopyColumnMapping(sourceColumnOrdinal, destinationOrdinal))
+    End Function
+    Public Shadows Function Add(sourceColumn As String, destinationOrdinal As Integer) As PostgresBulkCopyColumnMapping
+        Return Add(New PostgresBulkCopyColumnMapping(sourceColumn, destinationOrdinal))
+    End Function
+    Public Shadows Function Add(sourceColumnOrdinal As Integer, destinationColumn As String) As PostgresBulkCopyColumnMapping
+        Return Add(New PostgresBulkCopyColumnMapping(sourceColumnOrdinal, destinationColumn))
+    End Function
+End Class
+
+Public NotInheritable Class PostgresRowsCopiedEventArgs
+    Inherits EventArgs
+    Public Sub New(rowsCopied As Long)
+        Me.RowsCopied = rowsCopied
+    End Sub
+    Public ReadOnly Property RowsCopied As Long
+    Public Property Abort As Boolean
+End Class
+
+Public Delegate Sub PostgresRowsCopiedEventHandler(sender As Object, e As PostgresRowsCopiedEventArgs)
+
+Public NotInheritable Class PostgresBulkCopy
+    Implements IDisposable
+
+    Private ReadOnly _connection As NpgsqlConnection
+    Private ReadOnly _transaction As NpgsqlTransaction
+    Private ReadOnly _options As PostgresBulkCopyOptions
+    Private ReadOnly _ownsConnection As Boolean
+
+    Public Sub New(connection As NpgsqlConnection)
+        Me.New(connection, PostgresBulkCopyOptions.Default, Nothing)
+    End Sub
+
+    Public Sub New(connection As NpgsqlConnection, copyOptions As PostgresBulkCopyOptions, externalTransaction As NpgsqlTransaction)
+        _connection = connection
+        _options = copyOptions
+        _transaction = externalTransaction
+    End Sub
+
+    Public Sub New(connectionString As String)
+        Me.New(connectionString, PostgresBulkCopyOptions.Default)
+    End Sub
+
+    Public Sub New(connectionString As String, copyOptions As PostgresBulkCopyOptions)
+        _connection = New NpgsqlConnection(connectionString)
+        _options = copyOptions
+        _ownsConnection = True
+    End Sub
+
+    Public Property DestinationTableName As String = ""
+    Public Property BatchSize As Integer
+    Public Property BulkCopyTimeout As Integer = 30
+    Public Property NotifyAfter As Integer
+    Public Property EnableStreaming As Boolean
+    Public ReadOnly Property ColumnMappings As New PostgresBulkCopyColumnMappingCollection()
+    Public Event SqlRowsCopied As PostgresRowsCopiedEventHandler
+
+    ''' <summary>The rows written by the last WriteToServer.</summary>
+    Public Property RowsCopied As Integer
+
+    Public Sub WriteToServer(table As DataTable)
+        WriteToServer(table, CType(0, DataRowState))
+    End Sub
+
+    Public Sub WriteToServer(table As DataTable, rowState As DataRowState)
+        Copy(ColumnsOf(table), RowsOf(table.Rows.Cast(Of DataRow)(), rowState), CancellationToken.None).GetAwaiter().GetResult()
+    End Sub
+
+    Public Sub WriteToServer(rows As DataRow())
+        Copy(If(rows.Length = 0, New List(Of String)(), ColumnsOf(rows(0).Table)), RowsOf(rows, CType(0, DataRowState)), CancellationToken.None).GetAwaiter().GetResult()
+    End Sub
+
+    Public Sub WriteToServer(reader As IDataReader)
+        Copy(ColumnsOf(reader), RowsOf(reader), CancellationToken.None).GetAwaiter().GetResult()
+    End Sub
+
+    Public Function WriteToServerAsync(table As DataTable, Optional cancellationToken As CancellationToken = Nothing) As Task
+        Return Copy(ColumnsOf(table), RowsOf(table.Rows.Cast(Of DataRow)(), CType(0, DataRowState)), cancellationToken)
+    End Function
+
+    Public Function WriteToServerAsync(table As DataTable, rowState As DataRowState, Optional cancellationToken As CancellationToken = Nothing) As Task
+        Return Copy(ColumnsOf(table), RowsOf(table.Rows.Cast(Of DataRow)(), rowState), cancellationToken)
+    End Function
+
+    Public Function WriteToServerAsync(rows As DataRow(), Optional cancellationToken As CancellationToken = Nothing) As Task
+        Return Copy(If(rows.Length = 0, New List(Of String)(), ColumnsOf(rows(0).Table)), RowsOf(rows, CType(0, DataRowState)), cancellationToken)
+    End Function
+
+    Public Function WriteToServerAsync(reader As IDataReader, Optional cancellationToken As CancellationToken = Nothing) As Task
+        Return Copy(ColumnsOf(reader), RowsOf(reader), cancellationToken)
+    End Function
+
+    Public Sub Close()
+        Dispose()
+    End Sub
+
+    Public Sub Dispose() Implements IDisposable.Dispose
+        If _ownsConnection Then _connection.Dispose()
+    End Sub
+
+    Private Shared Function ColumnsOf(table As DataTable) As List(Of String)
+        Return table.Columns.Cast(Of DataColumn)().Select(Function(c) c.ColumnName).ToList()
+    End Function
+
+    Private Shared Function ColumnsOf(reader As IDataReader) As List(Of String)
+        Return Enumerable.Range(0, reader.FieldCount).Select(Function(i) reader.GetName(i)).ToList()
+    End Function
+
+    Private Shared Iterator Function RowsOf(rows As IEnumerable(Of DataRow), state As DataRowState) As IEnumerable(Of Object())
+        For Each row In rows
+            If state = 0 OrElse row.RowState = state Then Yield row.ItemArray
+        Next
+    End Function
+
+    Private Shared Iterator Function RowsOf(reader As IDataReader) As IEnumerable(Of Object())
+        While reader.Read()
+            Dim values(reader.FieldCount - 1) As Object
+            reader.GetValues(values)
+            Yield values
+        End While
+    End Function
+
+    Private NotInheritable Class Target
+        Public Sub New(name As String, type As String, identity As Boolean, generated As Boolean)
+            Me.Name = name
+            Me.Type = type
+            Me.Identity = identity
+            Me.Generated = generated
+        End Sub
+        Public ReadOnly Property Name As String
+        Public ReadOnly Property Type As String
+        Public ReadOnly Property Identity As Boolean
+        Public ReadOnly Property Generated As Boolean
+    End Class
+
+    Private Async Function Copy(sourceColumns As List(Of String), rows As IEnumerable(Of Object()), ct As CancellationToken) As Task
+        If _connection.State <> ConnectionState.Open Then Await _connection.OpenAsync(ct).ConfigureAwait(False)
+        Dim table = Await TableAsync(ct).ConfigureAwait(False)
+        Dim targets = Await TargetsAsync(table, ct).ConfigureAwait(False)
+        Dim pairs = PairsOf(sourceColumns, targets)
+        If Not _options.HasFlag(PostgresBulkCopyOptions.KeepIdentity) Then pairs = pairs.Where(Function(p) Not p.Item2.Identity).ToList()
+        If pairs.Count = 0 Then Throw New InvalidOperationException($"No column of the source is copied to {table}.")
+        Dim copySql = $"COPY {table} ({String.Join(", ", pairs.Select(Function(p) Quote(p.Item2.Name)))}) FROM STDIN (FORMAT BINARY)"
+
+        RowsCopied = 0
+        Dim importer As NpgsqlBinaryImporter = Nothing
+        Dim inBatch = 0
+        Try
+            For Each row In rows
+                If importer Is Nothing Then
+                    importer = Await _connection.BeginBinaryImportAsync(copySql, ct).ConfigureAwait(False)
+                    importer.Timeout = If(BulkCopyTimeout <= 0, Timeout.InfiniteTimeSpan, TimeSpan.FromSeconds(BulkCopyTimeout))
+                End If
+                Await importer.StartRowAsync(ct).ConfigureAwait(False)
+                For Each pair In pairs
+                    Dim value As Object = PlainValue(If(pair.Item1 < row.Length, row(pair.Item1), Nothing))
+                    If value Is Nothing OrElse TypeOf value Is DBNull Then
+                        Await importer.WriteNullAsync(ct).ConfigureAwait(False)
+                    Else
+                        Await importer.WriteAsync(Of Object)(value, pair.Item2.Type, ct).ConfigureAwait(False)
+                    End If
+                Next
+                RowsCopied += 1
+                inBatch += 1
+                If BatchSize > 0 AndAlso inBatch = BatchSize Then
+                    Await importer.CompleteAsync(ct).ConfigureAwait(False)
+                    Await importer.DisposeAsync().ConfigureAwait(False)
+                    importer = Nothing
+                    inBatch = 0
+                End If
+                If NotifyAfter > 0 AndAlso RowsCopied Mod NotifyAfter = 0 Then
+                    Dim e As New PostgresRowsCopiedEventArgs(RowsCopied)
+                    RaiseEvent SqlRowsCopied(Me, e)
+                    If e.Abort Then Throw New OperationCanceledException("The bulk copy was aborted (SqlRowsCopied set Abort).")
+                End If
+            Next
+            If importer IsNot Nothing Then Await importer.CompleteAsync(ct).ConfigureAwait(False)
+        Finally
+            If importer IsNot Nothing Then importer.Dispose()
+        End Try
+
+        ' Identity values written by hand: the sequence continues after them, as SQL Server's identity does.
+        For Each pair In pairs.Where(Function(p) p.Item2.Identity)
+            Dim sequence = TryCast(Await ScalarAsync("SELECT pg_get_serial_sequence(@t, @c)", ct, ("t", CObj(table)), ("c", CObj(pair.Item2.Name))).ConfigureAwait(False), String)
+            If sequence Is Nothing Then Continue For
+            Await ExecuteAsync($"SELECT setval(CAST(@s AS regclass), m) FROM (SELECT max({Quote(pair.Item2.Name)})::bigint AS m FROM {table}) AS x " &
+                $"WHERE m IS NOT NULL AND m >= (SELECT last_value FROM {sequence})", ct, ("s", CObj(sequence))).ConfigureAwait(False)
+        Next
+    End Function
+
+    ''' <summary>The destination table, as PostgreSQL names it.</summary>
+    Private Async Function TableAsync(ct As CancellationToken) As Task(Of String)
+        Dim name = DestinationTableName.Trim()
+        Dim parts = name.Split("."c).Select(Function(p) p.Trim().Trim("["c, "]"c, """"c)).ToList()
+        Dim candidates As New List(Of String) From {name}
+        If parts.Count = 2 Then
+            candidates.Add(Quote(parts(0)) & "." & Quote(parts(1)))
+            candidates.Add(Quote(parts(0).ToLowerInvariant()) & "." & Quote(parts(1).ToLowerInvariant()))
+            If parts(0).Equals("dbo", StringComparison.OrdinalIgnoreCase) Then candidates.Add("public." & Quote(parts(1).ToLowerInvariant()))
+        ElseIf parts.Count = 1 Then
+            candidates.Add(Quote(parts(0)))
+            candidates.Add(Quote(parts(0).ToLowerInvariant()))
+        End If
+        For Each candidate In candidates
+            Dim found As Object = Nothing
+            Try
+                found = Await ScalarAsync("SELECT to_regclass(@n)::text", ct, ("n", CObj(candidate))).ConfigureAwait(False)
+            Catch ex As PostgresException
+                Continue For
+            End Try
+            If TypeOf found Is String Then Return CStr(found)
+        Next
+        Throw New InvalidOperationException($"Cannot access destination table '{DestinationTableName}'.")
+    End Function
+
+    Private Async Function TargetsAsync(table As String, ct As CancellationToken) As Task(Of List(Of Target))
+        Dim targets As New List(Of Target)()
+        Using cmd As New NpgsqlCommand(
+            "SELECT a.attname, tn.nspname || '.' || t.typname, a.attidentity <> '', a.attgenerated <> '' " &
+            "FROM pg_attribute AS a JOIN pg_type AS t ON t.oid = a.atttypid JOIN pg_namespace AS tn ON tn.oid = t.typnamespace " &
+            "WHERE a.attrelid = to_regclass(@t) AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum", _connection, _transaction)
+            cmd.Parameters.AddWithValue("t", table)
+            Using reader = Await cmd.ExecuteReaderAsync(ct).ConfigureAwait(False)
+                While Await reader.ReadAsync(ct).ConfigureAwait(False)
+                    targets.Add(New Target(reader.GetString(0), reader.GetString(1), reader.GetBoolean(2), reader.GetBoolean(3)))
+                End While
+            End Using
+        End Using
+        Return targets
+    End Function
+
+    ''' <summary>Each copied column: its position in the source row and the destination column.</summary>
+    Private Function PairsOf(sourceColumns As List(Of String), targets As List(Of Target)) As List(Of Tuple(Of Integer, Target))
+        Dim writable = targets.Where(Function(t) Not t.Generated).ToList()
+        Dim pairs As New List(Of Tuple(Of Integer, Target))()
+        If ColumnMappings.Count = 0 Then
+            For i = 0 To Math.Min(sourceColumns.Count, writable.Count) - 1
+                pairs.Add(Tuple.Create(i, writable(i)))
+            Next
+            Return pairs
+        End If
+        ' As SqlBulkCopy: each side names all its columns or gives all their ordinals.
+        If (ColumnMappings.Any(Function(m) m.SourceColumn Is Nothing) AndAlso ColumnMappings.Any(Function(m) m.SourceColumn IsNot Nothing)) OrElse
+           (ColumnMappings.Any(Function(m) m.DestinationColumn Is Nothing) AndAlso ColumnMappings.Any(Function(m) m.DestinationColumn IsNot Nothing)) Then
+            Throw New InvalidOperationException("Mappings must be either all name or all ordinal based.")
+        End If
+        For Each m In ColumnMappings
+            Dim source As Integer = m.SourceOrdinal
+            If m.SourceColumn IsNot Nothing Then
+                source = IndexOf(sourceColumns, m.SourceColumn)
+                If source < 0 Then Throw New InvalidOperationException($"The given ColumnMapping does not match up with any column in the source or destination ({m.SourceColumn}).")
+            End If
+            Dim target As Target
+            If m.DestinationColumn IsNot Nothing Then
+                Dim destinationName = m.DestinationColumn
+                target = writable.FirstOrDefault(Function(t) Same(t.Name, destinationName))
+                If target Is Nothing Then Throw New InvalidOperationException($"The given ColumnMapping does not match up with any column in the source or destination ({destinationName}).")
+            ElseIf m.DestinationOrdinal >= 0 AndAlso m.DestinationOrdinal < writable.Count Then
+                target = writable(m.DestinationOrdinal)
+            Else
+                Throw New InvalidOperationException($"The given ColumnMapping does not match up with any column in the source or destination ({m.DestinationOrdinal}).")
+            End If
+            pairs.Add(Tuple.Create(source, target))
+        Next
+        Return pairs
+    End Function
+
+    Private Shared Function IndexOf(names As List(Of String), name As String) As Integer
+        For i = 0 To names.Count - 1
+            If String.Equals(names(i), name, StringComparison.OrdinalIgnoreCase) Then Return i
+        Next
+        Return -1
+    End Function
+
+    ''' <summary>A SQL Server name and the converted one: the same ignoring case, brackets and underscores.</summary>
+    Private Shared Function Same(postgres As String, sqlServer As String) As Boolean
+        Return String.Equals(Plain(postgres), Plain(sqlServer), StringComparison.OrdinalIgnoreCase)
+    End Function
+
+    Private Shared Function Plain(name As String) As String
+        Return name.Trim().Trim("["c, "]"c, """"c).Replace("_", "")
+    End Function
+
+    ''' <summary>A System.Data.SqlTypes value (SqlString, SqlInt32, ...) as its plain value, its Null as Nothing.</summary>
+    Private Shared Function PlainValue(item As Object) As Object
+        Dim n = TryCast(item, INullable)
+        If n Is Nothing Then Return item
+        If n.IsNull Then Return Nothing
+        Dim result As Object = item.GetType().GetProperty("Value").GetValue(item)
+        Return If(TypeOf result Is Char(), New String(DirectCast(result, Char())), result)
+    End Function
+
+    Private Shared Function Quote(identifier As String) As String
+        Return """" & identifier.Replace("""", """""") & """"
+    End Function
+
+    Private Async Function ScalarAsync(sql As String, ct As CancellationToken, ParamArray parameters As (Name As String, Value As Object)()) As Task(Of Object)
+        Using cmd As New NpgsqlCommand(sql, _connection, _transaction)
+            For Each p In parameters
+                cmd.Parameters.AddWithValue(p.Name, p.Value)
+            Next
+            Dim result = Await cmd.ExecuteScalarAsync(ct).ConfigureAwait(False)
+            Return If(TypeOf result Is DBNull, Nothing, result)
+        End Using
+    End Function
+
+    Private Async Function ExecuteAsync(sql As String, ct As CancellationToken, ParamArray parameters As (Name As String, Value As Object)()) As Task
+        Using cmd As New NpgsqlCommand(sql, _connection, _transaction)
+            For Each p In parameters
+                cmd.Parameters.AddWithValue(p.Name, p.Value)
+            Next
+            Await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(False)
+        End Using
+    End Function
+End Class

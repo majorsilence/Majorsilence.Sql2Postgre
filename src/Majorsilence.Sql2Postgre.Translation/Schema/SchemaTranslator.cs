@@ -50,10 +50,24 @@ public sealed partial class SchemaTranslator
 
     private readonly SortedSet<string> _moduleCompat = new(StringComparer.Ordinal);
 
+    /// <summary>The text of the triggers on each table.</summary>
+    private Dictionary<ObjectName, List<string>> _triggerTexts = new(ObjectNameComparer.Instance);
+
+    /// <summary>The semantic model of the database being translated.</summary>
+    private SemanticModel _model = null!;
+
     public IReadOnlyList<TranslatedObject> Translate(SourceDatabase db)
     {
+        _triggerTexts = db.Modules.Where(m => m.Kind == ObjectKind.Trigger && m.ParentTable is not null)
+            .GroupBy(m => m.ParentTable!, ObjectNameComparer.Instance)
+            .ToDictionary(g => g.Key, g => g.Select(m => m.Definition).ToList(), ObjectNameComparer.Instance);
         var model = SemanticModel.Build(db);
-        _expressions = new SchemaExpressionTranslator(_options, _names, _types, model);
+        _model = model;
+        // A default or computed column may call a user-defined function that is IMMUTABLE (it reads
+        // no table and gives the same result for the same arguments): it is created with the
+        // tables, before the table that calls it.
+        _expressions = new SchemaExpressionTranslator(_options, _names, _types, model,
+            name => model.Routine(name) is not null && Volatility(name, model, []) == "IMMUTABLE");
         var queries = new QueryTranslator(new ExpressionTranslator(_options, _names, _types, model));
         var objects = new List<TranslatedObject>();
         var tables = db.Tables.Where(t => !Excluded(t.Name)).ToList();
@@ -86,9 +100,35 @@ public sealed partial class SchemaTranslator
             objects.AddRange(GuardMany(t.Name, () => Indexes(t)));
             objects.AddRange(GuardMany(t.Name, () => ForeignKeys(t)));
             objects.AddRange(GuardMany(t.Name, () => Versioning(t, model)));
+            objects.AddRange(GuardMany(t.Name, () => Graph(t)));
         }
         var procedural = new ProceduralTranslator(queries);
         var triggerCounts = TriggerCounts(modules, model);
+        // A routine or trigger a procedure creates with dynamic SQL is translated like the
+        // database's own, when the semantic model knows it with this definition: one only
+        // dynamic SQL creates, or one of the database's own that the procedure creates again.
+        // A procedure created with another definition than the model's is translated from that
+        // definition when callers see the same parameters and results (WideWorldImporters
+        // replaces its search procedures with full-text ones).
+        procedural.CreatedModule = (name, statement) =>
+        {
+            if ((model.DynamicModule(name) ?? model.Module(name)) is not { Definition.Length: > 0 } created)
+                return null;
+            string text = ExpressionTranslator.Text(statement);
+            if (DynamicSqlText.SameDefinition(created.Definition, text))
+                return created.Kind switch
+                {
+                    ObjectKind.Procedure => Guard(name, created.Kind, Phase.Code, () => Procedure(created, model, procedural)),
+                    ObjectKind.Function => Guard(name, created.Kind, Phase.Code, () => Function(created, model, procedural)),
+                    ObjectKind.Trigger => Guard(name, created.Kind, Phase.Triggers, () => Trigger(created, model, procedural, triggerCounts)),
+                    _ => null,
+                };
+            if (created.Kind == ObjectKind.Procedure && statement is Microsoft.SqlServer.TransactSql.ScriptDom.ProcedureStatementBody other
+                && procedural.Shape(name) is { } own && procedural.ShapeOf(name, other) is { } otherShape
+                && ProceduralTranslator.SameOutside(own, otherShape))
+                return Guard(name, created.Kind, Phase.Code, () => Procedure(created with { Definition = text }, model, procedural, other, otherShape));
+            return null;
+        };
         foreach (var m in modules)
         {
             if (m.Kind is ObjectKind.View or ObjectKind.Function or ObjectKind.Procedure && string.IsNullOrWhiteSpace(m.Definition))
@@ -112,6 +152,7 @@ public sealed partial class SchemaTranslator
                         $"{m.Kind} {m.Name} is not converted.")], [])
                 { Skipped = true });
         }
+        objects = WithTableFunctions(objects);
         objects.AddRange(TrigramIndexes(tables, queries.Expressions.LeadingWildcardSearches));
         objects.AddRange(AgentJobs(db));
         objects = PropagateUnconverted(objects, model);
@@ -284,6 +325,11 @@ public sealed partial class SchemaTranslator
         var omitted = _omitted[t.Name] = new HashSet<string>(StringComparer.Ordinal);
         foreach (var c in t.Columns)
         {
+            if (c.Features?.Graph is not null)
+            {
+                columns.Add(GraphColumnDef(t, c));
+                continue;
+            }
             var column = Column(t, c, diagnostics, extensions, comments);
             if (column is not null)
                 columns.Add(column);
@@ -296,8 +342,50 @@ public sealed partial class SchemaTranslator
             }
         }
 
+        dependsOn.AddRange(_columnFunctions);
+        _columnFunctions.Clear();
+        var (before, after) = GraphStatements(t, name, diagnostics);
         return new TranslatedObject(t.Name, ObjectKind.Table, name.Qualified, Phase.Tables,
-            [new PgCreateTable(name, columns) { Comments = comments }], diagnostics, dependsOn) { Extensions = extensions };
+            [.. before, new PgCreateTable(name, columns) { Comments = comments }, .. after], diagnostics, dependsOn)
+        {
+            Extensions = extensions,
+            CompatFunctions = after.Count > 0 ? ["graph"] : [],
+        };
+    }
+
+    /// <summary>The user-defined functions the current table's defaults and computed columns call.</summary>
+    private readonly List<ObjectName> _columnFunctions = [];
+
+    /// <summary>Every user-defined function a table's default or computed column calls.</summary>
+    private readonly HashSet<ObjectName> _tableFunctions = new(ObjectNameComparer.Instance);
+
+    private void NoteColumnFunctions(ExpressionResult result)
+    {
+        _columnFunctions.AddRange(result.UserFunctions);
+        _tableFunctions.UnionWith(result.UserFunctions);
+    }
+
+    /// <summary>
+    /// The functions tables call, and the functions those call, move to the Tables phase: they
+    /// are created with the tables, before the ones that call them (the planner orders a phase by
+    /// its dependencies). The rest of the routines stay in the Code phase.
+    /// </summary>
+    private List<TranslatedObject> WithTableFunctions(List<TranslatedObject> objects)
+    {
+        var functions = objects.Where(o => o.Kind == ObjectKind.Function && o.Phase == Phase.Code)
+            .GroupBy(o => o.Source, ObjectNameComparer.Instance).ToDictionary(g => g.Key, g => g.First(), ObjectNameComparer.Instance);
+        var early = new HashSet<ObjectName>(ObjectNameComparer.Instance);
+        var pending = new Stack<ObjectName>(_tableFunctions);
+        while (pending.Count > 0)
+        {
+            var name = pending.Pop();
+            if (!functions.TryGetValue(name, out var function) || !early.Add(name))
+                continue;
+            foreach (var callee in function.DependsOn)
+                pending.Push(callee);
+        }
+        return objects.Select(o => o.Kind == ObjectKind.Function && early.Contains(o.Source) && o.Phase == Phase.Code
+            ? o with { Phase = Phase.Tables } : o).ToList();
     }
 
     private PgColumnDef? Column(Table t, Column c, List<Diagnostic> diagnostics, List<string> extensions, List<PgUntranslated> comments)
@@ -369,17 +457,25 @@ public sealed partial class SchemaTranslator
                 diagnostics.Add(new Diagnostic(DiagnosticCodes.GeneratedColumnStored, Severity.Info, t.Name,
                     $"Computed column {t.Name}.{c.Name} is not persisted in SQL Server, but it is indexed or part of a key, which PostgreSQL allows only for a STORED generated column."));
             // PostgreSQL 18 allows no user-defined function, an mssql_compat helper included, in a VIRTUAL generated column.
-            bool usesHelper = result.CompatFunctions.Count > 0;
+            NoteColumnFunctions(result);
+            bool usesHelper = result.CompatFunctions.Count > 0 || result.UserFunctions.Count > 0;
             if (!computed.IsPersisted && !keyed && usesHelper && _options.TargetVersion >= 18)
                 diagnostics.Add(new Diagnostic(DiagnosticCodes.GeneratedColumnStored, Severity.Info, t.Name,
-                    $"Computed column {t.Name}.{c.Name} is not persisted in SQL Server, but it calls an mssql_compat helper ({string.Join(", ", result.CompatFunctions)}), which PostgreSQL allows only in a STORED generated column."));
-            generated = new PgGenerated(result.Expression, computed.IsPersisted || keyed || usesHelper);
+                    $"Computed column {t.Name}.{c.Name} is not persisted in SQL Server, but it calls a function ({string.Join(", ", result.CompatFunctions.Select(f => $"mssql_compat.{f}").Concat(result.UserFunctions.Select(f => f.ToString())))}), which PostgreSQL allows only in a STORED generated column."));
+            // PostgreSQL 18 gives a VIRTUAL generated column no value in a trigger's transition
+            // tables (inserted, deleted) or NEW, so a column a trigger on the table may read is STORED.
+            bool readByTrigger = !computed.IsPersisted && !keyed && !usesHelper && _options.TargetVersion >= 18 && ReadByTrigger(t, c.Name);
+            if (readByTrigger)
+                diagnostics.Add(new Diagnostic(DiagnosticCodes.GeneratedColumnStored, Severity.Info, t.Name,
+                    $"Computed column {t.Name}.{c.Name} is not persisted in SQL Server, but a trigger on the table names it, and PostgreSQL gives a VIRTUAL generated column no value in a trigger's inserted and deleted rows."));
+            generated = new PgGenerated(result.Expression, computed.IsPersisted || keyed || usesHelper || readByTrigger);
         }
 
         PgExpr? defaultValue = null;
         if (c.DefaultExpression is { } def && identity is null && generated is null)
         {
             var result = _expressions.Translate(def, t.Name, t.Columns, c.Type);
+            NoteColumnFunctions(result);
             diagnostics.AddRange(result.Diagnostics);
             extensions.AddRange(result.Extensions);
             if (result.Expression is null)
@@ -394,19 +490,45 @@ public sealed partial class SchemaTranslator
             collation = CaseInsensitiveCollation.Qualified;
             if (_options.TargetVersion < 18)
                 diagnostics.Add(new Diagnostic(DiagnosticCodes.LikeOnNondeterministic, Severity.Warning, t.Name,
-                    $"{t.Name}.{c.Name} gets a case-insensitive (nondeterministic) collation. PostgreSQL {_options.TargetVersion} allows no LIKE or substring search on it (18 does): LIKE on the column is rewritten as lower(… COLLATE \"default\") LIKE lower(…), but CHARINDEX, REPLACE and other substring searches of it fail until you target 18."));
+                    $"{t.Name}.{c.Name} gets a case-insensitive (nondeterministic) collation. PostgreSQL {_options.TargetVersion} allows no LIKE or substring search on it (18 does): LIKE, CHARINDEX, REPLACE and STRING_SPLIT on it are rewritten to match case-insensitively on the default collation, but other substring searches written by hand (strpos, position, split_part) fail until you target 18."));
         }
 
         if (c.IsRowGuidCol)
             diagnostics.Add(new Diagnostic(DiagnosticCodes.RowGuidColIgnored, Severity.Info, t.Name, $"ROWGUIDCOL on {t.Name}.{c.Name} is dropped."));
         if (c.IsSparse)
             diagnostics.Add(new Diagnostic(DiagnosticCodes.SparseIgnored, Severity.Info, t.Name, $"SPARSE on {t.Name}.{c.Name} is dropped."));
+        if (c.Features is { } features)
+            diagnostics.AddRange(FeatureDiagnostics(t, c, features));
 
         return new PgColumnDef(column, type, NotNull: !c.IsNullable && generated is null, Default: defaultValue,
             Identity: identity, Generated: generated, Collation: collation);
     }
 
+    /// <summary>A column's HIDDEN, masking and Always Encrypted, which PostgreSQL columns do not have (S2P2027).</summary>
+    private static IEnumerable<Diagnostic> FeatureDiagnostics(Table t, Column c, ColumnFeatures features)
+    {
+        if (features.Hidden)
+            yield return new Diagnostic(DiagnosticCodes.ColumnFeatureDropped, Severity.Warning, t.Name,
+                $"{t.Name}.{c.Name} is HIDDEN: SQL Server's SELECT * leaves it out, PostgreSQL's returns it (PostgreSQL has no hidden columns). List the columns in queries that must not see it.");
+        if (features.MaskingFunction is { } masking)
+            yield return new Diagnostic(DiagnosticCodes.ColumnFeatureDropped, Severity.Warning, t.Name,
+                $"{t.Name}.{c.Name} is masked ({masking}): in SQL Server a reader without UNMASK sees masked values; PostgreSQL has no data masking, so every reader with SELECT on the table sees the values. Restrict the column with column privileges, or a view that masks it.");
+        if (features.Encryption is { } encryption)
+            yield return new Diagnostic(DiagnosticCodes.ColumnFeatureDropped, Severity.Warning, t.Name,
+                $"{t.Name}.{c.Name} is Always Encrypted ({encryption}): SQL Server stores only ciphertext and the client holds the keys; PostgreSQL stores the column in the clear. The data copy reads it as SQL Server sends it, which is ciphertext unless the source connection string has Column Encryption Setting=Enabled and the client can reach the keys.");
+        if (features.XmlSchemaCollection is { } collection)
+            yield return new Diagnostic(DiagnosticCodes.ColumnFeatureDropped, Severity.Warning, t.Name,
+                $"{t.Name}.{c.Name} is typed xml ({collection}): SQL Server validates its values against the XML schema collection; PostgreSQL's xml checks only that they are well-formed. A CHECK constraint can test what matters (xpath_exists).");
+    }
+
     /// <summary>Whether an index, the primary key, a unique constraint or a foreign key (either side) uses the column.</summary>
+    /// <summary>Whether a trigger on the table names the column (as a word, bracketed or not).</summary>
+    private bool ReadByTrigger(Table t, string column) =>
+        _triggerTexts.TryGetValue(t.Name, out var texts)
+        && texts.Any(text => System.Text.RegularExpressions.Regex.IsMatch(text,
+            $@"(?<![\w@#$])\[?{System.Text.RegularExpressions.Regex.Escape(column)}\]?(?![\w@#$])",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant));
+
     private bool IsKeyedOrIndexed(Table t, string column)
     {
         bool Is(string name) => string.Equals(name, column, StringComparison.OrdinalIgnoreCase);
@@ -414,7 +536,8 @@ public sealed partial class SchemaTranslator
                || t.PrimaryKey?.Columns.Any(k => Is(k.Name)) == true
                || t.Uniques.Any(u => u.Columns.Any(k => Is(k.Name)))
                || t.ForeignKeys.Any(f => f.Columns.Any(Is))
-               || _referencedColumns.Contains($"{t.Name}.{column}");
+               || _referencedColumns.Contains($"{t.Name}.{column}")
+               || _model.IsIndexedByRoutine(t.Name, column);
     }
 
     /// <summary>
@@ -648,11 +771,77 @@ public sealed partial class SchemaTranslator
                     continue;
                 }
             }
+            var included = method is null ? FittingIncluded(t, ix, diagnostics) : ix.Included;
             yield return new TranslatedObject(source, ObjectKind.Index, $"{NameMapper.Quote(table.Schema)}.{NameMapper.Quote(name)}", Phase.Indexes,
                 [new PgCreateIndex(name, table, ix.Keys.Select(k => new PgIndexKey(_names.Column(t.Name, k.Name), k.Descending)).ToList(),
-                    ix.Included.Select(c => _names.Column(t.Name, c)).ToList(), ix.IsUnique, where, method)],
+                    included.Select(c => _names.Column(t.Name, c)).ToList(), ix.IsUnique, where, method)],
                 diagnostics, [t.Name]) { Extensions = extensions };
         }
+    }
+
+    /// <summary>The most a btree index row may hold in PostgreSQL (a third of an 8 kB page).</summary>
+    private const int BtreeRowLimit = 2704;
+
+    /// <summary>
+    /// The included columns that keep the index's longest possible row within
+    /// <see cref="BtreeRowLimit"/>. SQL Server does not limit included columns (only keys), but
+    /// PostgreSQL stores them in the btree row, and a row that does not fit fails the INSERT or
+    /// UPDATE (or the CREATE INDEX). Compression may make a long value fit, and how well depends
+    /// on the data and on <c>default_toast_compression</c> (lz4 from PostgreSQL 19), so the
+    /// longest value the type allows is counted: the widest included columns are left out until
+    /// the rest fit. Queries give the same results; an index-only scan cannot return those columns.
+    /// </summary>
+    private IReadOnlyList<string> FittingIncluded(Table t, TableIndex ix, List<Diagnostic> diagnostics)
+    {
+        if (ix.Included.Count == 0)
+            return ix.Included;
+        long Width(string column) =>
+            t.Columns.FirstOrDefault(c => c.Name.Equals(column, StringComparison.OrdinalIgnoreCase)) is { } c ? MaxBytes(c.Type) : 0;
+        // The row's header (8 bytes), and a 4-byte length or alignment for each column.
+        long row = 8 + ix.Keys.Concat(ix.Included.Select(c => new IndexColumn(c))).Sum(k => Width(k.Name) + 4);
+        var kept = ix.Included.ToList();
+        var dropped = new List<string>();
+        foreach (string column in ix.Included.OrderByDescending(Width))
+        {
+            if (row <= BtreeRowLimit)
+                break;
+            row -= Width(column) + 4;
+            kept.Remove(column);
+            dropped.Add(column);
+        }
+        if (dropped.Count > 0)
+        {
+            string list = string.Join(", ", dropped.Select(d =>
+                $"{d} ({t.Columns.FirstOrDefault(c => c.Name.Equals(d, StringComparison.OrdinalIgnoreCase))?.Type})"));
+            diagnostics.Add(new Diagnostic(DiagnosticCodes.IncludedColumnDropped, Severity.Warning, t.Name,
+                $"{ix.Name} on {t.Name} leaves out the included column{(dropped.Count == 1 ? "" : "s")} {list}: a PostgreSQL btree index row holds at most {BtreeRowLimit} bytes, " +
+                "and a long enough value would fail the INSERT or UPDATE. Queries give the same results; an index-only scan cannot return " +
+                (dropped.Count == 1 ? "it." : "them.")));
+        }
+        return kept;
+    }
+
+    /// <summary>
+    /// The most bytes a value of the type can take in PostgreSQL, uncompressed: UTF-8 takes up to
+    /// 3 bytes for a UTF-16 code unit (a surrogate pair is 4 bytes for 2), and up to 3 for a
+    /// character of a single-byte code page; <c>max</c> types have no limit.
+    /// </summary>
+    private static long MaxBytes(SqlServerType type)
+    {
+        if (type.IsMax)
+            return int.MaxValue;
+        bool utf8 = type.Collation?.Contains("UTF8", StringComparison.OrdinalIgnoreCase) == true;
+        return type.Name switch
+        {
+            "char" or "varchar" => (type.Length ?? 1) * (utf8 ? 1L : 3L),
+            "nchar" or "nvarchar" => (type.Length ?? 1) * 3L,
+            "sysname" => 128 * 3,
+            "binary" or "varbinary" => type.Length ?? 1,
+            "hierarchyid" => 892,
+            "sql_variant" => 8016,
+            "xml" or "text" or "ntext" or "image" or "geography" or "geometry" => int.MaxValue,
+            _ => 16,
+        };
     }
 
     /// <summary>
@@ -669,31 +858,7 @@ public sealed partial class SchemaTranslator
         var diagnostics = new List<Diagnostic>();
         void Unmapped(Severity severity, string message) =>
             diagnostics.Add(new Diagnostic(DiagnosticCodes.FullTextSettingUnmapped, severity, t.Name, message));
-        var keys = new List<PgIndexKey>();
-        foreach (var column in info.Columns)
-        {
-            var c = t.Columns.FirstOrDefault(x => x.Name.Equals(column.Name, StringComparison.OrdinalIgnoreCase));
-            string mapped = _names.Column(t.Name, column.Name);
-            if (c is null || Missing(t.Name, [mapped]).Count > 0)
-            {
-                Unmapped(Severity.Warning, $"{t.Name}.{column.Name} is not a column the table kept, so the full-text index leaves it out.");
-                continue;
-            }
-            if (!FullTextSearch.IsText(c.Type))
-            {
-                Unmapped(Severity.Warning, $"{t.Name}.{column.Name} holds {c.Type.Name} documents"
-                    + (column.TypeColumn is null ? "" : $" typed by {column.TypeColumn}")
-                    + ", which SQL Server reads through its filters for each file type; PostgreSQL text search has none, so the full-text index leaves the column out. Extract the text into a column of its own to search it.");
-                continue;
-            }
-            if (FullTextSearch.Config(column.Language) is null)
-                Unmapped(Severity.Warning, $"The full-text language {FullTextLanguages.Name(column.Language!.Value)} of {t.Name}.{column.Name} has no PostgreSQL text search configuration; it is indexed with simple (lower-cased words, no stemming, no stop words).");
-            keys.Add(new PgIndexKey(mapped, Expression: FullTextSearch.Vector(FullTextSearch.ColumnConfig(column), new PgColumnRef(mapped), c.Type)));
-        }
-        if (!info.StopList.Equals(FullTextIndex.SystemStopList, StringComparison.OrdinalIgnoreCase))
-            Unmapped(Severity.Info, info.StopList.Equals(FullTextIndex.NoStopList, StringComparison.OrdinalIgnoreCase)
-                ? $"The full-text index on {t.Name} has STOPLIST = OFF; PostgreSQL's configuration drops its own stop words, so searches for them match nothing."
-                : $"The full-text index on {t.Name} uses the stoplist {info.StopList}; PostgreSQL's configuration uses its own stop words. A text search dictionary with that list can replace them.");
+        var keys = FullTextSearch.GinKeys(t, info, _names, mapped => Missing(t.Name, [mapped]).Count == 0, Unmapped);
         if (keys.Count == 0)
             return new TranslatedObject(source, ObjectKind.Index, target, Phase.Indexes, [],
                 [.. diagnostics, new Diagnostic(DiagnosticCodes.IndexTypeUnsupported, Severity.Warning, t.Name,

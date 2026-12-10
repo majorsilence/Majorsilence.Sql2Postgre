@@ -9,6 +9,11 @@ internal static class AdoNetMap
 
     public static bool IsSqlClient(string? ns) => ns is not null && SqlClientNamespaces.Contains(ns, StringComparer.Ordinal);
 
+    /// <summary>The namespaces of SqlDataRecord and SqlMetaData: the converter's own classes replace them (WP A.13).</summary>
+    public static readonly string[] ServerNamespaces = ["Microsoft.Data.SqlClient.Server", "Microsoft.SqlServer.Server"];
+
+    public static bool IsServer(string? ns) => ns is not null && ServerNamespaces.Contains(ns, StringComparer.OrdinalIgnoreCase);
+
     /// <summary>SqlClient types and their Npgsql counterparts.</summary>
     public static readonly Dictionary<string, string> Types = new(StringComparer.Ordinal)
     {
@@ -28,13 +33,33 @@ internal static class AdoNetMap
         ["SqlException"] = "NpgsqlException",
     };
 
+    /// <summary>
+    /// SqlBulkCopy and its companion types: PostgresBulkCopy and its companions, which the converter
+    /// adds to the project (<see cref="CodeHelpers.BulkCopy"/>) over Npgsql's binary COPY.
+    /// </summary>
+    public static readonly Dictionary<string, string> BulkCopyTypes = new(StringComparer.Ordinal)
+    {
+        ["SqlBulkCopy"] = "PostgresBulkCopy",
+        ["SqlBulkCopyOptions"] = "PostgresBulkCopyOptions",
+        ["SqlBulkCopyColumnMapping"] = "PostgresBulkCopyColumnMapping",
+        ["SqlBulkCopyColumnMappingCollection"] = "PostgresBulkCopyColumnMappingCollection",
+        ["SqlRowsCopiedEventArgs"] = "PostgresRowsCopiedEventArgs",
+        ["SqlRowsCopiedEventHandler"] = "PostgresRowsCopiedEventHandler",
+    };
+
+    /// <summary>
+    /// SqlDataRecord and SqlMetaData, which build the rows of a table-valued parameter: the classes
+    /// of the same shape the converter adds to the project (<see cref="CodeHelpers.DataRecord"/>).
+    /// </summary>
+    public static readonly Dictionary<string, string> RecordTypes = new(StringComparer.Ordinal)
+    {
+        ["SqlDataRecord"] = "PostgresDataRecord",
+        ["SqlMetaData"] = "PostgresMetaData",
+    };
+
     /// <summary>SqlClient types with no Npgsql counterpart of the same shape, and why.</summary>
     public static readonly Dictionary<string, (string Code, string Why)> Unsupported = new(StringComparer.Ordinal)
     {
-        ["SqlBulkCopy"] = (DiagnosticCodes.SqlBulkCopy,
-            "SqlBulkCopy has no Npgsql class of the same shape: use NpgsqlConnection.BeginBinaryImport (COPY … FROM STDIN (FORMAT BINARY)), writing each row with StartRow and Write."),
-        ["SqlBulkCopyOptions"] = (DiagnosticCodes.SqlBulkCopy, "SqlBulkCopyOptions belongs to SqlBulkCopy (see the same line for its replacement)."),
-        ["SqlBulkCopyColumnMapping"] = (DiagnosticCodes.SqlBulkCopy, "SqlBulkCopyColumnMapping belongs to SqlBulkCopy: with COPY, the column list is part of the COPY command."),
         ["SqlDependency"] = (DiagnosticCodes.SqlClientOnly, "SqlDependency (query notifications) has no Npgsql equivalent: use LISTEN/NOTIFY with a trigger that calls pg_notify."),
         ["SqlCredential"] = (DiagnosticCodes.SqlClientOnly, "SqlCredential has no Npgsql equivalent: put Username and Password in the connection string, or use a password provider."),
         ["SqlInfoMessageEventArgs"] = (DiagnosticCodes.SqlClientOnly, "PRINT/RAISERROR messages arrive through NpgsqlConnection.Notice (NoticeEventArgs.Notice), not InfoMessage."),
@@ -109,12 +134,12 @@ internal static class AdoNetMap
         [50000] = ["P0001"], // RAISERROR / THROW with a message
     };
 
-    /// <summary>System.Data.SqlTypes types.</summary>
-    public static readonly HashSet<string> SqlTypes = new(StringComparer.Ordinal)
-    {
-        "SqlString", "SqlInt16", "SqlInt32", "SqlInt64", "SqlByte", "SqlBoolean", "SqlDecimal", "SqlDouble", "SqlSingle",
-        "SqlMoney", "SqlDateTime", "SqlGuid", "SqlBinary", "SqlBytes", "SqlChars", "SqlXml",
-    };
+    /// <summary>SqlDataReader's System.Data.SqlTypes getters, which PostgresSqlTypes gives any data reader (WP A.9).</summary>
+    public static readonly string[] SqlTypesGetters =
+    [
+        "GetSqlString", "GetSqlInt16", "GetSqlInt32", "GetSqlInt64", "GetSqlByte", "GetSqlBoolean", "GetSqlDecimal", "GetSqlDouble", "GetSqlSingle",
+        "GetSqlMoney", "GetSqlDateTime", "GetSqlGuid", "GetSqlBinary", "GetSqlBytes", "GetSqlChars", "GetSqlXml", "GetSqlValue", "GetSqlValues",
+    ];
 
     /// <summary>The SqlException members other than Message, and why each has no direct counterpart.</summary>
     public static readonly Dictionary<string, string> ExceptionMembers = new(StringComparer.Ordinal)

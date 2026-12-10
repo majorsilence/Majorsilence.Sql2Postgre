@@ -2,6 +2,7 @@ using System.Text;
 using Majorsilence.Sql2Postgre.Model;
 using Majorsilence.Sql2Postgre.Postgres;
 using Majorsilence.Sql2Postgre.Translation.Names;
+using Majorsilence.Sql2Postgre.Translation.Sql;
 using Majorsilence.Sql2Postgre.Translation.Types;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
@@ -18,7 +19,7 @@ namespace Majorsilence.Sql2Postgre.CodeConversion.Rules;
 /// <item><c>UseSqlServer</c> → <c>UseNpgsql</c>;</item>
 /// <item>column types, default and computed SQL through the type mapper and the expression translator;</item>
 /// <item>identity columns, and SQL Server-only options removed (S2P8040);</item>
-/// <item>EF.Functions methods with no PostgreSQL counterpart (S2P8042) and migrations (S2P8043) reported;</item>
+/// <item>EF.Functions methods SQL Server has: DateDiff…, IsDate, IsNumeric and DateFromParts through PostgresEfFunctions (WP A.11), the others reported (S2P8042); migrations reported (S2P8043);</item>
 /// <item>with <c>NameStyle = Lower</c>, a loop at the end of <c>OnModelCreating</c> that names every table, column, key, index and foreign key in lower case, as the converted schema does (S2P8041).</item>
 /// </list>
 /// </summary>
@@ -122,8 +123,189 @@ public sealed class EfCoreRule : ICodeRule
             c.Report(DiagnosticCodes.EfSqlServerFunction, Severity.Error, call.Method,
                 "Temporal tables (IsTemporal) have no PostgreSQL counterpart: keep history with a trigger into a history table, and query it explicitly.");
         else if (call.Receiver.EndsWith("EF.Functions", StringComparison.Ordinal) && SqlServerFunctions.Contains(method))
+            Function(c, call, cs);
+    }
+
+    /// <summary>EF.Functions.DateDiffX parts that mssql_compat.datediff counts as SQL Server does.</summary>
+    private static readonly Dictionary<string, string> DateDiffParts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["DateDiffYear"] = "year", ["DateDiffMonth"] = "month", ["DateDiffWeek"] = "week", ["DateDiffDay"] = "day", ["DateDiffHour"] = "hour",
+        ["DateDiffMinute"] = "minute", ["DateDiffSecond"] = "second", ["DateDiffMillisecond"] = "millisecond", ["DateDiffMicrosecond"] = "microsecond",
+        ["DateDiffNanosecond"] = "nanosecond",
+    };
+
+    /// <summary>EF.Functions methods that become the PostgresEfFunctions method of the same name: the compat helper behind it, and the number of arguments.</summary>
+    private static readonly Dictionary<string, (string Helper, int Arguments)> Renamed = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["DateTimeFromParts"] = ("datetimefromparts", 7), ["DateTime2FromParts"] = ("datetime2fromparts", 8),
+        ["SmallDateTimeFromParts"] = ("smalldatetimefromparts", 5), ["TimeFromParts"] = ("timefromparts", 5),
+        ["DataLength"] = ("datalength_nvarchar", 1),
+        ["AtTimeZone"] = ("time_zone", 2), ["DateTimeOffsetFromParts"] = ("datetimeoffsetfromparts", 10),
+    };
+
+    /// <summary>
+    /// A SQL Server EF.Functions method (WP A.11): DateDiff…, IsDate, IsNumeric and DateFromParts
+    /// become PostgresEfFunctions methods, which EF maps to mssql_compat helpers and make_date;
+    /// the others stay reported.
+    /// </summary>
+    private static void Function(CodeContext c, Call call, bool cs)
+    {
+        string method = call.Method.ValueText;
+        var (open, close) = call.Invocation switch
+        {
+            CSS.InvocationExpressionSyntax i => (i.ArgumentList.OpenParenToken, i.ArgumentList.CloseParenToken),
+            VBS.InvocationExpressionSyntax { ArgumentList: { } a } => (a.OpenParenToken, a.CloseParenToken),
+            _ => (default, default),
+        };
+        bool compat = c.Options.Schema.UseCompatSchema;
+        if (method.Equals("Contains", StringComparison.OrdinalIgnoreCase) || method.Equals("FreeText", StringComparison.OrdinalIgnoreCase))
+        {
+            FullText(c, call, open, close);
+            return;
+        }
+        string? helper = null;
+        string? replacement = null;
+        if (DateDiffParts.TryGetValue(method, out var part) && compat && call.Arguments.Count == 2)
+        {
+            replacement = $"{CodeHelpers.EfFunctions}.DateDiff(\"{part}\", ";
+            helper = "datediff";
+        }
+        else if ((method.Equals("IsDate", StringComparison.OrdinalIgnoreCase) || method.Equals("IsNumeric", StringComparison.OrdinalIgnoreCase)) && compat && call.Arguments.Count == 1)
+        {
+            string name = method.Equals("IsDate", StringComparison.OrdinalIgnoreCase) ? "IsDate" : "IsNumeric";
+            replacement = $"({CodeHelpers.EfFunctions}.{name}(";
+            helper = name.ToLowerInvariant();
+            c.Edit(close, cs ? ") == 1)" : ") = 1)", $"EF.Functions.{name} → {CodeHelpers.EfFunctions}.{name} = 1");
+        }
+        else if (method.Equals("DateFromParts", StringComparison.OrdinalIgnoreCase) && call.Arguments.Count == 3)
+            replacement = $"{CodeHelpers.EfFunctions}.DateFromParts(";
+        else if (Renamed.TryGetValue(method, out var renamed) && compat && call.Arguments.Count == renamed.Arguments)
+        {
+            replacement = $"{CodeHelpers.EfFunctions}.{Renamed.Keys.First(k => k.Equals(method, StringComparison.OrdinalIgnoreCase))}(";
+            helper = renamed.Helper;
+        }
+        if (replacement is null || open.RawKind == 0)
+        {
             c.Report(DiagnosticCodes.EfSqlServerFunction, Severity.Error, call.Method,
                 $"EF.Functions.{method} is SQL Server's: write it with what Npgsql translates (date arithmetic such as (end.Date - start.Date).Days, string methods, or EF.Functions.ILike / to_tsvector for search).");
+            return;
+        }
+        c.Edit(TextSpan.FromBounds(call.Access!.SpanStart, open.Span.End), replacement, $"EF.Functions.{method} → {CodeHelpers.EfFunctions}");
+        c.Helpers.Add(CodeHelpers.EfFunctions);
+        if (helper is not null)
+            c.CompatFunctions.Add(helper);
+        string file = CodeHelpers.FileName(CodeHelpers.EfFunctions, c.Language.Name);
+        c.Report(DiagnosticCodes.EfSqlServerFunction, Severity.Warning, call.Method,
+            helper is null
+                ? $"EF.Functions.{method} becomes {CodeHelpers.EfFunctions}.{method}, from a class the converter adds to the project ({file}), which EF maps to PostgreSQL's make_date "
+                  + "once PostgresEfFunctions.Register(modelBuilder) runs in OnModelCreating."
+                : $"EF.Functions.{method} becomes a {CodeHelpers.EfFunctions} method, from a class the converter adds to the project ({file}), which EF maps to "
+                  + $"{c.Options.Schema.CompatSchemaName}.{helper} (SQL Server's behaviour) once PostgresEfFunctions.Register(modelBuilder) runs in OnModelCreating. "
+                  + $"The helper must exist in the database: sql2pg code writes it to {CodeHelpers.CompatScript}. "
+                  + (helper == "datediff" ? "DateTime and DateOnly arguments are covered; DateTimeOffset, TimeSpan and TimeOnly are not. " : "")
+                  + (helper is "time_zone" or "datetimeoffsetfromparts" ? "A DateTimeOffset read from PostgreSQL has offset zero, where SQL Server gives the zone's: the same instant. " : "")
+                  + (helper == "datalength_nvarchar" ? "A string counts UTF-16 bytes, as SQL Server does for nvarchar (EF's default); a varchar column counts one byte per character there, and the other argument types (numbers, dates) are not covered. " : ""));
+    }
+
+    /// <summary>
+    /// <c>EF.Functions.Contains(column, condition[, language])</c> and <c>FreeText</c> (WP A.16) become
+    /// Npgsql's <c>ToTsVector(config, column).Matches(…)</c>, the converted full-text index's
+    /// expression, with the condition read by mssql_compat.contains_query or freetext_query.
+    /// </summary>
+    private static void FullText(CodeContext c, Call call, SyntaxToken open, SyntaxToken close)
+    {
+        bool contains = call.Method.ValueText.Equals("Contains", StringComparison.OrdinalIgnoreCase);
+        string method = contains ? "Contains" : "FreeText";
+        void Reported(string why) => c.Report(DiagnosticCodes.EfSqlServerFunction, Severity.Error, call.Method,
+            $"EF.Functions.{method} was not converted: {why}. Write it as EF.Functions.ToTsVector(config, column).Matches(…), with the configuration of the column's full-text index.");
+
+        if (!c.Options.Schema.UseCompatSchema)
+        {
+            Reported("its search condition is read by an mssql_compat helper, and the compat schema is disabled");
+            return;
+        }
+        if (open.RawKind == 0 || call.Arguments.Count is not (2 or 3) || call.Arguments.Any(Named))
+        {
+            Reported("it takes a column, a condition and optionally a language, without names");
+            return;
+        }
+        int? language = null;
+        if (call.Arguments.Count == 3)
+        {
+            if (!int.TryParse(call.Arguments[2].ToString(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int lcid))
+            {
+                Reported("its language is not a constant LCID");
+                return;
+            }
+            language = lcid;
+        }
+        var (config, isXml) = FullTextColumnConfig(c.Options.Model, ColumnName(c, call.Arguments[0]));
+        if (isXml)
+        {
+            Reported("the full-text column is xml, whose index is over its text");
+            return;
+        }
+        config ??= language is { } l ? FullTextSearch.Config(l) ?? "simple" : null;
+        if (config is null)
+        {
+            Reported(c.Options.Model is null
+                ? "the configuration of its full-text index is not known without --source"
+                : "no single full-text configuration is known for its column in --source");
+            return;
+        }
+        string queryConfig = language is { } asked ? FullTextSearch.Config(asked) ?? "simple" : config;
+        string function = contains ? "ContainsQuery" : "FreeTextQuery";
+        string Literal(string value) => c.Language.StringLiteral(value, call.Arguments[0]);
+        SyntaxToken CommaBefore(SyntaxNode argument) => argument.GetFirstToken().GetPreviousToken();
+
+        c.Edit(TextSpan.FromBounds(call.Method.SpanStart, open.Span.End), $"ToTsVector({Literal(config)}, ", $"EF.Functions.{method} → text search");
+        c.Edit(CommaBefore(call.Arguments[1]), $").Matches({CodeHelpers.EfFunctions}.{function}({Literal(queryConfig)},", $"EF.Functions.{method}: the condition");
+        if (language is not null)
+            c.Edit(TextSpan.FromBounds(CommaBefore(call.Arguments[2]).SpanStart, call.Arguments[2].Span.End), "", "the language is the configuration");
+        c.Edit(close, "))", $"EF.Functions.{method}: closed");
+        c.Helpers.Add(CodeHelpers.EfFunctions);
+        string helper = contains ? "contains_query" : "freetext_query";
+        c.CompatFunctions.Add(helper);
+        c.Report(DiagnosticCodes.EfSqlServerFunction, Severity.Warning, call.Method,
+            $"EF.Functions.{method} becomes PostgreSQL text search in the {config} configuration, which uses the converted full-text index; "
+            + $"{CodeHelpers.EfFunctions}.{function} is {c.Options.Schema.CompatSchemaName}.{helper} (sql2pg code writes it to {CodeHelpers.CompatScript}), mapped once "
+            + "PostgresEfFunctions.Register(modelBuilder) runs in OnModelCreating. Which rows match differs as S2P3042 describes: stemming and stop words are PostgreSQL's.");
+    }
+
+    private static bool Named(SyntaxNode argument) =>
+        argument.Parent is CSS.ArgumentSyntax { NameColon: not null } or VBS.SimpleArgumentSyntax { IsNamed: true };
+
+    /// <summary>The column a property access names: <c>x.Body</c>, or <c>EF.Property&lt;string&gt;(x, "Body")</c>.</summary>
+    private static string? ColumnName(CodeContext c, SyntaxNode argument) => argument switch
+    {
+        CSS.PostfixUnaryExpressionSyntax forgiving => ColumnName(c, forgiving.Operand),
+        CSS.MemberAccessExpressionSyntax m => m.Name.Identifier.ValueText,
+        VBS.MemberAccessExpressionSyntax m => m.Name.Identifier.ValueText,
+        CSS.InvocationExpressionSyntax { ArgumentList.Arguments: [_, var name] } i when i.Expression.ToString().Contains("EF.Property", StringComparison.Ordinal) =>
+            c.Language.StringValue(name.Expression),
+        VBS.InvocationExpressionSyntax { ArgumentList.Arguments: [_, VBS.SimpleArgumentSyntax name] } i when i.Expression.ToString().Contains("EF.Property", StringComparison.OrdinalIgnoreCase) =>
+            c.Language.StringValue(name.Expression),
+        _ => null,
+    };
+
+    /// <summary>
+    /// The text search configuration of the source's full-text columns named <paramref name="column"/>,
+    /// or of all its full-text columns when none is (a property can be mapped to another name), when
+    /// they agree on one; and whether such a named column is xml.
+    /// </summary>
+    private static (string? Config, bool IsXml) FullTextColumnConfig(DatabaseModel? model, string? column)
+    {
+        var indexed = (model?.Source?.Tables ?? [])
+            .SelectMany(t => t.Indexes.Where(i => i.Type == "fulltext" && i.FullText is not null).SelectMany(i => i.FullText!.Columns.Select(f => (
+                f.Name,
+                Config: FullTextSearch.ColumnConfig(f),
+                Type: t.Columns.FirstOrDefault(x => x.Name.Equals(f.Name, StringComparison.OrdinalIgnoreCase))?.Type))))
+            .ToList();
+        var named = indexed.Where(x => x.Name.Equals(column, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (named.Any(x => x.Type?.Name == "xml"))
+            return (null, true);
+        var configs = (named.Count > 0 ? named : indexed).Select(x => x.Config).Distinct(StringComparer.Ordinal).ToList();
+        return (configs.Count == 1 ? configs[0] : null, false);
     }
 
     /// <summary>A SQL Server column type as the PostgreSQL type the schema converter maps it to.</summary>
@@ -140,71 +322,86 @@ public sealed class EfCoreRule : ICodeRule
     // ---- naming ----
 
     /// <summary>
-    /// EF Core quotes names exactly as its model has them, and the converted schema's are lower
-    /// case: a loop at the end of OnModelCreating names everything the same way.
+    /// What the converter adds to each DbContext's OnModelCreating (made if there is none):
+    /// <c>PostgresEfFunctions.Register(modelBuilder)</c> when the project uses that class (WP A.11),
+    /// and, with <c>NameStyle = Lower</c>, a loop that names every table, column, key, index and
+    /// foreign key in lower case, as the converted schema does (EF Core quotes names exactly as its
+    /// model has them).
     /// </summary>
     private static void Naming(CodeContext c, bool cs)
     {
-        if (c.Options.Schema.NameStyle == NameStyle.Preserve)
-            return;
+        bool register = c.Helpers.Contains(CodeHelpers.EfFunctions) || c.Options.RegisterEfFunctions;
+        bool lower = c.Options.Schema.NameStyle == NameStyle.Lower;
+        bool snake = c.Options.Schema.NameStyle == NameStyle.SnakeCase;
+        string schemaArgument = c.Options.Schema.CompatSchemaName == "mssql_compat" ? "" : ", " + c.Language.StringLiteral(c.Options.Schema.CompatSchemaName, c.Root);
+        string nl = NewLine(c);
         foreach (var type in c.Root.DescendantNodes())
         {
             switch (type)
             {
                 case CSS.ClassDeclarationSyntax cls when cls.BaseList?.Types.Any(t => t.ToString().Contains("DbContext", StringComparison.Ordinal)) == true:
-                    if (c.Options.Schema.NameStyle == NameStyle.SnakeCase)
-                    {
+                {
+                    if (snake)
                         c.Report(DiagnosticCodes.EfNaming, Severity.Warning, cls.Identifier,
                             "The schema is converted with snake_case names: name the model to match (the EFCore.NamingConventions package's UseSnakeCaseNamingConvention does it).");
+                    if (!register && !lower)
                         continue;
-                    }
                     var method = cls.Members.OfType<CSS.MethodDeclarationSyntax>().FirstOrDefault(m => m.Identifier.ValueText == "OnModelCreating");
                     string indent = Indent(c, cls) + "    ";
+                    string Added(string builder, string inner) =>
+                        (register ? $"{inner}{CodeHelpers.EfFunctions}.Register({builder}{schemaArgument});{nl}" : "") + (lower ? CSharpLoop(builder, inner, c) : "");
                     if (method?.Body is { } body)
                     {
                         string builder = method.ParameterList.Parameters.FirstOrDefault()?.Identifier.ValueText ?? "modelBuilder";
-                        c.Edit(new TextSpan(LineStart(c, body.CloseBraceToken.SpanStart), 0), CSharpLoop(builder, indent + "    ", c), "name the model as the converted schema");
+                        c.Edit(new TextSpan(LineStart(c, body.CloseBraceToken.SpanStart), 0), Added(builder, indent + "    "), "OnModelCreating: what the converted schema needs");
                     }
                     else if (method is null)
-                    {
-                        string nl = NewLine(c);
                         c.Edit(new TextSpan(LineStart(c, cls.CloseBraceToken.SpanStart), 0),
                             $"{nl}{indent}protected override void OnModelCreating(ModelBuilder modelBuilder){nl}{indent}{{{nl}{indent}    base.OnModelCreating(modelBuilder);{nl}"
-                            + CSharpLoop("modelBuilder", indent + "    ", c) + indent + "}" + nl, "name the model as the converted schema");
+                            + Added("modelBuilder", indent + "    ") + indent + "}" + nl, "OnModelCreating: what the converted schema needs");
+                    else if (method.ExpressionBody is { } arrow && !method.SemicolonToken.IsMissing)
+                    {
+                        // => statement; becomes a block holding the statement and what is added.
+                        string builder = method.ParameterList.Parameters.FirstOrDefault()?.Identifier.ValueText ?? "modelBuilder";
+                        c.Edit(TextSpan.FromBounds(method.ParameterList.Span.End, arrow.Expression.SpanStart), $"{nl}{indent}{{{nl}{indent}    ", "OnModelCreating given a block body");
+                        c.Edit(method.SemicolonToken.Span, ";" + nl + Added(builder, indent + "    ") + indent + "}", "OnModelCreating: what the converted schema needs");
                     }
                     else
-                    {
-                        c.Report(DiagnosticCodes.EfNaming, Severity.Warning, method.Identifier,
-                            "OnModelCreating has an expression body: give it a block body and the naming loop sql2pg adds elsewhere (see docs/code-conversion.md).");
                         continue;
-                    }
-                    c.Report(DiagnosticCodes.EfNaming, Severity.Info, cls.Identifier,
-                        "OnModelCreating names every table, column, key, index and foreign key in lower case, as the converted schema does (EF Core quotes names exactly as its model has them).");
+                    if (lower)
+                        c.Report(DiagnosticCodes.EfNaming, Severity.Info, cls.Identifier,
+                            "OnModelCreating names every table, column, key, index and foreign key in lower case, as the converted schema does (EF Core quotes names exactly as its model has them).");
+                    if (register)
+                        c.Helpers.Add(CodeHelpers.EfFunctions);
                     break;
+                }
                 case VBS.ClassBlockSyntax vb when vb.Inherits.Any(i => i.Types.Any(t => t.ToString().Contains("DbContext", StringComparison.OrdinalIgnoreCase))):
-                    if (c.Options.Schema.NameStyle == NameStyle.SnakeCase)
-                    {
+                {
+                    if (snake)
                         c.Report(DiagnosticCodes.EfNaming, Severity.Warning, vb.ClassStatement.Identifier,
                             "The schema is converted with snake_case names: name the model to match (the EFCore.NamingConventions package's UseSnakeCaseNamingConvention does it).");
+                    if (!register && !lower)
                         continue;
-                    }
                     var sub = vb.Members.OfType<VBS.MethodBlockSyntax>().FirstOrDefault(m => m.SubOrFunctionStatement.Identifier.ValueText.Equals("OnModelCreating", StringComparison.OrdinalIgnoreCase));
                     string vbIndent = Indent(c, vb) + "    ";
+                    string Added(string builder, string inner) =>
+                        (register ? $"{inner}{CodeHelpers.EfFunctions}.Register({builder}{schemaArgument}){nl}" : "") + (lower ? VisualBasicLoop(builder, inner, c) : "");
                     if (sub is not null)
                     {
                         string builder = sub.SubOrFunctionStatement.ParameterList?.Parameters.FirstOrDefault()?.Identifier.Identifier.ValueText ?? "modelBuilder";
-                        c.Edit(new TextSpan(LineStart(c, sub.EndSubOrFunctionStatement.SpanStart), 0), VisualBasicLoop(builder, vbIndent + "    ", c), "name the model as the converted schema");
+                        c.Edit(new TextSpan(LineStart(c, sub.EndSubOrFunctionStatement.SpanStart), 0), Added(builder, vbIndent + "    "), "OnModelCreating: what the converted schema needs");
                     }
                     else
-                    {
-                        string nl = NewLine(c);
                         c.Edit(new TextSpan(LineStart(c, vb.EndClassStatement.SpanStart), 0),
                             $"{nl}{vbIndent}Protected Overrides Sub OnModelCreating(modelBuilder As ModelBuilder){nl}{vbIndent}    MyBase.OnModelCreating(modelBuilder){nl}"
-                            + VisualBasicLoop("modelBuilder", vbIndent + "    ", c) + $"{vbIndent}End Sub{nl}", "name the model as the converted schema");
-                    }
-                    c.Report(DiagnosticCodes.EfNaming, Severity.Info, vb.ClassStatement.Identifier,
-                        "OnModelCreating names every table, column, key, index and foreign key in lower case, as the converted schema does (EF Core quotes names exactly as its model has them).");
+                            + Added("modelBuilder", vbIndent + "    ") + $"{vbIndent}End Sub{nl}", "OnModelCreating: what the converted schema needs");
+                    if (lower)
+                        c.Report(DiagnosticCodes.EfNaming, Severity.Info, vb.ClassStatement.Identifier,
+                            "OnModelCreating names every table, column, key, index and foreign key in lower case, as the converted schema does (EF Core quotes names exactly as its model has them).");
+                    if (register)
+                        c.Helpers.Add(CodeHelpers.EfFunctions);
                     break;
+                }
             }
         }
     }

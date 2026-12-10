@@ -1,0 +1,40 @@
+Imports System.Linq
+Imports Microsoft.EntityFrameworkCore
+
+Public Class DocContext
+    Inherits DbContext
+
+    Public ReadOnly Property Docs As DbSet(Of Doc)
+
+    Public Function Search(words As String) As Integer
+        Return Docs.Count(Function(d) EF.Functions.ToTsVector("english", d.Body).Matches(PostgresEfFunctions.ContainsQuery("english", "apple"))) +
+            Docs.Count(Function(d) Not EF.Functions.ToTsVector("german", EF.Property(Of String)(d, "Title")).Matches(PostgresEfFunctions.FreeTextQuery("german", words))) +
+            Docs.Count(Function(d) EF.Functions.Contains(d.Body, words))
+    End Function
+
+    Protected Overrides Sub OnModelCreating(modelBuilder As ModelBuilder)
+        MyBase.OnModelCreating(modelBuilder)
+        PostgresEfFunctions.Register(modelBuilder)
+        ' sql2pg: name tables, columns, keys, indexes and foreign keys as the converted schema does.
+        For Each entity In modelBuilder.Model.GetEntityTypes()
+            If entity.GetTableName() IsNot Nothing Then entity.SetTableName(entity.GetTableName().ToLowerInvariant())
+            If entity.GetSchema() IsNot Nothing Then entity.SetSchema(If(entity.GetSchema().ToLowerInvariant() = "dbo", "public", entity.GetSchema().ToLowerInvariant()))
+            For Each [property] In entity.GetProperties()
+                [property].SetColumnName([property].GetColumnName().ToLowerInvariant())
+                ' datetime and datetime2 are converted to timestamp (without time zone); Npgsql's default for DateTime is timestamptz.
+                If ([property].ClrType Is GetType(Date) OrElse [property].ClrType Is GetType(Date?)) AndAlso [property].FindAnnotation("Relational:ColumnType") Is Nothing Then
+                    [property].SetColumnType("timestamp without time zone")
+                End If
+            Next
+            For Each key In entity.GetKeys()
+                key.SetName(key.GetName()?.ToLowerInvariant())
+            Next
+            For Each foreignKey In entity.GetForeignKeys()
+                foreignKey.SetConstraintName(foreignKey.GetConstraintName()?.ToLowerInvariant())
+            Next
+            For Each index In entity.GetIndexes()
+                index.SetDatabaseName(index.GetDatabaseName()?.ToLowerInvariant())
+            Next
+        Next
+    End Sub
+End Class

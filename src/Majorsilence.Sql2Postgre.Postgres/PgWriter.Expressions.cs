@@ -59,7 +59,7 @@ public static partial class PgWriter
     /// <summary>Dynamic SQL as a string literal, or format() when markers stand for run-time names and values.</summary>
     private static string DynamicSql(PgDynamicSql d)
     {
-        string sql = string.Join("\n", d.Statements.Select(s => Write(s, 18).TrimEnd('\n').TrimEnd(';')));
+        string sql = string.Join("\n", d.Statements.Select(s => Write(s, d.TargetVersion).TrimEnd('\n').TrimEnd(';')));
         if (d.Arguments.Count == 0)
             return PgLiteral.String(sql).Sql;
         sql = sql.Replace("%", "%%");
@@ -100,15 +100,25 @@ public static partial class PgWriter
         string call = $"{f.Name}({args})";
         if (f.Filter is not null)
             call += $" FILTER (WHERE {Expression(f.Filter)})";
-        return f.Over is null ? call : $"{call} OVER ({Window(f.Over)})";
+        if (f.IgnoreNulls)
+            call += " IGNORE NULLS";
+        if (f.Over is null)
+            return call;
+        // OVER w, without parentheses, when the window is the named one as it is.
+        return f.Over is { Name: { } name, PartitionBy.Count: 0, OrderBy.Count: 0, Frame: null } ? $"{call} OVER {Q(name)}" : $"{call} OVER ({Window(f.Over)})";
     }
 
     public static string SortKeys(IEnumerable<PgSortKey> keys) => string.Join(", ", keys.Select(k =>
         Expression(k.Expression) + (k.Descending ? " DESC" : "") + (k.NullsFirst switch { true => " NULLS FIRST", false => " NULLS LAST", null => "" })));
 
+    /// <summary>A window's specification, inside its parentheses (also in a WINDOW clause).</summary>
+    public static string WindowSpec(PgWindow w) => Window(w);
+
     private static string Window(PgWindow w)
     {
         var parts = new List<string>();
+        if (w.Name is not null)
+            parts.Add(Q(w.Name));
         if (w.PartitionBy.Count > 0)
             parts.Add("PARTITION BY " + string.Join(", ", w.PartitionBy.Select(Expression)));
         if (w.OrderBy.Count > 0)

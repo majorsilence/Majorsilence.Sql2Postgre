@@ -1,0 +1,36 @@
+-- WideWorldImporters' Website.VehicleTemperatures and RecordDeliveryVanTemperatures patterns.
+CREATE TABLE dbo.Reading (Id int NOT NULL PRIMARY KEY, IsCompressed bit NOT NULL, FullData nvarchar(1000) NULL,
+    CompressedData varbinary(max) NULL, Note varchar(50) NULL, Code char(4) NULL, Packed AS COMPRESS(Note), Hash AS CAST(Note AS varbinary(20)));
+GO
+CREATE VIEW dbo.Readings AS
+SELECT Id, CASE WHEN IsCompressed <> 0 THEN CAST(DECOMPRESS(CompressedData) AS nvarchar(1000)) ELSE FullData END AS FullData
+FROM dbo.Reading;
+GO
+CREATE PROCEDURE dbo.Record @Id int, @Data nvarchar(1000), @IsCompressed bit AS
+    INSERT dbo.Reading (Id, IsCompressed, FullData, CompressedData)
+    VALUES (@Id, @IsCompressed, CASE WHEN @IsCompressed = 0 THEN @Data END, CASE WHEN @IsCompressed <> 0 THEN COMPRESS(@Data) END);
+GO
+-- Casts: nvarchar is UTF-16LE, varchar the code page; binary(n) is padded, varbinary(n) cut.
+CREATE VIEW dbo.Casts AS
+SELECT CAST(FullData AS varbinary(max)) AS u, CONVERT(varbinary(8), Note) AS v, CAST(Code AS binary(6)) AS b,
+    CAST(CompressedData AS varchar(20)) AS s, CONVERT(nvarchar(max), CompressedData) AS n, TRY_CAST(CompressedData AS nvarchar(10)) AS t,
+    CAST(SUBSTRING(CompressedData, 1, 4) AS nvarchar(2)) AS head, DATALENGTH(COMPRESS(0x0102)) AS len, DECOMPRESS(CompressedData) AS raw,
+    CompressedData + 0x00 AS longer
+FROM dbo.Reading;
+GO
+-- Implicit conversions of binary data to strings.
+CREATE PROCEDURE dbo.Implicit @Id int AS
+BEGIN
+    DECLARE @s nvarchar(100) = DECOMPRESS((SELECT CompressedData FROM dbo.Reading WHERE Id = @Id));
+    DECLARE @v varchar(100);
+    SET @v = 0x4142;
+    UPDATE dbo.Reading SET FullData = DECOMPRESS(CompressedData) WHERE Id = @Id;
+    INSERT dbo.Reading (Id, IsCompressed, Note) SELECT Id + 1000, 0, DECOMPRESS(CompressedData) FROM dbo.Reading WHERE Id = @Id;
+    SELECT ISNULL(FullData, DECOMPRESS(CompressedData)) AS a, COALESCE(FullData, 0x4100) AS b, CONCAT(Note, 0x4344) AS c, CONCAT(N'x', 0x4100) AS d
+    FROM dbo.Reading WHERE Id = @Id;
+    SELECT @s AS s, @v AS v;
+END;
+GO
+CREATE PROCEDURE dbo.Unknown AS
+    SELECT COMPRESS(1);
+GO

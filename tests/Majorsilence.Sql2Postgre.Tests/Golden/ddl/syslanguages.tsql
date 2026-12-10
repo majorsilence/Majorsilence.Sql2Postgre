@@ -1,0 +1,11 @@
+CREATE PROCEDURE dbo.PickLanguage @Language nvarchar(128) OUTPUT AS
+BEGIN
+    SET @Language = (SELECT TOP(1) alias FROM sys.syslanguages
+                     WHERE alias NOT LIKE N'%English%' AND alias NOT LIKE N'%Brazil%'
+                     ORDER BY NEWID());
+    IF @Language LIKE N'%Chinese%' SET @Language = N'Chinese';
+END;
+GO
+CREATE VIEW dbo.Languages AS
+SELECT langid, dateformat, datefirst, name, alias, months, lcid, msglangid FROM sys.syslanguages;
+GO

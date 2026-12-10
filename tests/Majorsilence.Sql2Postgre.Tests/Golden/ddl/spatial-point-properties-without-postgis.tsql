@@ -1,0 +1,12 @@
+-- options: {"extensions": []}
+CREATE TABLE dbo.City (CityId int NOT NULL PRIMARY KEY, Location geography NULL, Shape geometry NULL);
+GO
+CREATE VIEW dbo.CityPoints AS
+SELECT CityId, Location.Lat AS Latitude, Location.Long AS Longitude, Shape.STX AS X, Shape.STY AS Y FROM dbo.City;
+GO
+CREATE PROCEDURE dbo.Nearby @Lat float AS
+SELECT c.CityId FROM dbo.City AS c WHERE ABS(c.[Location].Lat - @Lat) < 1;
+GO
+CREATE VIEW dbo.CityHeights AS
+SELECT CityId, Location.Z AS Height FROM dbo.City;
+GO

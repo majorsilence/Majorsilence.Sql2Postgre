@@ -1,0 +1,47 @@
+using System;
+using System.Data;
+using System.Data.SqlTypes;
+using Microsoft.Data.SqlClient;
+
+class People
+{
+    private readonly SqlParameter _shared = new SqlParameter();
+
+    public void Copy(SqlConnection connection, SqlString name, SqlInt32 age)
+    {
+        using var read = new SqlCommand("SELECT Name, Age, Born FROM dbo.Person", connection);
+        using var reader = read.ExecuteReader();
+        while (reader.Read())
+        {
+            SqlString n = reader.GetSqlString(0);
+            SqlInt32 a = reader.GetSqlInt32(1);
+            object born = reader.GetSqlValue(2);
+            var json = reader.GetSqlJson(3);
+        }
+
+        using var write = new SqlCommand("INSERT INTO dbo.Person (Name, Age, Note) VALUES (@name, @age, @note)", connection);
+        write.Parameters.AddWithValue("@name", name);
+        write.Parameters.Add("@age", SqlDbType.Int).Value = age;
+        write.Parameters.Add(new SqlParameter("@note", SqlString.Null));
+        write.Parameters.Add(new SqlParameter { ParameterName = "@born", SqlValue = SqlDateTime.Null });
+        write.Parameters.AddWithValue("@literal", "text");
+        write.Parameters.AddWithValue("@none", DBNull.Value);
+        var p = write.CreateParameter();
+        p.Value = SqlBoolean.True;
+        SqlParameter q = new("@q", SqlDbType.Money);
+        q.SqlValue = new SqlMoney(1.5m);
+        write.Parameters["@age"].Value = a();
+        _shared.Value = age;
+        object current = q.SqlValue;
+        var other = new Other();
+        other.Value = age;
+        write.ExecuteNonQuery();
+    }
+
+    private static SqlInt32 a() => 1;
+
+    private sealed class Other
+    {
+        public SqlInt32 Value { get; set; }
+    }
+}

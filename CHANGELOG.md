@@ -5,6 +5,344 @@
 - **Project website**: a GitHub Pages site in `site/` (overview, real before/after conversions,
   commands, getting started, links to the docs), published by `.github/workflows/pages.yml` on
   every push to `main` that changes it. Set the repository's Pages source to GitHub Actions.
+- **Publishing:** `publish-nuget.yml` takes `NUGET_USER` from a repository variable or secret; it
+  read only the variable, and with the secret set the 0.1.0 publish run failed at the NuGet login.
+- **Release notes:** the draft release `build.yml` makes for a `v*` tag starts with that version's
+  CHANGELOG section and a link to the whole file (it had only GitHub's generated notes).
+- **Version:** `Directory.Build.props` says 0.1.1, the next version after the 0.1.0 release
+  (packages built from `main` without a tag said 0.1.0).
+- **Tests:** test processes build the Docker test images one at a time, through a lock file.
+  `dotnet test` runs the net10.0 and net11.0 tests at once, and one process could delete the
+  image the other had just built ("No such image: sql2pg-mssql-fts:2022", seen in CI on 15).
+- **Tests:** when a corpus backup's restore fails in SQL Server recovery (error 41316, internal
+  error code 0x82000007, most of the red CI runs), the corpus tests write SQL Server's error log
+  to the output, free its caches and restore once more.
+
+## 0.1.0 - 2026-12-09
+
+The first release. It converts a SQL Server database to PostgreSQL 15 to 19 (18 is the default)
+and checks the result against both engines:
+
+- **Schema:** tables, types, keys, indexes, sequences, defaults, computed columns, temporal
+  tables, graph tables, full-text indexes and more, written as ordered PostgreSQL scripts
+  (`sql2pg schema`, `apply`, `assess`).
+- **Data:** copied with binary `COPY`, in parallel, resumable and incremental, verified by count
+  or checksum (`sql2pg data`, `migrate`).
+- **T-SQL code:** views, functions, stored procedures, triggers and ad-hoc queries become SQL
+  and PL/pgSQL, with helper functions in an `mssql_compat` schema for built-ins PostgreSQL
+  lacks (`sql2pg translate`).
+- **Application code:** C# and VB.NET using ADO.NET, Dapper, Dapper.Contrib or Entity Framework
+  Core is converted to use Npgsql (`sql2pg code`).
+- **Output is stock PostgreSQL** plus the permitted extensions (PostGIS, pgvector, pgcrypto,
+  pg_trgm, pg_cron, pgaudit, hstore, uuid-ossp, pg_stat_statements), each used only when a
+  converted object needs it.
+- **Reported, not converted:** nothing is dropped silently. What cannot be translated stays in
+  the output as a comment with a stable diagnostic code and the object is reported as needing a
+  person (encrypted modules, CLR objects, and the other cases `docs/diagnostics.md` lists under
+  Error). `.dacpac` input is not supported yet.
+
+The entries below are every change made while the tool was built, newest first.
+
+- **Time zones newer SQL Server images list:** `mssql_compat.time_zone` maps Alberta, British
+  Columbia and Manitoba Standard Time (`America/Edmonton`, `America/Vancouver`,
+  `America/Winnipeg`), which later `mcr.microsoft.com/mssql/server:2022` images added to
+  `sys.time_zone_info` (144 zones, not 141). `AT TIME ZONE` with those names raised "cannot be
+  found" on PostgreSQL. The offsets agree with SQL Server's; `is_currently_dst` can differ for
+  them, and Morocco's offset differs in January 2026.
+- **Packaging:** the packages declare the license as the SPDX expression
+  `MIT OR Apache-2.0 OR BSD-3-Clause` (they named the `LICENSE` file, which still ships in each
+  package); the README is rewritten for a first release. `sql2pg assess`'s effort line says the
+  points are per diagnostic ("each diagnostic counts Info 0, Warning 1, Error 5").
+
+- **Graph paths** (WP 4.36): `SHORTEST_PATH`, `LAST_NODE` and the `WITHIN GROUP (GRAPH PATH)`
+  aggregates translate in a `SELECT` (they were S2P3052), each search a `LATERAL` recursive query:
+  core PostgreSQL, no helper. Where several paths are equally short, which one is followed can
+  differ (S2P3056, Info).
+- **EF Core's full-text search** (WP A.16): `EF.Functions.Contains` and `FreeText` become
+  `EF.Functions.ToTsVector(config, column).Matches(PostgresEfFunctions.ContainsQuery(config, ...))`
+  (S2P8042 a Warning; they were Errors), which uses the converted full-text index. The
+  configuration is the index's, read from `--source`, or the language argument.
+- **Characters code page 1252 lacks** (WP 4.35): converting an `nvarchar` value to `varchar` or
+  `char` writes them as SQL Server does, a best fit (`Łódź` → `Lódz`) or `?`, through the
+  new `mssql_compat.best_fit_1252`. It kept the characters, and converting or hashing the result
+  failed (SQLSTATE 22P05).
+  - Explicit `CAST`, `CONVERT`, `TRY_CAST` and `TRY_CONVERT` of Unicode values now call the helper;
+    a computed column that has one becomes STORED. Implicit writes still keep the characters.
+  - Without the compat schema the cast stays plain, with the new S2P3055 (Info).
+  - A function that uses only the string and byte helpers is IMMUTABLE again (it was STABLE).
+- **`sys.time_zone_info` and the `tzoffset` date part** (WP 4.34):
+  - queries of `sys.time_zone_info` translate (they were S2P3043), to a view the `time_zone` helper
+    now creates: SQL Server's 141 zone names, with the current offset and summer time PostgreSQL's
+    time zone data gives;
+  - `DATEPART(tzoffset, …)` and `DATENAME(tzoffset, …)` translate for `AT TIME ZONE`, the offset
+    functions, `SYSDATETIMEOFFSET()` and `datetime2` (they were S2P3001). A stored `datetimeoffset`
+    has no offset left and is still reported;
+  - **fix:** `DATEPART` and `DATENAME` of `SYSDATETIMEOFFSET()` gave UTC's parts; they now give the
+    session's local time, as `CAST` of it does.
+- **Time zones** (WP 4.33): `AT TIME ZONE`, `SWITCHOFFSET`, `TODATETIMEOFFSET` and
+  `DATETIMEOFFSETFROMPARTS` translate (they were S2P3001).
+  - SQL Server's Windows zone names (all 141 of SQL Server 2022) map to IANA names through the new
+    `mssql_compat.time_zone` helper; a local time that happens twice takes the earlier offset, as in
+    SQL Server.
+  - They give the instant (`timestamptz`); `CAST`/`CONVERT` to a date or time type, `DATEPART`,
+    `DATENAME`, `YEAR`, `MONTH` and `DAY` give the local time in the zone or offset, as in SQL
+    Server. Elsewhere the new S2P3054 says the offset is not kept.
+- **EF Core's time zone functions** (WP A.15): `EF.Functions.AtTimeZone` and
+  `DateTimeOffsetFromParts` become `PostgresEfFunctions` methods over the same helpers (S2P8042 a
+  Warning; it was an Error). A `DateTimeOffset` read back has offset zero: the same instant.
+- **Dapper's static `AsTableValuedParameter` and reading `SqlValue`** (WP A.14):
+  `SqlMapper.AsTableValuedParameter(rows[, typeName])` becomes `PostgresDapperTableValue.From(rows)`
+  like the extension form; and reading `parameter.SqlValue` becomes
+  `PostgresSqlTypes.SqlValue(parameter)`, the SqlTypes value for the parameter's value (S2P8007 is a
+  Warning there). Still reported: `GetSqlJson` / `GetSqlVector`, `EF.Functions.AtTimeZone` and
+  `DateTimeOffsetFromParts`, full-text `Contains` / `FreeText`, and SQL built at run time.
+- **SqlDataRecord table-valued parameters** (WP A.13): `sql2pg code` renames `SqlDataRecord` and
+  `SqlMetaData` to `PostgresDataRecord` and `PostgresMetaData`, classes it adds to the project (C# or
+  VB) with the same constructors and `Set…` methods, and removes the
+  `Microsoft.Data.SqlClient.Server` and `Microsoft.SqlServer.Server` imports. The rows of an
+  `IEnumerable<SqlDataRecord>` go to the routine as text like a `DataTable`'s, also through Dapper's
+  `AsTableValuedParameter`. S2P8003 is a Warning there (it was an Error).
+- **More of EF Core's SQL Server functions** (WP A.12): `EF.Functions.DateTimeFromParts`,
+  `DateTime2FromParts`, `SmallDateTimeFromParts`, `TimeFromParts`, `DataLength` (a string counts
+  UTF-16 bytes, as SQL Server does for `nvarchar`; a `byte[]` `octet_length`) and `DateDiffNanosecond`
+  join the methods `PostgresEfFunctions` maps, through five new `mssql_compat` helpers
+  (`datetimefromparts`, `datetime2fromparts`, `smalldatetimefromparts`, `timefromparts`,
+  `datalength_nvarchar`). Still reported: `DateTimeOffsetFromParts`, full-text `Contains` and
+  `FreeText`, `AtTimeZone`.
+- **`DATEDIFF(nanosecond, …)`** (fixed in WP A.12): the `mssql_compat.datediff` helper had no branch
+  for `nanosecond`, so the T-SQL call returned NULL; it now counts nanoseconds.
+- **EF Core's SQL Server functions** (WP A.11): `sql2pg code` turns `EF.Functions.DateDiffYear` …
+  `DateDiffMicrosecond`, `IsDate`, `IsNumeric` and `DateFromParts` into methods of
+  `PostgresEfFunctions`, a class it adds to the project (C# or VB), which EF maps to
+  `mssql_compat.datediff`, `isdate`, `isnumeric` and `make_date` with SQL Server's results, and adds
+  `PostgresEfFunctions.Register(modelBuilder)` to the DbContext's `OnModelCreating`, in whichever
+  file of the project it is. S2P8042 is a Warning for these (it was an Error).
+- **The helpers converted code needs** (WP A.11): `sql2pg code` writes `sql2pg-compat.sql` with the
+  `mssql_compat` functions the converted code calls (SQL in code, EF functions), to run once against
+  the database. S2P8013 says so.
+- **An expression-bodied `OnModelCreating`** (WP A.6, fixed in WP A.11) is given a block body to hold
+  the naming loop; it was a Warning before.
+- **Dapper table-valued parameters** (WP A.10): `sql2pg code` turns `rows.AsTableValuedParameter(…)`
+  into `PostgresDapperTableValue.From(rows)`, from a class it adds to the project (C# or VB) next to
+  `PostgresTableValue`: a Dapper parameter that adds itself as an `NpgsqlParameter` of
+  `NpgsqlDbType.Unknown` holding the rows as text. A `DataTable` passed in a Dapper call's
+  anonymous object, which Dapper sends as a table-valued parameter, is wrapped the same way.
+  S2P8003 is a Warning there (it was an Error), and stays an Error for
+  `SqlMapper.AsTableValuedParameter(rows, …)` and a `DataTable` under an implicit member name.
+- **Stored procedure calls** (WP A.4, fixed in WP A.10): Dapper's `DynamicParameters` filled outside
+  the block of the call (before a `using` or `if` block, say) are renamed to the converted
+  procedure's parameters too.
+- **SqlTypes from application code** (WP A.9): `sql2pg code` no longer reports `SqlString`,
+  `SqlInt32` and the other `System.Data.SqlTypes`, which are .NET's own. SqlDataReader's
+  `GetSql…` getters stay as they are, served by `PostgresSqlTypes`, a class it adds to the project
+  (C# or VB) with the same getters for any data reader; parameter values in a file that uses
+  SqlTypes are wrapped in `PostgresSqlTypes.Value(…)`, and `SqlValue = x` becomes `Value = …`.
+  S2P8007 is a Warning for the getters and Info for the values; reading `SqlValue` and `GetSqlJson`
+  stay Errors. `PostgresBulkCopy` and `PostgresTableValue` take SqlTypes values in a `DataTable`.
+  `docs/code-conversion.md` now describes the classes added for WP A.7 and A.8 too.
+- **Table-valued parameters from application code** (WP A.8): `sql2pg code` makes
+  `SqlDbType.Structured` parameters `NpgsqlDbType.Unknown` and wraps their values in
+  `PostgresTableValue.From(…)`, a class it adds to the project (C# or VB) that writes a
+  `DataTable` or data reader as the text of the converted routine's composite array; `TypeName`
+  is removed. S2P8003 is now a Warning where this is done, and stays an Error where the value
+  cannot be found, for `SqlDataRecord` / `SqlMetaData`, and for Dapper's `AsTableValuedParameter`.
+- **Stored procedure calls** (WP A.4, fixed in WP A.8): a command declared in a `using (…)`
+  statement (`Using … End Using` in VB) no longer shares its parameters with a later command of the
+  same name, which made the converter fail on the file; and a parameter built in a variable and
+  added with `Parameters.Add(p)` is renamed to the converted routine's parameter too.
+- **SqlBulkCopy converts** (WP A.7): `sql2pg code` renames `SqlBulkCopy` and its companion types to
+  `PostgresBulkCopy`, a class of the same shape over Npgsql's binary COPY that it adds to the
+  project (C# or VB). S2P8004 is now a Warning (it was an Error) that says what differs.
+- **Graph tables** (WP 4.31): `CREATE TABLE … AS NODE | AS EDGE` convert, from SQL Server's
+  catalog or a script, with SQL Server's ids kept (S2P1108).
+  - `$node_id`, `$edge_id`, `$from_id` and `$to_id` are text columns of those names holding SQL
+    Server's JSON ids; the data copy keeps them, and the `graph` helper's row trigger numbers new
+    rows on, checks ids given by hand and writes edge ends in SQL Server's form.
+  - `MATCH(a-(e)->b)` becomes joins on them; edge constraints (`CONNECTION … [ON DELETE CASCADE]`)
+    become triggers that refuse and cascade as SQL Server does.
+  - `OBJECT_ID_FROM_NODE_ID`, `GRAPH_ID_FROM_NODE_ID`, `NODE_ID_FROM_PARTS` and the edge forms
+    translate; `sys.tables` has `is_node` and `is_edge`.
+  - `SHORTEST_PATH` and `LAST_NODE` are reported (S2P3052), and `PREDICT` (S2P3053); both were
+    S2P3001 before.
+- **More of XML DML** (WP 4.32): `xml.modify()` now translates `delete`, `insert` of sequences,
+  enclosed expressions (`{…}`) in constructors, `insert attribute … {…}` and `insert text {…}`,
+  each checked against SQL Server's documents. A `delete` was S2P3040 before.
+- **The data-load simulation on SQL Server too** (WP 4.30): a corpus test runs WideWorldImporters'
+  data-load simulation on both engines from the same backup (three days, the same arguments) and
+  compares what it adds: each count within half to twice SQL Server's (the simulation is random),
+  and the same business rules on both.
+  - Fixed: the test containers' SQL Server is capped at 3 GB (`MSSQL_MEMORY_LIMIT_MB`). Uncapped,
+    the simulation filled Docker Desktop's VM, which stopped with every container in it; that was
+    the test-host crash WP 4.28 could not explain.
+- **SQL Server Audit over pgaudit** (WP 4.29, `pgaudit` approved as a permitted extension):
+  `CREATE` / `ALTER` / `DROP SERVER AUDIT`, `SERVER AUDIT SPECIFICATION` and `DATABASE AUDIT
+  SPECIFICATION` in a routine or its dynamic SQL convert, so WideWorldImporters'
+  `Configuration_ApplyAuditing` and `Configuration_RemoveAuditing` do: Manual 0.
+  - An audit and its specifications are rows of `mssql_compat.server_audits`,
+    `audit_specifications` and `audit_actions`, read by `sys.server_audits`,
+    `sys.server_audit_specifications` and `sys.database_audit_specifications` (S2P3043 before).
+  - `mssql_compat.apply_audit()` sets `pgaudit.log` and `pgaudit.role` for the database from what
+    is enabled (created disabled, as in SQL Server). Action groups map to pgaudit classes; what has
+    none is reported (S2P5079). S2P5078 says how audits convert.
+  - Needs `pgaudit` in `shared_preload_libraries`; with the extension off the DDL is reported as before.
+- **WideWorldImporters' data-load simulation** (WP 4.28): `Configuration_ApplyDataLoadSimulationProcedures`
+  and `PopulateDataToCurrentDate` now convert, with and without PostGIS.
+  - `sys.syslanguages` is answered (`mssql_compat.sys_syslanguages`, in the `catalog` helper),
+    with the 34 languages SQL Server 2022 lists.
+  - Without PostGIS, a point's `Lat`, `Long`, `STX` and `STY` are read from the WKB the column
+    holds (`mssql_compat.wkb_point_coord`, core PostgreSQL). They were reported (S2P3030) before.
+  - `sys.tables` has `is_memory_optimized` (always 0).
+  - Fixed: `DATEADD` of a string is typed `datetime`, so `CONVERT(nvarchar, DATEADD(…, '20130101'), 126)`
+    translates.
+  - Fixed: a `WITH` in front of an `INSERT` is known to the `INSERT`'s source (it was read as a table).
+  - Fixed: `SET t.col += x` in a `MERGE` or `UPDATE … FROM` qualifies the target's column, which
+    PostgreSQL reported as ambiguous when the source had a column of the same name.
+- **`HASHBYTES` hashes SQL Server's bytes** (WP 4.27): a string is hashed as SQL Server stores it,
+  UTF-16LE for `nvarchar` and the collation's code page for `varchar` and `char` (with its
+  padding), so hashes match SQL Server's.
+  - Fixed: a `varchar` value with a non-ASCII character hashed its UTF-8 bytes, giving a
+    different hash with no diagnostic. An `nvarchar` value did too, with S2P3008, which is now
+    reported only when the compat schema is disabled.
+  - Fixed: a persisted computed column over `HASHBYTES` of a string failed to apply
+    ("generation expression is not immutable"), because `convert_to` is only STABLE.
+- **`COMPRESS` and `DECOMPRESS`** (WP 4.26): WideWorldImporters' `Website.VehicleTemperatures`
+  and the routine its data-load simulation creates now convert.
+  - `DECOMPRESS` is `mssql_compat.decompress`, an inflate in PL/pgSQL that reads any gzip, with
+    SQL Server's results for cut-off and corrupt input.
+  - `COMPRESS` is `mssql_compat.compress`, which writes valid gzip with stored blocks: not
+    smaller, and not SQL Server's bytes (S2P3051).
+  - Fixed: conversions between binary and string types keep the bytes (UTF-16LE for `nvarchar`,
+    the code page for `varchar`). `CAST`, `CONVERT` and implicit conversions gave the bytes' hex
+    text before, and read a string's backslashes as escapes.
+  - Fixed: `SUBSTRING` of binary data returns bytes, not characters of their hex text, and `+`
+    of two binary values concatenates them instead of failing.
+- **WideWorldImporters' full-text configuration** (WP 4.25): `Configuration_ApplyFullTextIndexing`
+  and `Configuration_ConfigureForEnterpriseEdition` now convert (WideWorldImporters: 7 Manual
+  objects → 5).
+  - `sys.fulltext_catalogs` and `sys.fulltext_indexes` are answered, from two new tables of the
+    `catalog` helper that the converter fills with the source's catalogs and full-text indexes.
+    The readers keep the catalogs, and each full-text index's KEY INDEX, catalog and change
+    tracking.
+  - In routines and their dynamic SQL, `CREATE`/`DROP FULLTEXT CATALOG` change the catalog table,
+    and `CREATE`/`DROP FULLTEXT INDEX` create or drop the GIN index and its row (the index used
+    to be skipped with S2P2003). They fail where SQL Server's do.
+  - A full-text index a routine creates is known to the translation, so searches of the table
+    translate.
+  - A procedure that dynamic SQL creates again with another definition is translated from that
+    definition when its callers see the same parameters and results (S2P5060 otherwise, as
+    before). The helpers a routine created by dynamic SQL needs are now created too.
+  - Fixed: a computed column that is not persisted and that a procedure indexes (`CREATE INDEX`
+    or `CREATE FULLTEXT INDEX`) became VIRTUAL on PostgreSQL 18 and 19, so the procedure failed
+    when it ran. It is now STORED (S2P2001).
+- **xml `modify()`** (WP 4.24): `UPDATE … SET col.modify('…')` and `SET @x.modify('…')` now
+  translate, through the new mssql_compat helper `xml_modify`, which rebuilds the document's text
+  at the node the path finds (S2P3050):
+  - `insert <element> as first into | as last into | into | before | after (path)[1]`;
+  - `replace value of (path)[1] with expr` on a text node, an attribute or (typed xml) an
+    element, `expr` from strings, numbers, `sql:column`, `sql:variable`, `data(path)` and
+    `+ - * div`, typed and written as SQL Server types and writes them (xs:double for untyped
+    nodes in arithmetic, the schema collection's type for typed ones).
+  - `delete` and the other forms stay reported (S2P3040). AdventureWorks has no Manual objects
+    left.
+  - The readers keep each XML schema collection's schema documents
+    (`SourceDatabase.XmlSchemaCollections`), from which the element types are read.
+- **Fixed for every trigger:**
+  - `UPDATE(col)` of an xml or json column failed when the trigger ran (PostgreSQL has no `=`
+    for them); the text is compared now. AdventureWorks' `Person.iuPerson` failed on every
+    UPDATE of `Person.Person`.
+  - A computed column that is not persisted became a VIRTUAL generated column on PostgreSQL
+    18 and 19, and those are NULL in a trigger's `inserted` / `deleted` rows. A computed column
+    a trigger on its table names is now STORED (S2P2001).
+- **AdventureWorks' last Manual objects** (WP 4.23):
+  - A computed column or default may call a user-defined function that is IMMUTABLE: the
+    function, and the ones it calls, are created with the tables, before the table.
+    AdventureWorks' `Sales.Customer` (its `AccountNumber` calls `ufnLeadingZeros`) now converts.
+  - INSTEAD OF triggers on tables become BEFORE … FOR EACH ROW triggers that run the body and
+    return NULL; the body's own statements on the table pass through (S2P6004, now a Warning).
+  - `ROLLBACK` in a trigger no longer raises at once (which ran a surrounding CATCH): the rest
+    of the trigger runs and the trigger then fails the statement, as SQL Server does.
+    `@@TRANCOUNT` in a trigger is 1, or 0 after its `ROLLBACK`.
+  - An IF or WHILE condition that starts with a CASE is written in parentheses; it did not
+    compile in PL/pgSQL (a procedure with `IF IS_ROLEMEMBER(N'db_owner') = 1`, for one, failed
+    when it ran).
+- **Test images are reused.** The container tests' own images (full-text SQL Server, pg_cron,
+  PostGIS for 19) are built only when missing or when their Dockerfile folder or build
+  arguments change (a hash in the `sql2pg.built-from` label), and a rebuild replaces the old
+  image. Each run used to rebuild them and leave the previous build behind untagged (about
+  5 GB per run for the full-text image).
+- **The remaining small gaps** (WP 4.22):
+  - `TRY_CONVERT` with a style: a date to text translates as `CONVERT` does; text to datetime2
+    or date under styles 126 and 127 uses the new IMMUTABLE helper
+    `mssql_compat.try_convert_iso8601`, which reads the ISO 8601 layouts SQL Server reads
+    (S2P3049). WideWorldImporters' `Sales.Invoices` and its index now convert.
+  - With `caseInsensitive: icuCollation`, `CHARINDEX`, `REPLACE` and `STRING_SPLIT` on a
+    case-insensitive column match case-insensitively on every target (they failed before 18,
+    and `CHARINDEX` was case-sensitive on 18); `ISNUMERIC` on such a column no longer fails.
+  - A temporal table's `HISTORY_RETENTION_PERIOD` (S2P2028) and typed xml columns (S2P2027)
+    are reported.
+- **Syntax the translator read past** (WP 4.21). These were dropped without a diagnostic, and
+  are now translated or reported:
+  - Named windows: `WINDOW w AS (…)` with `OVER w` / `OVER (w ORDER BY …)` lost the window
+    (`OVER ()`); now PostgreSQL's `WINDOW` clause.
+  - `TRIM(LEADING | TRAILING chars FROM s)` trimmed both ends; now `ltrim` / `rtrim`.
+  - `TABLESAMPLE (n PERCENT) [REPEATABLE (seed)]` read the whole table; now `TABLESAMPLE SYSTEM`
+    (S2P4017; `n ROWS` is reported).
+  - In a routine, `ALTER TABLE … ADD c … NULL DEFAULT x` without `WITH VALUES` filled the existing
+    rows with the default; now they stay NULL, as in SQL Server.
+  - `WITH XMLNAMESPACES` (S2P3048) and `EXEC (…) AS USER = …` (S2P5063) are reported.
+  - HIDDEN, masked and Always Encrypted columns are read from the catalog and scripts and
+    reported (S2P2027).
+  - `SET` options that change results (`DATEFIRST`, `DATEFORMAT`, `LANGUAGE`, `ROWCOUNT` in a
+    script, `ANSI_NULLS OFF`, …) are a Warning that says what changes, not an Info; in dynamic
+    SQL they were not reported at all.
+  - A unit test fails when a ScriptDom node type the converter handles has a property the source
+    never reads and that is not on a reviewed list with its reason.
+- **PostgreSQL 19** (WP 4.20):
+  - `targetVersion` (and `--target-version`) accepts 19; 18 stays the default. CI runs the
+    container tests on 15–19.
+  - `FIRST_VALUE`, `LAST_VALUE`, `LAG` and `LEAD` with `IGNORE NULLS` translate for 19, which
+    added them. `LAG`/`LEAD` with an offset other than 1 or a default follow SQL Server's rule,
+    which is not the standard's that PostgreSQL uses. Before 19 they are reported (S2P3047)
+    instead of losing `IGNORE NULLS`, which the converter used to drop without a word.
+  - PostgreSQL 19 reserves no new keywords, so names are quoted as for 18.
+  - An index's included columns that could make its rows longer than PostgreSQL's btree limit
+    (2704 bytes) are left out of the index, widest first (S2P2026). SQL Server does not limit
+    included columns, and a long value failed the INSERT on every version. PostgreSQL 19's lz4
+    compression made it fail for AdventureWorks' `IX_ProductReview_ProductID_Name` at
+    `CREATE INDEX`.
+  - The container tests build a PostGIS image for 19 from the PGDG package, since postgis/postgis
+    has no 19 image yet.
+- **Roles, catalog views and server feature checks** (WP 4.19):
+  - `sys.database_principals` and `sys.database_role_members` are answered from PostgreSQL's
+    roles. `CREATE ROLE`, `ALTER ROLE … ADD MEMBER` / `DROP MEMBER` / `WITH NAME =` and
+    `DROP ROLE` in routines and their dynamic SQL become PostgreSQL roles, `GRANT` and `REVOKE`,
+    with role names kept as written (S2P5077).
+  - `sys.indexes` lists each converted table's primary key, unique constraints and indexes under
+    their SQL Server names, and heaps, from the new `mssql_compat.index_names` table.
+  - An IF on a `SERVERPROPERTY` value that PostgreSQL answers with a constant
+    (`SERVERPROPERTY(N'IsXTPSupported') = 0`) is decided at conversion: the branch that never
+    runs stays as a comment (S2P3046). Procedures that set up In-Memory OLTP, columnstore indexes,
+    partitioning or PolyBase behind such a check now convert.
+  - Catalog views of SQL Server features PostgreSQL does not have (audits, partitioning,
+    filegroups, full-text catalogs, logins, …) say which feature in their S2P3043 message.
+- **DDL in dynamic SQL** (WP 4.18):
+  - Dynamic SQL whose pieces are constants where the text is put together (variables last set to
+    literals, `NCHAR(13)`, `QUOTENAME(N'x')`, `CASE` on constants) is folded into known text.
+    An assignment anywhere in a `WHILE` around the EXEC makes a variable unknown, which also
+    fixes following the SQL text back through a loop.
+  - `CREATE PROCEDURE`/`FUNCTION`/`TRIGGER` in such dynamic SQL is translated as the database's
+    own would be and created with `EXECUTE`. Procedures that call a procedure only dynamic SQL
+    creates now resolve it (was S2P5027).
+  - In routines and dynamic SQL: `DROP TRIGGER` (the trigger on its table and its function, per
+    event; was S2P5070), `ALTER SEQUENCE … RESTART`, the DDL of WP 4.1, and
+    `CREATE`/`DROP SECURITY POLICY` as row-level security: `ENABLE` and `FORCE ROW LEVEL
+    SECURITY`, one policy per command (S2P5076).
+  - A translated dynamic SQL string with several statements runs as one `EXECUTE` each; they
+    were joined without semicolons. Dynamic SQL is written for the target version (was 18).
+  - A number put in at run time where T-SQL takes only a number (`RESTART WITH ' + CAST(@n AS
+    nvarchar(20))`) no longer fails to parse.
+  - `SESSION_CONTEXT(N'key')` reads the setting `sql2pg.session_key` (S2P3045);
+    `STRING_ESCAPE(x, 'json')` and `CONVERT` styles 6, 7, 106 and 107 are translated.
 - **PostgreSQL 15, 16 and 17** (WP 4.17): the output runs on every version from 15 to 18; 18
   stays the default. Pick the version with `targetVersion` in the config or the new
   `--target-version` option (`assess`, `schema`, `migrate`, `translate`, `code`).

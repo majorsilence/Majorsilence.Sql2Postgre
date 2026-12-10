@@ -67,7 +67,9 @@ public static class SqlServerCatalogReader
 
         var fullText = (await QueryAsync(conn, CatalogQueries.FullTextIndexes, r => (Id: r.GetInt32(0),
                 Column: new FullTextColumn(r.GetString(1), r.IsDBNull(3) ? null : System.Convert.ToInt32(r.GetValue(3)), r.IsDBNull(4) ? null : r.GetString(4)),
-                Key: r.IsDBNull(5) ? null : r.GetString(5), StopList: r.IsDBNull(6) ? FullTextIndex.SystemStopList : r.GetString(6)), ct))
+                Key: r.IsDBNull(5) ? null : r.GetString(5), StopList: r.IsDBNull(6) ? FullTextIndex.SystemStopList : r.GetString(6),
+                KeyIndex: r.IsDBNull(7) ? null : r.GetString(7), Catalog: r.IsDBNull(8) ? null : r.GetString(8),
+                ChangeTracking: r.IsDBNull(9) ? "AUTO" : r.GetString(9)), ct))
             .ToLookup(x => x.Id);
 
         var fkColumns = (await QueryAsync(conn, CatalogQueries.ForeignKeyColumns,
@@ -85,13 +87,18 @@ public static class SqlServerCatalogReader
             Check: new CheckConstraint(r.IsDBNull(1) ? null : r.GetString(1), r.GetString(2), r.GetBoolean(3), r.GetBoolean(4))), ct))
             .ToLookup(x => x.Id, x => x.Check);
 
+        var edgeConstraints = (await QueryAsync(conn, CatalogQueries.EdgeConstraints, r => (ObjectId: r.GetInt32(0), ConstraintId: r.GetInt32(1),
+                Name: r.IsDBNull(2) ? null : r.GetString(2), OnDelete: Action(r.GetByte(3)),
+                Connection: new EdgeConnection(new ObjectName(r.GetString(4), r.GetString(5)), new ObjectName(r.GetString(6), r.GetString(7)))), ct))
+            .ToLookup(x => x.ObjectId);
+
         var tables = await QueryAsync(conn, CatalogQueries.Tables, r =>
         {
             int id = r.GetInt32(0);
             var name = new ObjectName(r.GetString(1), r.GetString(2));
             long? rows = r.IsDBNull(3) ? null : r.GetInt64(3);
             var period = r.IsDBNull(4) ? null : new SystemTimePeriod(r.GetString(4), r.GetString(5),
-                r.IsDBNull(6) ? null : new ObjectName(r.GetString(6), r.GetString(7)));
+                r.IsDBNull(6) ? null : new ObjectName(r.GetString(6), r.GetString(7)), r.IsDBNull(8) ? null : r.GetString(8));
 
             PrimaryKey? pk = null;
             var uniques = new List<UniqueConstraint>();
@@ -112,11 +119,24 @@ public static class SqlServerCatalogReader
                 i.IsUnique, i.Type is 1 or 5, i.Filter, IndexTypeName(i.Type))).ToList();
             if (fullText[id].ToList() is { Count: > 0 } ft)
                 tableIndexes.Add(new TableIndex($"fulltext_{name.Name}", ft.Select(c => new IndexColumn(c.Column.Name)).ToList(),
-                    [], false, false, null, "fulltext", new FullTextIndex(ft[0].Key, ft.Select(c => c.Column).ToList(), ft[0].StopList)));
+                    [], false, false, null, "fulltext", new FullTextIndex(ft[0].Key, ft.Select(c => c.Column).ToList(), ft[0].StopList,
+                    ft[0].KeyIndex, ft[0].Catalog, ft[0].ChangeTracking)));
 
-            return new Table(name, columns[id].OrderBy(c => c.Ordinal).ToList(), pk, uniques,
+            var tableColumns = columns[id].OrderBy(c => c.Ordinal).ToList();
+            GraphTable? graph = null;
+            if (Graph.KindOf(tableColumns.Select(c => c.Name)) is { } kind)
+            {
+                graph = new GraphTable(kind, edgeConstraints[id].GroupBy(e => e.ConstraintId)
+                    .Select(g => new EdgeConstraint(g.First().Name, g.Select(e => e.Connection).ToList(), g.First().OnDelete)).ToList());
+                tableColumns = Graph.Columns(tableColumns);
+                tableIndexes = Graph.Indexes(tableIndexes);
+                pk = pk is null ? null : pk with { Columns = Graph.Keys(pk.Columns) };
+                uniques = uniques.Select(u => u with { Columns = Graph.Keys(u.Columns) }).ToList();
+            }
+
+            return new Table(name, tableColumns, pk, uniques,
                 foreignKeys[id].ToList(), checks[id].ToList(),
-                tableIndexes.OrderBy(i => i.Name, StringComparer.Ordinal).ToList(), rows, period);
+                tableIndexes.OrderBy(i => i.Name, StringComparer.Ordinal).ToList(), rows, period, graph);
         }, ct);
 
         var sequences = await QueryAsync(conn, CatalogQueries.Sequences, r => new Sequence(
@@ -152,7 +172,13 @@ public static class SqlServerCatalogReader
         var dependencies = await QueryAsync(conn, CatalogQueries.Dependencies, r => new ObjectDependency(
             new ObjectName(r.GetString(0), r.GetString(1)), new ObjectName(r.GetString(2), r.GetString(3))), ct);
 
-        var db = new SourceDatabase(dbName, collation, compat, schemas, tables, sequences, userTypes, modules, dependencies);
+        var xmlSchemaCollections = await QueryAsync(conn, CatalogQueries.XmlSchemaCollections, r => new XmlSchemaCollection(
+            new ObjectName(r.GetString(0), r.GetString(1)), r.IsDBNull(2) ? "" : r.GetString(2)), ct);
+
+        var fullTextCatalogs = await QueryAsync(conn, CatalogQueries.FullTextCatalogs, r => new FullTextCatalog(r.GetString(0), r.GetBoolean(1)), ct);
+
+        var db = new SourceDatabase(dbName, collation, compat, schemas, tables, sequences, userTypes, modules, dependencies,
+            XmlSchemaCollections: xmlSchemaCollections, FullTextCatalogs: fullTextCatalogs);
         return new SourceReadResult(db, diagnostics);
     }
 
@@ -164,7 +190,9 @@ public static class SqlServerCatalogReader
         ComputedSpec? computed = r.IsDBNull(16) ? null : new ComputedSpec(r.GetString(16), r.GetBoolean(17));
         return new Column(r.GetString(2), r.GetInt32(1), type, r.GetBoolean(9), identity,
             r.IsDBNull(14) ? null : r.GetString(14), r.IsDBNull(15) ? null : r.GetString(15),
-            computed, r.GetBoolean(10), r.GetBoolean(11));
+            computed, r.GetBoolean(10), r.GetBoolean(11),
+            ColumnFeatures.Of(r.GetBoolean(18), r.IsDBNull(19) ? null : r.GetString(19), r.IsDBNull(20) ? null : r.GetString(20),
+                r.IsDBNull(21) ? null : r.GetString(21)));
     }
 
     /// <summary>

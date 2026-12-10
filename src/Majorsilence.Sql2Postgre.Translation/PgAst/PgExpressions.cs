@@ -65,13 +65,20 @@ public sealed record PgFunctionCall(string Name, IReadOnlyList<PgExpr> Arguments
 
     /// <summary>A window function's OVER clause.</summary>
     public PgWindow? Over { get; init; }
+
+    /// <summary>A window function that skips NULLs: <c>lag(x) IGNORE NULLS OVER (…)</c> (PostgreSQL 19).</summary>
+    public bool IgnoreNulls { get; init; }
 }
 
 /// <param name="NullsFirst">NULLS FIRST (true), NULLS LAST (false), or PostgreSQL's default (null).</param>
 public sealed record PgSortKey(PgExpr Expression, bool Descending = false, bool? NullsFirst = null);
 
 /// <param name="Frame">The frame clause as PostgreSQL writes it (<c>ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW</c>), or null.</param>
-public sealed record PgWindow(IReadOnlyList<PgExpr> PartitionBy, IReadOnlyList<PgSortKey> OrderBy, string? Frame = null);
+/// <param name="Name">A window of the query's WINDOW clause this one starts from: <c>OVER w</c>, <c>OVER (w ORDER BY …)</c>.</param>
+public sealed record PgWindow(IReadOnlyList<PgExpr> PartitionBy, IReadOnlyList<PgSortKey> OrderBy, string? Frame = null, string? Name = null);
+
+/// <summary>A window of a query's WINDOW clause: <c>WINDOW name AS (…)</c>.</summary>
+public sealed record PgNamedWindow(string Name, PgWindow Window);
 
 /// <summary><c>x AT TIME ZONE zone</c>.</summary>
 public sealed record PgAtTimeZone(PgExpr Operand, PgExpr Zone) : PgExpr;
@@ -91,4 +98,8 @@ public sealed record PgFormatArgument(string Marker, char Spec, PgExpr Value);
 /// The command of a dynamic EXECUTE: the statements written as one string, or, when parts come
 /// from variables, <c>format('…%I…', args)</c> with each marker replaced by its format spec.
 /// </summary>
-public sealed record PgDynamicSql(IReadOnlyList<PgStatement> Statements, IReadOnlyList<PgFormatArgument> Arguments) : PgExpr;
+public sealed record PgDynamicSql(IReadOnlyList<PgStatement> Statements, IReadOnlyList<PgFormatArgument> Arguments) : PgExpr
+{
+    /// <summary>The PostgreSQL major version the statements are written for (VIRTUAL or STORED columns).</summary>
+    public int TargetVersion { get; init; } = 18;
+}

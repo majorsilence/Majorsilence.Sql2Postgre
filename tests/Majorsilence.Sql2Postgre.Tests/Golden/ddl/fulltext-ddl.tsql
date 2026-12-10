@@ -1,0 +1,53 @@
+CREATE FULLTEXT CATALOG DocCatalog AS DEFAULT;
+GO
+CREATE TABLE dbo.Doc (Id int NOT NULL CONSTRAINT PK_Doc PRIMARY KEY, Title nvarchar(200) NOT NULL);
+GO
+CREATE FULLTEXT INDEX ON dbo.Doc (Title) KEY INDEX PK_Doc WITH CHANGE_TRACKING MANUAL;
+GO
+-- OtherNames and Initial are not persisted, but a routine indexes them: STORED, as PostgreSQL
+-- cannot index a VIRTUAL generated column. Shouted is not indexed: VIRTUAL.
+CREATE TABLE dbo.People (PersonID int NOT NULL CONSTRAINT PK_People PRIMARY KEY, SearchName nvarchar(100) NOT NULL, Notes nvarchar(max) NULL,
+    OtherNames AS (SUBSTRING(SearchName, 2, 10)), Initial AS (LEFT(SearchName, 1)), Shouted AS (UPPER(SearchName)));
+GO
+CREATE PROCEDURE dbo.IndexInitials AS
+    CREATE INDEX IX_People_Initial ON dbo.People (Initial);
+GO
+CREATE PROCEDURE dbo.SearchPeople @q nvarchar(100) AS
+    SELECT PersonID FROM dbo.People WHERE SearchName LIKE N'%' + @q + N'%' ORDER BY PersonID;
+GO
+CREATE PROCEDURE dbo.Other @q nvarchar(100) AS
+    SELECT PersonID FROM dbo.People WHERE SearchName = @q;
+GO
+-- WideWorldImporters' Configuration_ApplyFullTextIndexing: the catalog views decide, the DDL runs
+-- in dynamic SQL and in the body, and a procedure is replaced by a full-text one.
+CREATE PROCEDURE dbo.ApplyFullText AS
+BEGIN
+    DECLARE @SQL nvarchar(max) = N'';
+    IF NOT EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE name = N'FTCatalog')
+    BEGIN
+        SET @SQL = N'CREATE FULLTEXT CATALOG FTCatalog AS DEFAULT;';
+        EXECUTE (@SQL);
+    END;
+    IF NOT EXISTS (SELECT 1 FROM sys.fulltext_indexes AS fti WHERE fti.object_id = OBJECT_ID(N'dbo.People'))
+        CREATE FULLTEXT INDEX ON dbo.People (SearchName LANGUAGE 1031, Notes, OtherNames) KEY INDEX PK_People ON FTCatalog WITH CHANGE_TRACKING OFF;
+    SET @SQL = N'DROP PROCEDURE IF EXISTS dbo.SearchPeople;';
+    EXECUTE (@SQL);
+    SET @SQL = N'CREATE PROCEDURE dbo.SearchPeople @q nvarchar(100) AS
+    SELECT p.PersonID FROM dbo.People AS p JOIN FREETEXTTABLE(dbo.People, SearchName, @q) AS ft ON p.PersonID = ft.[KEY] ORDER BY p.PersonID;';
+    EXECUTE (@SQL);
+END;
+GO
+CREATE PROCEDURE dbo.RemoveFullText AS
+BEGIN
+    DROP FULLTEXT INDEX ON dbo.People;
+    EXECUTE (N'DROP FULLTEXT CATALOG FTCatalog;');
+END;
+GO
+-- Another definition with other results than the database's own: still reported.
+CREATE PROCEDURE dbo.ReplaceOther AS
+    EXECUTE (N'CREATE OR ALTER PROCEDURE dbo.Other @q nvarchar(100) AS SELECT PersonID, SearchName FROM dbo.People WHERE SearchName = @q;');
+GO
+CREATE VIEW dbo.FullTextIndexes AS
+SELECT OBJECT_NAME(f.object_id) AS TableName, c.name AS CatalogName, f.change_tracking_state_desc
+FROM sys.fulltext_indexes AS f JOIN sys.fulltext_catalogs AS c ON c.fulltext_catalog_id = f.fulltext_catalog_id;
+GO

@@ -26,6 +26,7 @@ SELECT CASE part
     WHEN 'second' THEN extract(epoch FROM date_trunc('second', b) - date_trunc('second', a))::bigint
     WHEN 'millisecond' THEN (extract(epoch FROM date_trunc('milliseconds', b) - date_trunc('milliseconds', a)) * 1000)::bigint
     WHEN 'microsecond' THEN (extract(epoch FROM b - a) * 1000000)::bigint
+    WHEN 'nanosecond' THEN (extract(epoch FROM b - a) * 1000000000)::bigint
 END
 $$;
 

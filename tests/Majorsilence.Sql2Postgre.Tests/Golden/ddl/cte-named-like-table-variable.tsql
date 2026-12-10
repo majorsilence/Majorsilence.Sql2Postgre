@@ -1,0 +1,22 @@
+CREATE TABLE dbo.Line (StockItemID int NOT NULL, Picked int NULL);
+GO
+CREATE PROCEDURE dbo.Allocate AS
+BEGIN
+    DECLARE @Allocated TABLE (StockItemID int PRIMARY KEY, Quantity int);
+
+    WITH Allocated AS
+    (
+        SELECT StockItemID, SUM(Picked) AS Total FROM dbo.Line GROUP BY StockItemID
+    )
+    INSERT @Allocated (StockItemID, Quantity)
+    SELECT a.StockItemID, a.Total FROM Allocated AS a;
+
+    MERGE @Allocated AS t
+    USING (VALUES (1, 5)) AS s (StockItemID, Quantity)
+    ON t.StockItemID = s.StockItemID
+    WHEN MATCHED THEN UPDATE SET t.Quantity += s.Quantity
+    WHEN NOT MATCHED THEN INSERT (StockItemID, Quantity) VALUES (s.StockItemID, s.Quantity);
+
+    SELECT COALESCE((SELECT Quantity FROM @Allocated AS x WHERE x.StockItemID = 1), 0) AS Q;
+END;
+GO

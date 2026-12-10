@@ -109,6 +109,9 @@ public class FunctionBothEnginesTests
     [TestCase("ASCII(s)")]
     [TestCase("CHAR(n + 64)")]
     [TestCase("QUOTENAME(s)")]
+    [TestCase("STRING_ESCAPE(s, 'json')")]
+    [TestCase("STRING_ESCAPE(j, 'json')")]
+    [TestCase("STRING_ESCAPE(s + N'/' + NCHAR(9) + NCHAR(92) + NCHAR(34) + NCHAR(1) + NCHAR(10), 'json')")]
     [TestCase("SPACE(ABS(n))")]
     public Task Strings(string expression) => SameOverGrid(expression);
 
@@ -209,6 +212,10 @@ public class FunctionBothEnginesTests
     [TestCase("CONVERT(varchar, d, 101)")]
     [TestCase("CONVERT(varchar, d, 103)")]
     [TestCase("CONVERT(varchar, d, 104)")]
+    [TestCase("CONVERT(varchar, d, 106)")]
+    [TestCase("CONVERT(varchar, d, 107)")]
+    [TestCase("CONVERT(varchar(20), dt, 6)")]
+    [TestCase("CONVERT(nvarchar(20), dt, 7)")]
     [TestCase("CONVERT(varchar, dt, 112)")]
     [TestCase("CONVERT(varchar, d, 108)")]
     [TestCase("CONVERT(varchar, d, 126)")]
@@ -220,6 +227,59 @@ public class FunctionBothEnginesTests
     [TestCase("FORMAT(f, 'N0')")]
     [TestCase("FORMAT(n, 'N0')")]
     public Task Formats(string expression) => SameOverGrid(expression);
+
+    // ---- time zones (WP 4.33): each result is a local time, a count or a part, which both engines type alike ----
+
+    [TestCase("CAST(d AT TIME ZONE 'UTC' AT TIME ZONE 'Central Standard Time' AS datetime2(3))")]
+    [TestCase("CAST(d AT TIME ZONE 'UTC' AT TIME ZONE 'aus eastern standard time' AS datetime)")]
+    [TestCase("CAST(d AT TIME ZONE 'Pacific Standard Time' AS date)")]
+    [TestCase("CONVERT(datetime2(0), d AT TIME ZONE 'UTC' AT TIME ZONE 'India Standard Time')")]
+    [TestCase("DATEPART(hour, d AT TIME ZONE 'UTC' AT TIME ZONE 'W. Europe Standard Time')")]
+    [TestCase("YEAR(d AT TIME ZONE 'UTC' AT TIME ZONE 'Line Islands Standard Time')")]
+    [TestCase("DATENAME(weekday, d AT TIME ZONE 'UTC' AT TIME ZONE 'Hawaiian Standard Time')")]
+    [TestCase("DATEDIFF(minute, d AT TIME ZONE 'Eastern Standard Time', d AT TIME ZONE 'Pacific Standard Time')")]
+    [TestCase("CAST(SWITCHOFFSET(TODATETIMEOFFSET(d, '+00:00'), '-08:00') AS datetime2(3))")]
+    [TestCase("CAST(SWITCHOFFSET(d, '+05:45') AS time(3))")]
+    [TestCase("DATEPART(hour, SWITCHOFFSET(d, -90))")]
+    [TestCase("CAST(TODATETIMEOFFSET(d, '+05:30') AS datetime2(3))")]
+    [TestCase("DATEDIFF(minute, TODATETIMEOFFSET(d, '+05:30'), d)")]
+    [TestCase("DATEDIFF(minute, DATETIMEOFFSETFROMPARTS(2024, 3, 1, 12, 0, 0, 0, -3, -30, 0), d)")]
+    [TestCase("CAST(DATETIMEOFFSETFROMPARTS(YEAR(d), MONTH(d), DAY(d), 12, 30, 0, 500, 2, 0, 3) AS datetime2(3))")]
+    // A time skipped by a daylight saving change, and one that happens twice.
+    [TestCase("CAST(CAST('2024-03-10 02:30:00' AS datetime2(3)) AT TIME ZONE 'Pacific Standard Time' AS datetime2(3))")]
+    [TestCase("DATEDIFF(minute, CAST('2024-03-10 02:30:00' AS datetime2(3)) AT TIME ZONE 'Pacific Standard Time', CAST('2024-03-10 00:00:00' AS datetime2(3)))")]
+    [TestCase("DATEDIFF(minute, CAST('2024-11-03 01:30:00' AS datetime2(3)) AT TIME ZONE 'Pacific Standard Time', CAST('2024-11-03 00:00:00' AS datetime2(3)))")]
+    [TestCase("DATEDIFF(minute, CAST('2024-10-27 02:30:00' AS datetime2(3)) AT TIME ZONE 'W. Europe Standard Time', CAST('2024-10-27 00:00:00' AS datetime2(3)))")]
+    [TestCase("DATEDIFF(minute, CAST('2024-04-07 01:45:00' AS datetime2(3)) AT TIME ZONE 'Lord Howe Standard Time', CAST('2024-04-07 00:00:00' AS datetime2(3)))")]
+    public Task TimeZones(string expression) => SameOverGrid(expression);
+
+    // ---- the tzoffset date part (WP 4.34) ----
+
+    [TestCase("DATEPART(tzoffset, d AT TIME ZONE 'Central Standard Time')")]
+    [TestCase("DATENAME(tzoffset, d AT TIME ZONE 'India Standard Time')")]
+    [TestCase("DATENAME(tz, d AT TIME ZONE 'Newfoundland Standard Time')")]
+    [TestCase("DATEPART(tz, d AT TIME ZONE 'UTC' AT TIME ZONE 'Lord Howe Standard Time')")]
+    [TestCase("DATEPART(tzoffset, SWITCHOFFSET(d, '-08:00'))")]
+    [TestCase("DATENAME(tzoffset, SWITCHOFFSET(d, -90))")]
+    [TestCase("DATEPART(tzoffset, TODATETIMEOFFSET(d, '+05:45'))")]
+    [TestCase("DATENAME(tzoffset, DATETIMEOFFSETFROMPARTS(2024, 1, 1, 0, 0, 0, 0, -3, -30, 0))")]
+    [TestCase("DATEPART(tzoffset, SYSDATETIMEOFFSET())")]
+    [TestCase("DATENAME(tzoffset, SYSDATETIMEOFFSET())")]
+    [TestCase("DATEPART(tzoffset, d)")]
+    [TestCase("DATENAME(tzoffset, d)")]
+    public Task TimeZoneOffsets(string expression) => SameOverGrid(expression);
+
+    /// <summary>SQL Server's local time is the server's; here it is the session TimeZone's.</summary>
+    [Test]
+    public async Task ServerTimeIsTheSessions()
+    {
+        var result = await BothEngines.RunPostgresAsync(
+            $"SELECT {Translate("DATEPART(tzoffset, SYSDATETIMEOFFSET())")}, {Translate("DATENAME(tzoffset, SYSDATETIMEOFFSET())")}, "
+            + $"{Translate("DATEPART(hour, SYSDATETIMEOFFSET())")} = CAST(extract(hour FROM now() AT TIME ZONE 'Asia/Kolkata') AS integer)",
+            "SET TimeZone = 'Asia/Kolkata';\n" + GridSetup(postgres: true));
+        var expected = await BothEngines.RunSqlServerAsync("SELECT 330, '+05:30', CAST(1 AS bit)");
+        Assert.That(result.Rows, Is.EqualTo(expected.Rows));
+    }
 
     // ---- JSON and hashing ----
 
@@ -282,6 +342,43 @@ public class FunctionBothEnginesTests
     public Task IsNumeric(string literal) =>
         BothEngines.AssertSameResultAsync($"SELECT ISNUMERIC({literal}) AS v", $"SELECT {Translate($"ISNUMERIC({literal})")} AS v",
             null, GridSetup(postgres: true));
+
+    [TestCase("2013-01-02T07:05:00")]
+    [TestCase("2013-01-02T07:05:00.1234567")]
+    [TestCase("2013-01-02T07:05:00.12")]
+    [TestCase("2013-01-02 07:05:00")]
+    [TestCase("2013-01-02")]
+    [TestCase("20130102")]
+    [TestCase("2013-01-02T07:05:00Z")]
+    [TestCase("2013-01-02T07:05:00+02:00")]
+    [TestCase("2013-01-02T07:05:00-05:30")]
+    [TestCase("2013-01-02T07:05:00+15:00")]
+    [TestCase("01/02/2013")]
+    [TestCase("garbage")]
+    [TestCase("")]
+    [TestCase("   ")]
+    [TestCase("2013-02-30T00:00:00")]
+    [TestCase("2013-01-02T07:05")]
+    [TestCase("2013-1-2T7:5:0")]
+    [TestCase(" 2013-01-02T07:05:00 ")]
+    [TestCase("2013-01-02Z")]
+    [TestCase("2013-01-02T24:00:00")]
+    [TestCase("2013-01-02T07:05:60")]
+    [TestCase("2013-01-02T07:05:00.")]
+    [TestCase("2013-01-02t07:05:00")]
+    [TestCase("2013-01-02T07:05:00.5555555")]
+    [TestCase("2013/01/02")]
+    [TestCase("0001-01-01T00:00:00")]
+    [TestCase(null)]
+    public Task TryConvertIso8601(string? value)
+    {
+        string literal = value is null ? "NULL" : $"'{value}'";
+        string expressions(Func<string, string> each) => string.Join(", ", new[]
+        {
+            ("datetime2(3)", 126, "a"), ("datetime2(6)", 127, "b"), ("date", 126, "c"),
+        }.Select(t => $"{each($"TRY_CONVERT({t.Item1}, {literal}, {t.Item2})")} AS {t.Item3}"));
+        return BothEngines.AssertSameResultAsync($"SELECT {expressions(e => e)}", $"SELECT {expressions(Translate)}", null, GridSetup(postgres: true));
+    }
 
     [TestCase("ISDATE('2024-02-29')")]
     [TestCase("ISDATE('2023-02-29')")]

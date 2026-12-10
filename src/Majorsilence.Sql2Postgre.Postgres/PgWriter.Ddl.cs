@@ -39,6 +39,19 @@ public static partial class PgWriter
         PgSetDefault d => $"ALTER TABLE {d.Table.Qualified} ALTER COLUMN {Q(d.Column)} {(d.Default is null ? "DROP DEFAULT" : "SET DEFAULT " + Expression(d.Default))};\n",
         PgEnableTrigger e => $"ALTER TABLE {e.Table.Qualified} {(e.Enable ? "ENABLE" : "DISABLE")} TRIGGER {Q(e.Trigger)};\n",
         PgDropRoutine d => $"DROP ROUTINE {(d.IfExists ? "IF EXISTS " : "")}{d.Name.Qualified};\n",
+        PgDropTrigger d => $"DROP TRIGGER {(d.IfExists ? "IF EXISTS " : "")}{NameMapper.Quote(d.Name)} ON {d.Table.Qualified};\n",
+        PgCreatePolicy p => $"CREATE POLICY {NameMapper.Quote(p.Name)} ON {p.Table.Qualified} FOR {p.Command}"
+                            + (p.Using is null ? "" : $" USING ({Expression(p.Using)})")
+                            + (p.WithCheck is null ? "" : $" WITH CHECK ({Expression(p.WithCheck)})") + ";\n",
+        PgDropPolicy d => $"DROP POLICY {(d.IfExists ? "IF EXISTS " : "")}{NameMapper.Quote(d.Name)} ON {d.Table.Qualified};\n",
+        PgRowSecurity r => $"ALTER TABLE {r.Table.Qualified} {r.Action} ROW LEVEL SECURITY;\n",
+        PgRestartSequence r => $"ALTER SEQUENCE {r.Name.Qualified} RESTART{(r.Value is null ? "" : " WITH " + Expression(r.Value))};\n",
+        PgCreateRole r => $"CREATE ROLE {NameMapper.Quote(r.Name)};\n",
+        PgDropRole d => $"DROP ROLE {(d.IfExists ? "IF EXISTS " : "")}{NameMapper.Quote(d.Name)};\n",
+        PgGrantRole g => g.Revoke
+            ? $"REVOKE {NameMapper.Quote(g.Role)} FROM {NameMapper.Quote(g.Member)};\n"
+            : $"GRANT {NameMapper.Quote(g.Role)} TO {NameMapper.Quote(g.Member)};\n",
+        PgRenameRole r => $"ALTER ROLE {NameMapper.Quote(r.Name)} RENAME TO {NameMapper.Quote(r.NewName)};\n",
         PgUntranslated u => Untranslated(u),
         PgCreateRoutine r => Routine(r, targetVersion),
         PgDropTable d => $"DROP TABLE {(d.IfExists ? "IF EXISTS " : "")}{d.Name.Qualified};\n",
@@ -130,7 +143,8 @@ public static partial class PgWriter
                 sb.Append(" OLD TABLE AS ").Append(Q(t.OldTable));
             sb.Append('\n');
         }
-        return sb.Append($"FOR EACH {(t.ForEachRow ? "ROW" : "STATEMENT")}\nEXECUTE FUNCTION {t.Function.Qualified}();\n").ToString();
+        string arguments = string.Join(", ", t.Arguments.Select(a => "'" + a.Replace("'", "''", StringComparison.Ordinal) + "'"));
+        return sb.Append($"FOR EACH {(t.ForEachRow ? "ROW" : "STATEMENT")}\nEXECUTE FUNCTION {t.Function.Qualified}({arguments});\n").ToString();
     }
 
     private static string Index(PgCreateIndex i)

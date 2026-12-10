@@ -169,6 +169,217 @@ public class EngineTests
         }
     }
 
+    /// <summary>
+    /// WP A.11: EF functions in one file register PostgresEfFunctions in the DbContext of another
+    /// file of the project, and the mssql_compat helpers the code calls go to sql2pg-compat.sql.
+    /// </summary>
+    [Test]
+    public async Task CodeVerbRegistersEfFunctionsAndWritesTheCompatHelpers()
+    {
+        string dir = Path.Combine(TestContext.CurrentContext.WorkDirectory, $"codeef-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(dir, "in", "App"));
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />\n");
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "ShopContext.cs"),
+            "using Microsoft.EntityFrameworkCore;\npublic sealed class ShopContext : DbContext\n{\n    protected override void OnModelCreating(ModelBuilder modelBuilder)\n    {\n    }\n}\n");
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "Reports.cs"),
+            "using System;\nusing System.Linq;\nusing Microsoft.EntityFrameworkCore;\npublic static class Reports\n{\n"
+            + "    public static int Late(IQueryable<DateTime> placed) => placed.Count(p => EF.Functions.DateDiffDay(p, DateTime.Now) > 2);\n}\n");
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "Repo.cs"),
+            "using Microsoft.Data.SqlClient;\nclass Repo { SqlCommand Find(SqlConnection c) => new SqlCommand(\"SELECT CHARINDEX('a', 'cba', 2)\", c); }\n");
+        var output = new StringWriter();
+        await new Sql2PgCli(output, new StringWriter()).InvokeAsync(["code", Path.Combine(dir, "in"), "--out", Path.Combine(dir, "out")]);
+        try
+        {
+            string compat = File.ReadAllText(Path.Combine(dir, "out", CodeHelpers.CompatScript));
+            Assert.Multiple(() =>
+            {
+                Assert.That(File.ReadAllText(Path.Combine(dir, "out", "App", "ShopContext.cs")), Does.Contain("PostgresEfFunctions.Register(modelBuilder);"), output.ToString());
+                Assert.That(File.ReadAllText(Path.Combine(dir, "out", "App", "Reports.cs")), Does.Contain("PostgresEfFunctions.DateDiff(\"day\", p, DateTime.Now)"));
+                Assert.That(File.Exists(Path.Combine(dir, "out", "App", "PostgresEfFunctions.cs")), Is.True);
+                Assert.That(compat, Does.Contain("CREATE SCHEMA IF NOT EXISTS mssql_compat;"));
+                Assert.That(compat, Does.Contain("FUNCTION mssql_compat.datediff(").And.Contain("FUNCTION mssql_compat.charindex("));
+                Assert.That(output.ToString(), Does.Contain("Wrote " + CodeHelpers.CompatScript));
+            });
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>WP A.7: code that uses SqlBulkCopy gets PostgresBulkCopy, once, in its project's folder and language.</summary>
+    [Test]
+    public async Task CodeVerbAddsTheBulkCopyClassToTheProject()
+    {
+        string dir = Path.Combine(TestContext.CurrentContext.WorkDirectory, $"codebulk-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(dir, "in", "App", "Data"));
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />\n");
+        const string Loader = "using Microsoft.Data.SqlClient;\nclass Loader { void Load(SqlConnection c) { using var b = new SqlBulkCopy(c); } }\n";
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "Data", "Loader.cs"), Loader);
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "Data", "Loader2.cs"), Loader.Replace("Loader", "Loader2", StringComparison.Ordinal));
+        var output = new StringWriter();
+        int code = await new Sql2PgCli(output, new StringWriter()).InvokeAsync(["code", Path.Combine(dir, "in"), "--out", Path.Combine(dir, "out")]);
+        try
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(code, Is.EqualTo(ExitCodes.Success), output.ToString());
+                Assert.That(File.ReadAllText(Path.Combine(dir, "out", "App", "PostgresBulkCopy.cs")), Is.EqualTo(CodeHelpers.Source(CodeHelpers.BulkCopy, "C#")));
+                Assert.That(Directory.GetFiles(Path.Combine(dir, "out"), "PostgresBulkCopy.*", SearchOption.AllDirectories), Has.Length.EqualTo(1));
+                Assert.That(File.ReadAllText(Path.Combine(dir, "out", "App", "Data", "Loader.cs")), Does.Contain("new PostgresBulkCopy(c)"));
+                Assert.That(output.ToString(), Does.Contain("Added " + Path.Combine("App", "PostgresBulkCopy.cs")));
+            });
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Test]
+    public void BothLanguagesHaveTheBulkCopyClass() =>
+        Assert.Multiple(() =>
+        {
+            Assert.That(CodeHelpers.Source(CodeHelpers.BulkCopy, "C#"), Does.Contain("public sealed class PostgresBulkCopy"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.BulkCopy, "VB"), Does.Contain("Public NotInheritable Class PostgresBulkCopy"));
+        });
+
+    /// <summary>WP A.8: the table-valued parameter class, in both languages; a file with two Structured parameters needs it once.</summary>
+    [Test]
+    public void TableValuedParametersAddTheTableValueClass()
+    {
+        const string Code = """
+            using System.Data;
+            using Microsoft.Data.SqlClient;
+            class Calls
+            {
+                void Run(SqlCommand c, DataTable a, DataTable b)
+                {
+                    c.Parameters.Add("@A", SqlDbType.Structured).Value = a;
+                    c.Parameters.Add(new SqlParameter("@B", SqlDbType.Structured) { Value = b });
+                }
+            }
+            """;
+        var result = new CodeConverter(new CodeConversionOptions(new ConversionOptions())).ConvertFile("Calls.cs", Code);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Helpers, Is.EqualTo(new[] { CodeHelpers.TableValue }));
+            Assert.That(CodeHelpers.Source(CodeHelpers.TableValue, "C#"), Does.Contain("public static class PostgresTableValue"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.TableValue, "VB"), Does.Contain("Public Module PostgresTableValue"));
+        });
+    }
+
+    [Test]
+    public void DapperTableValuedParametersAddBothClasses()
+    {
+        const string Code = """
+            using System.Data;
+            using Dapper;
+            class Calls
+            {
+                void Run(IDbConnection c, DataTable ids) => c.Execute("dbo.P", new { Ids = ids.AsTableValuedParameter("dbo.IdList") }, commandType: CommandType.StoredProcedure);
+            }
+            """;
+        var result = new CodeConverter(new CodeConversionOptions(new ConversionOptions())).ConvertFile("Calls.cs", Code);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Helpers, Is.EquivalentTo(new[] { CodeHelpers.TableValue, CodeHelpers.DapperTableValue }));
+            Assert.That(result.NewText, Does.Contain("new { Ids = PostgresDapperTableValue.From(ids) }"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.DapperTableValue, "C#"), Does.Contain("public static class PostgresDapperTableValue"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.DapperTableValue, "VB"), Does.Contain("Public Module PostgresDapperTableValue"));
+        });
+    }
+
+    [Test]
+    public void SqlDataRecordsAddTheDataRecordClassAndDropTheServerImport()
+    {
+        const string Code = """
+            using System.Collections.Generic;
+            using System.Data;
+            using Microsoft.Data.SqlClient;
+            using Microsoft.Data.SqlClient.Server;
+            class Rows
+            {
+                IEnumerable<SqlDataRecord> Records()
+                {
+                    var record = new SqlDataRecord(new SqlMetaData("Id", SqlDbType.Int));
+                    record.SetInt32(0, 1);
+                    yield return record;
+                }
+            }
+            """;
+        var result = new CodeConverter(new CodeConversionOptions(new ConversionOptions())).ConvertFile("Rows.cs", Code);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Helpers, Is.EqualTo(new[] { CodeHelpers.DataRecord }));
+            Assert.That(result.NewText, Does.Contain("IEnumerable<PostgresDataRecord>").And.Contain("new PostgresMetaData(\"Id\", NpgsqlDbType.Integer)").And.Not.Contain("SqlClient"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.DataRecord, "C#"), Does.Contain("public sealed class PostgresDataRecord").And.Contain("public sealed class PostgresMetaData"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.DataRecord, "VB"), Does.Contain("Public NotInheritable Class PostgresDataRecord"));
+        });
+    }
+
+    [Test]
+    public void SqlTypesGettersAddTheSqlTypesClass()
+    {
+        // A reader from elsewhere (no SqlClient import): the getter still needs the class.
+        const string Getter = """
+            using System.Data.SqlTypes;
+            class Reads
+            {
+                SqlString Name(dynamic reader) => reader.GetSqlString(0);
+            }
+            """;
+        // SqlTypes alone are .NET's own: nothing to add or report.
+        const string TypesOnly = """
+            using System.Data.SqlTypes;
+            using Microsoft.Data.SqlClient;
+            class Values
+            {
+                SqlInt32 Twice(SqlInt32 x) => x * 2;
+            }
+            """;
+        var converter = new CodeConverter(new CodeConversionOptions(new ConversionOptions()));
+        var getter = converter.ConvertFile("Reads.cs", Getter);
+        var typesOnly = converter.ConvertFile("Values.cs", TypesOnly);
+        Assert.Multiple(() =>
+        {
+            Assert.That(getter.Helpers, Is.EqualTo(new[] { CodeHelpers.SqlTypes }));
+            Assert.That(getter.NewText, Is.EqualTo(Getter));
+            Assert.That(typesOnly.Helpers, Is.Empty);
+            Assert.That(typesOnly.Diagnostics, Is.Empty);
+            Assert.That(CodeHelpers.Source(CodeHelpers.SqlTypes, "C#"), Does.Contain("public static class PostgresSqlTypes"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.SqlTypes, "VB"), Does.Contain("Public Module PostgresSqlTypes"));
+        });
+    }
+
+    /// <summary>WP A.16: the configuration EF.Functions.Contains searches with, from the source's full-text indexes.</summary>
+    [TestCase("d.Body", "\"german\"")]
+    [TestCase("EF.Property<string>(d, \"Summary\")", "\"english\"")]
+    [TestCase("d.Note", null)]       // not an indexed column's name, and the indexes disagree
+    [TestCase("d.Title", null)]      // two tables' Title columns disagree
+    [TestCase("d.Details", null)]    // xml: the index is over its text
+    public void FullTextSearchUsesTheIndexesConfiguration(string column, string? config)
+    {
+        var database = Majorsilence.Sql2Postgre.SqlServer.SqlServerScriptReader.Read([("schema.sql", """
+            CREATE TABLE dbo.Doc (Id int NOT NULL CONSTRAINT PK_Doc PRIMARY KEY, Title nvarchar(100) NULL, Body nvarchar(max) NULL, Summary nvarchar(max) NULL, Details xml NULL);
+            CREATE TABLE dbo.Note (Id int NOT NULL CONSTRAINT PK_Note PRIMARY KEY, Title nvarchar(100) NULL);
+            GO
+            CREATE FULLTEXT INDEX ON dbo.Doc (Title LANGUAGE 1033, Body LANGUAGE 1031, Summary LANGUAGE 1033, Details LANGUAGE 1033) KEY INDEX PK_Doc;
+            CREATE FULLTEXT INDEX ON dbo.Note (Title LANGUAGE 1036) KEY INDEX PK_Note;
+            """)]).Database;
+        var options = new CodeConversionOptions(new ConversionOptions(), Majorsilence.Sql2Postgre.Translation.Semantics.SemanticModel.Build(database));
+
+        var result = new CodeConverter(options).ConvertFile("a.cs",
+            $"using System.Linq;\nusing Microsoft.EntityFrameworkCore;\nclass C {{ int F(DbContext db) => db.Set<Doc>().Count(d => EF.Functions.Contains({column}, \"x\")); }}\n");
+
+        if (config is null)
+            Assert.That(result.NewText, Does.Contain("EF.Functions.Contains("));
+        else
+            Assert.That(result.NewText, Does.Contain($"EF.Functions.ToTsVector({config}, {column}).Matches(PostgresEfFunctions.ContainsQuery({config}, \"x\"))"));
+        Assert.That(result.Diagnostics.Count(d => d.Code == DiagnosticCodes.EfSqlServerFunction && d.Severity == (config is null ? Severity.Error : Severity.Warning)), Is.EqualTo(1));
+        Assert.That(result.CompatFunctions, config is null ? Is.Empty : Is.EqualTo(new[] { "contains_query" }));
+    }
+
     [Test]
     public async Task CodeVerbNeedsOutOrInPlace()
     {

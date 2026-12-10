@@ -59,6 +59,8 @@ public sealed partial class ProceduralTranslator
 {
     private const string RowVariable = "sql2pg_row";
     private const string RowCountVariable = "sql2pg_rowcount";
+
+    private const string RolledBackVariable = "sql2pg_rolled_back";
     private const string IdentityVariable = "sql2pg_identity";
 
     private readonly QueryTranslator _queries;
@@ -125,6 +127,9 @@ public sealed partial class ProceduralTranslator
         /// <summary>A table function's return table.</summary>
         public string? ReturnTable { get; set; }
 
+        /// <summary>In a trigger with a ROLLBACK: the variable that says it has run.</summary>
+        public PgColumnRef? RolledBack { get; set; }
+
         /// <summary>The SET ROWCOUNT in force (null when none).</summary>
         public int? RowLimit { get; set; }
 
@@ -189,6 +194,10 @@ public sealed partial class ProceduralTranslator
             ReadsIdentity = finder.Identity,
             HasTry = finder.Try,
         };
+        // A ROLLBACK in a trigger is remembered and raised when the trigger returns, as SQL Server
+        // ends the batch only after the trigger (the statements after it still run).
+        if (signature.Trigger is not null && finder.Rollback)
+            st.RolledBack = Helper(RolledBackVariable, "boolean", st);
         PlanDrops(statements, st);
         return WithHooks(st, () =>
         {
@@ -209,7 +218,7 @@ public sealed partial class ProceduralTranslator
             {
                 body.AddRange(Drops(st));
                 if (signature.Trigger is { } ended)
-                    body.Add(new PgReturn(TriggerResult(ended)));
+                    body.AddRange(TriggerReturn(ended, st));
             }
             if (st.StatementAfterDml && !st.XactAbortOn && !st.HasTry)
                 context.Report(DiagnosticCodes.ErrorStopsExecution, Severity.Info,
@@ -409,7 +418,7 @@ public sealed partial class ProceduralTranslator
             case BeginEndBlockStatement block:
                 return List(block.StatementList.Statements, st);
             case IfStatement i:
-                return [If(i, st)];
+                return If(i, st);
             case WhileStatement w:
             {
                 var condition = _x.Boolean(w.Predicate, c);
@@ -442,10 +451,10 @@ public sealed partial class ProceduralTranslator
                 if ((p.Options & SetOptions.XactAbort) != 0)
                     st.XactAbortOn = p.IsOn;
                 if ((p.Options & ~(SetOptions.NoCount | SetOptions.XactAbort)) != 0)
-                    c.Report(DiagnosticCodes.SessionStatementDropped, Severity.Info, $"'{ExpressionTranslator.Text(s).Trim()}' sets a SQL Server session option and is dropped.");
+                    SessionOptions.ReportDropped(s, c);
                 return [];
             case SetCommandStatement or SetTransactionIsolationLevelStatement:
-                c.Report(DiagnosticCodes.SessionStatementDropped, Severity.Info, $"'{ExpressionTranslator.Text(s).Trim()}' sets a SQL Server session option and is dropped.");
+                SessionOptions.ReportDropped(s, c);
                 return [];
             case SetRowCountStatement { NumberRows: IntegerLiteral { Value: "0" } }:
                 st.RowLimit = null;
@@ -618,6 +627,17 @@ public sealed partial class ProceduralTranslator
     {
         if (set.CursorDefinition is not null)
             return DeclareCursor(set.Variable.Name, set.CursorDefinition, set, st);
+        if (set.FunctionCallExists && set.Identifier?.Value.Equals("modify", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            // SET @x.modify('…'): the variable becomes the rebuilt document.
+            var (xmlTarget, xmlType, xmlDataType) = Target(set.Variable, st);
+            if (xmlType is { Name: not "xml" })
+                throw ExpressionTranslator.Untranslatable(set, $"modify() on {set.Variable.Name}, which is not xml", DiagnosticCodes.XmlModify);
+            var modified = _x.XmlModify(set, set.Parameters, new VariableReference { Name = set.Variable.Name },
+                Shared.ColumnFeatureReader.XmlSchemaCollection(xmlDataType), st.C);
+            st.Assigned.Add(set.Variable.Name.TrimStart('@'));
+            return [new PgAssign(xmlTarget, modified)];
+        }
         if (set.FunctionCallExists || set.Identifier is not null)
             throw ExpressionTranslator.Untranslatable(set, "a method call on a variable (SET @x.method(…))");
         var (target, type, dataType) = Target(set.Variable, st);
@@ -654,23 +674,66 @@ public sealed partial class ProceduralTranslator
 
     // ---- control flow ----
 
-    private PgIf If(IfStatement i, BodyState st)
+    /// <summary>
+    /// IF … ELSE IF … ELSE as one PL/pgSQL IF. A condition on a server feature PostgreSQL answers
+    /// with a constant (SERVERPROPERTY('IsXTPSupported') = 0) decides the branch here: the branch
+    /// it never takes stays as a comment (S2P3046), so code for In-Memory OLTP, PolyBase or
+    /// partitioning that SQL Server would skip on such a server is not translated.
+    /// </summary>
+    private List<PgPlStatement> If(IfStatement i, BodyState st)
     {
+        var result = new List<PgPlStatement>();
         var branches = new List<PgIfBranch>();
+        // The IF goes where its first branch that runs is: after the branches before it that never do.
+        int at = -1;
+        List<PgPlStatement> Close(List<PgPlStatement>? elseBranch)
+        {
+            if (at < 0)
+                at = result.Count;
+            if (branches.Count > 0)
+                result.Insert(at, new PgIf(branches, elseBranch));
+            else if (elseBranch is not null)
+                result.InsertRange(at, elseBranch);
+            return result;
+        }
+        void NotTaken(TSqlStatement branch, string property, string condition, bool value) =>
+            result.Add(Untranslated(branch, DiagnosticCodes.FeatureBranchNotTaken,
+                $"IF {condition} is always {(value ? "true" : "false")} in PostgreSQL (SERVERPROPERTY('{property}') is {ExpressionTranslator.ConstantServerProperty(property)}): "
+                + $"its {(value ? "ELSE" : "THEN")} branch never runs and stays as a comment.", st, Severity.Warning));
+
         TSqlStatement? elseStatement = i;
         while (elseStatement is IfStatement current)
         {
-            branches.Add(new PgIfBranch(_x.Boolean(current.Predicate, st.C), Nested(current.ThenStatement, st)));
+            if (ExpressionTranslator.ConstantCondition(current.Predicate, out string? property) is { } value)
+            {
+                string condition = ExpressionTranslator.Text(current.Predicate);
+                if (value)
+                {
+                    if (at < 0)
+                        at = result.Count;
+                    if (current.ElseStatement is not null)
+                        NotTaken(current.ElseStatement, property!, condition, true);
+                    // Later branches are part of the ELSE just commented out.
+                    return Close(Nested(current.ThenStatement, st));
+                }
+                NotTaken(current.ThenStatement, property!, condition, false);
+            }
+            else
+            {
+                if (at < 0)
+                    at = result.Count;
+                branches.Add(new PgIfBranch(_x.Boolean(current.Predicate, st.C), Nested(current.ThenStatement, st)));
+            }
             elseStatement = current.ElseStatement;
         }
-        return new PgIf(branches, elseStatement is null ? null : Nested(elseStatement, st));
+        return Close(elseStatement is null ? null : Nested(elseStatement, st));
     }
 
     private IEnumerable<PgPlStatement> Return(ReturnStatement r, BodyState st)
     {
         var sig = st.Signature;
         if (sig.Trigger is { } trigger)
-            return [.. Drops(st), new PgReturn(TriggerResult(trigger))];
+            return [.. Drops(st), .. TriggerReturn(trigger, st)];
         if (sig.Kind == BodyKind.TableFunction && st.ReturnTable is { } table)
             return
             [
@@ -893,5 +956,9 @@ public sealed partial class ProceduralTranslator
             Identity |= string.Equals(node.FunctionName.Value, "SCOPE_IDENTITY", StringComparison.OrdinalIgnoreCase);
 
         public override void Visit(TryCatchStatement node) => Try = true;
+
+        public bool Rollback { get; private set; }
+
+        public override void Visit(RollbackTransactionStatement node) => Rollback = true;
     }
 }

@@ -78,7 +78,7 @@ public class FullTextBothEnginesTests
     }
 
     /// <summary>Waits for SQL Server to finish indexing the table (population is asynchronous).</summary>
-    private static async Task PopulatedAsync(string connectionString, string table, int rows)
+    internal static async Task PopulatedAsync(string connectionString, string table, int rows)
     {
         await using var conn = new SqlConnection(connectionString);
         await conn.OpenAsync();

@@ -41,6 +41,8 @@ public sealed partial class ExpressionTranslator
         }
         PgFunctionCall Call(string pg, params PgExpr[] args) => new(pg, args);
 
+        if (f.WithinGroupClause?.HasGraphPath == true)
+            return PathAggregate(f, name, c);
         if (f.OverClause is not null)
             return Windowed(f, name, c);
         if (IsAggregate(name))
@@ -79,8 +81,9 @@ public sealed partial class ExpressionTranslator
                 Arity(2);
                 return DatePart(a[0], f) switch
                 {
-                    "month" => Call("to_char", AsTimestamp(a[1], c), PgLiteral.String("FMMonth")),
-                    "weekday" => Call("to_char", AsTimestamp(a[1], c), PgLiteral.String("FMDay")),
+                    "month" => Call("to_char", WallClock(a[1], c), PgLiteral.String("FMMonth")),
+                    "weekday" => Call("to_char", WallClock(a[1], c), PgLiteral.String("FMDay")),
+                    "tzoffset" => TzOffset(a[1], asText: true, f, c),
                     var part => new PgCast(DatePartOf(part, a[1], f, c), "text"),
                 };
             case "EOMONTH":
@@ -112,17 +115,31 @@ public sealed partial class ExpressionTranslator
                         "DATALENGTH of a Unicode string counts UTF-16 bytes (2 per character) in SQL Server; octet_length counts UTF-8 bytes.");
                 return Call("octet_length", Arg(0));
             case "CHARINDEX":
+            {
                 Arity(2, 3);
                 // The helper, even without a start: strpos finds an empty needle at 1, CHARINDEX never finds it (0).
-                return Compat("charindex", a.Count == 2 ? [TextArg(0), PaddedArg(1)] : [TextArg(0), PaddedArg(1), Arg(2)], c, f);
+                PgExpr needle = TextArg(0), haystack = PaddedArg(1);
+                if (MentionsCaseInsensitiveColumn(a[0], c) || MentionsCaseInsensitiveColumn(a[1], c))
+                {
+                    // Under the case-insensitive collation the search is case-insensitive in SQL Server;
+                    // PostgreSQL before 18 allows no substring search on it, and the helper's would be
+                    // case-sensitive on 18. Both sides lower-cased, on the default collation.
+                    needle = Lowered(needle);
+                    haystack = Lowered(haystack);
+                }
+                return Compat("charindex", a.Count == 2 ? [needle, haystack] : [needle, haystack, Arg(2)], c, f);
+            }
             case "SUBSTRING":
                 Arity(3);
-                return Call("substr", PaddedArg(0), Arg(1), Arg(2));
+                // Of binary data, its bytes: as text it would be their hex digits.
+                return Call("substr", TypeRules.IsBinary(TypeOf(a[0], c)) ? Arg(0) : PaddedArg(0), Arg(1), Arg(2));
             case "LEFT" or "RIGHT":
                 Arity(2);
                 return Call(name.ToLowerInvariant(), PaddedArg(0), Arg(1));
             case "REPLACE":
                 Arity(3);
+                if (options.TargetVersion < 18 && (MentionsCaseInsensitiveColumn(a[0], c) || MentionsCaseInsensitiveColumn(a[1], c)))
+                    return CaseInsensitiveReplace(PaddedArg(0), a[1], TextArg(1), TextArg(2));
                 return Call("replace", PaddedArg(0), TextArg(1), TextArg(2));
             case "REVERSE":
                 Arity(1);
@@ -150,8 +167,19 @@ public sealed partial class ExpressionTranslator
                 Arity(1, 2);
                 return a.Count == 1 ? Call(name.ToLowerInvariant(), name == "LTRIM" ? PaddedArg(0) : TextArg(0)) : Call(name.ToLowerInvariant(), name == "LTRIM" ? PaddedArg(0) : TextArg(0), TextArg(1));
             case "TRIM":
+            {
                 Arity(1, 2);
-                return a.Count == 1 ? Call("btrim", TextArg(0)) : Call("btrim", TextArg(1), TextArg(0));
+                // TRIM([LEADING | TRAILING | BOTH] [characters FROM] s) (SQL Server 2022): LEADING keeps
+                // the end of the value, so its char padding too, as LTRIM does.
+                string trim = f.TrimOptions?.Value.ToUpperInvariant() switch
+                {
+                    "LEADING" => "ltrim",
+                    "TRAILING" => "rtrim",
+                    _ => "btrim",
+                };
+                PgExpr value = trim == "ltrim" ? PaddedArg(a.Count - 1) : TextArg(a.Count - 1);
+                return a.Count == 1 ? Call(trim, value) : Call(trim, value, TextArg(0));
+            }
             case "CONCAT" when c.RequireImmutable && a.All(x => TypeRules.IsString(TypeOf(x, c)) || TypeRules.IsExactNumeric(TypeOf(x, c)) || x is StringLiteral):
                 // concat() is only STABLE in PostgreSQL (it formats any type); in a generated column
                 // the same result for strings and numbers is coalesce(…, '') || ….
@@ -159,9 +187,28 @@ public sealed partial class ExpressionTranslator
                         : Call("COALESCE", TypeRules.IsString(TypeOf(x, c)) ? Scalar(x, c) : new PgCast(Scalar(x, c), "text"), PgLiteral.String("")))
                     .Aggregate((l, r) => new PgBinary("||", l, r));
             case "CONCAT":
-                return Call("concat", a.Select((_, i) => Arg(i)).ToArray());
             case "CONCAT_WS":
-                return Call("concat_ws", a.Select((_, i) => Arg(i)).ToArray());
+            {
+                // A binary argument is converted to the result's string type, as SQL Server does.
+                var result = new SqlServerType(a.Any(x => TypeRules.IsUnicode(TypeOf(x, c))) ? "nvarchar" : "varchar", -1);
+                return Call(name.ToLowerInvariant(), a.Select((x, i) => AsString(x, Arg(i), result, c)).ToArray());
+            }
+            case "OBJECT_ID_FROM_NODE_ID" or "OBJECT_ID_FROM_EDGE_ID":
+                Arity(1);
+                return CompatIn("graph", "graph_object_id", [new PgCast(TextArg(0), "text"), PgLiteral.String(name.Contains("NODE", StringComparison.Ordinal) ? "node" : "edge")], c, f);
+            case "GRAPH_ID_FROM_NODE_ID" or "GRAPH_ID_FROM_EDGE_ID":
+                Arity(1);
+                return CompatIn("graph", "graph_number", [new PgCast(TextArg(0), "text"), PgLiteral.String(name.Contains("NODE", StringComparison.Ordinal) ? "node" : "edge")], c, f);
+            case "NODE_ID_FROM_PARTS" or "EDGE_ID_FROM_PARTS":
+                Arity(2);
+                return CompatIn("graph", "graph_id_from_parts",
+                    [PgLiteral.String(name.StartsWith("NODE", StringComparison.Ordinal) ? "node" : "edge"), new PgCast(Arg(0), "integer"), new PgCast(Arg(1), "bigint")], c, f);
+            case "COMPRESS":
+                Arity(1);
+                return Compressed(f, c);
+            case "DECOMPRESS":
+                Arity(1);
+                return Decompressed(f, c);
             case "ASCII" or "UNICODE":
                 Arity(1);
                 // ASCII('') is NULL in SQL Server, 0 in PostgreSQL.
@@ -172,6 +219,12 @@ public sealed partial class ExpressionTranslator
             case "QUOTENAME":
                 Arity(1);
                 return new PgBinary("||", new PgBinary("||", PgLiteral.String("["), Call("replace", TextArg(0), PgLiteral.String("]"), PgLiteral.String("]]"))), PgLiteral.String("]"));
+            case "STRING_ESCAPE" when a.Count == 2 && a[1] is StringLiteral { Value: var kind } && kind.Equals("json", StringComparison.OrdinalIgnoreCase):
+                // to_json escapes as SQL Server does (\", \\, \b \f \n \r \t, \u00XX for other control
+                // characters), except '/', which SQL Server writes \/. The surrounding quotes come off.
+                return Call("replace",
+                    Call("regexp_replace", new PgCast(Call("to_json", TextArg(0)), "text"), PgLiteral.String("^\"|\"$"), PgLiteral.String(""), PgLiteral.String("g")),
+                    PgLiteral.String("/"), PgLiteral.String("\\/"));
             case "STRING_ESCAPE":
                 throw Untranslatable(f, "STRING_ESCAPE");
             case "FORMAT":
@@ -243,6 +296,10 @@ public sealed partial class ExpressionTranslator
                 return Call("gen_random_uuid");
             case "SUSER_SNAME" or "SUSER_NAME" or "USER_NAME" or "ORIGINAL_LOGIN" when a.Count == 0:
                 return new PgKeyword("current_user");
+            case "SESSION_CONTEXT" when a is [StringLiteral { Value: var key }] && SessionKey(key) is { } setting:
+                c.Report(DiagnosticCodes.SessionContext, Severity.Info,
+                    $"SESSION_CONTEXT(N'{key}') reads the session setting {setting} (NULL until set): set it with SET {setting} = '…' or set_config('{setting}', …, false) where SQL Server calls sp_set_session_context.");
+                return Call("current_setting", PgLiteral.String(setting), PgLiteral.True);
             case "DB_NAME" when a.Count == 0:
                 return Call("current_database");
 
@@ -312,6 +369,15 @@ public sealed partial class ExpressionTranslator
         return s;
     }
 
+    /// <summary>
+    /// The PostgreSQL setting a SESSION_CONTEXT key is kept in (<c>sql2pg.session_key</c>, lower
+    /// case as PostgreSQL folds setting names), or null for a key that is not a plain name.
+    /// </summary>
+    public static string? SessionKey(string key) =>
+        key.Length is > 0 and <= 50 && key.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '_')
+            ? "sql2pg.session_" + key.ToLowerInvariant()
+            : null;
+
     private static UntranslatableException MethodCall(FunctionCall f)
     {
         string method = f.FunctionName.Value.ToUpperInvariant();
@@ -320,15 +386,25 @@ public sealed partial class ExpressionTranslator
             spatial ? DiagnosticCodes.SpatialMethod : DiagnosticCodes.UnsupportedExpression);
     }
 
-    /// <summary>Whether calls to user-defined functions are translated (not in schema expressions, until Stage 3 orders them first).</summary>
+    /// <summary>
+    /// Whether calls to user-defined functions are translated anywhere. In a table's own
+    /// expressions (defaults, computed columns) they are not, except the ones
+    /// <see cref="TableFunction"/> allows: the table is created before most functions.
+    /// </summary>
     public bool UserFunctions { get; init; } = true;
+
+    /// <summary>
+    /// Whether a table definition may call the function (when <see cref="UserFunctions"/> is
+    /// false): it is created with the tables, before them. Records the call when it may.
+    /// </summary>
+    public Func<ObjectName, bool>? TableFunction { get; init; }
 
     /// <summary>A user-defined scalar function: called by its mapped name (it is converted in Stage 3).</summary>
     private PgExpr UserFunction(FunctionCall f, string schema, ExpressionContext c)
     {
         var name = new ObjectName(schema, f.FunctionName.Value);
-        if (!UserFunctions)
-            throw Untranslatable(f, $"the user-defined function {name} in a table definition (Stage 3 creates functions before the tables that use them)");
+        if (!UserFunctions && TableFunction?.Invoke(name) != true)
+            throw Untranslatable(f, $"the user-defined function {name} in a table definition (it reads tables, or its result can change, so it cannot be created before the tables)");
         if (model.Routine(name) is not { } routine)
             throw Untranslatable(f, $"the function {name}, which is not in this database");
         return new PgFunctionCall(names.Routine(name).Qualified, RoutineArguments(f.Parameters, routine, c));
@@ -375,11 +451,12 @@ public sealed partial class ExpressionTranslator
     public static bool IsAggregate(string name) => name is "COUNT" or "COUNT_BIG" or "SUM" or "AVG" or "MIN" or "MAX"
         or "STDEV" or "STDEVP" or "VAR" or "VARP" or "STRING_AGG" or "GROUPING" or "CHECKSUM_AGG" or "APPROX_COUNT_DISTINCT";
 
-    private PgExpr Aggregate(FunctionCall f, string name, ExpressionContext c)
+    /// <param name="values">The arguments already translated (a GRAPH PATH aggregate's), or null to translate f's.</param>
+    private PgExpr Aggregate(FunctionCall f, string name, ExpressionContext c, IReadOnlyList<PgExpr>? values = null)
     {
         bool distinct = f.UniqueRowFilter == UniqueRowFilter.Distinct;
         bool star = f.Parameters is [ColumnReferenceExpression { ColumnType: ColumnType.Wildcard }];
-        var args = star ? [] : f.Parameters.Select(p => Scalar(p, c)).ToList();
+        var args = values ?? (star ? [] : f.Parameters.Select(p => Scalar(p, c)).ToList());
         PgFunctionCall Agg(string pg, IReadOnlyList<PgExpr> arguments) => new(pg, arguments) { Distinct = distinct, Star = star };
         return name switch
         {
@@ -406,7 +483,7 @@ public sealed partial class ExpressionTranslator
             "APPROX_COUNT_DISTINCT" => new PgFunctionCall("count", args) { Distinct = true },
             "STRING_AGG" => new PgFunctionCall("string_agg", [PaddedText(f.Parameters[0], c), args[1]])
             {
-                OrderBy = f.WithinGroupClause?.OrderByClause.OrderByElements.Select(o => SortKey(o, c)).ToList() ?? [],
+                OrderBy = f.WithinGroupClause?.OrderByClause?.OrderByElements.Select(o => SortKey(o, c)).ToList() ?? [],
             },
             _ => throw Untranslatable(f, $"the aggregate {name}"),
         };
@@ -430,18 +507,63 @@ public sealed partial class ExpressionTranslator
         };
         if (pg is null)
             throw Untranslatable(f, $"the window function {name}");
-        return new PgFunctionCall(pg, f.Parameters.Select(p => Scalar(p, c)).ToList()) { Over = over };
+        // RESPECT NULLS is the default on both engines; IGNORE NULLS is new in PostgreSQL 19.
+        bool ignoreNulls = f.IgnoreRespectNulls is [{ Value: var first }, ..]
+            && first.Equals("IGNORE", StringComparison.OrdinalIgnoreCase);
+        if (ignoreNulls && options.TargetVersion < 19)
+            throw new UntranslatableException(DiagnosticCodes.IgnoreNulls,
+                $"{name} … IGNORE NULLS needs PostgreSQL 19 (the target is {options.TargetVersion}): target 19, or rewrite it without IGNORE NULLS: {Text(f)}");
+        var args = f.Parameters.Select(p => Scalar(p, c)).ToList();
+        if (ignoreNulls && name is "LAG" or "LEAD" && !(args.Count == 1 || (args.Count == 2 && f.Parameters[1] is IntegerLiteral { Value: "1" })))
+            return OffsetIgnoringNulls(f, name, args, over);
+        return new PgFunctionCall(pg, args) { Over = over, IgnoreNulls = ignoreNulls };
     }
 
-    private PgWindow Window(OverClause over, ExpressionContext c)
+    /// <summary>
+    /// <c>LAG</c>/<c>LEAD(x, n, default) IGNORE NULLS</c> with an offset other than 1, or a default.
+    /// SQL Server goes to the row n away: past the partition's edge it is the default, otherwise the
+    /// first non-NULL value from that row on (away from the current row), or NULL. PostgreSQL 19
+    /// counts n non-NULL rows instead (the standard's rule), so the two agree only for
+    /// <c>lag(x) IGNORE NULLS</c>. Here the row n away is tested with <c>lag(true, n, false)</c>, and the
+    /// value is <c>last_value(x) IGNORE NULLS</c> over the rows from it on.
+    /// </summary>
+    private static PgCase OffsetIgnoringNulls(FunctionCall f, string name, List<PgExpr> args, PgWindow over)
     {
-        string? frame = over.WindowFrameClause is { } wf
+        if (f.Parameters[1] is not IntegerLiteral { Value: var n })
+            throw new UntranslatableException(DiagnosticCodes.IgnoreNulls,
+                $"{name} … IGNORE NULLS with an offset that is not a number: PostgreSQL's frame needs it written out: {Text(f)}");
+        bool lead = name == "LEAD";
+        var exists = new PgFunctionCall(lead ? "lead" : "lag", [new PgKeyword("true"), args[1], new PgKeyword("false")]) { Over = over };
+        var value = new PgFunctionCall(lead ? "first_value" : "last_value", [args[0]])
+        {
+            IgnoreNulls = true,
+            Over = over with
+            {
+                Frame = lead ? $"ROWS BETWEEN {n} FOLLOWING AND UNBOUNDED FOLLOWING" : $"ROWS BETWEEN UNBOUNDED PRECEDING AND {n} PRECEDING",
+            },
+        };
+        return new PgCase(null, [new PgWhen(exists, value)], args.Count > 2 ? args[2] : null);
+    }
+
+    private PgWindow Window(OverClause over, ExpressionContext c) =>
+        Window(over.WindowName, over.Partitions, over.OrderByClause, over.WindowFrameClause, c);
+
+    /// <summary>A window of a query's WINDOW clause (SQL Server 2022): <c>WINDOW w AS ([base] PARTITION BY … ORDER BY … frame)</c>.</summary>
+    public PgNamedWindow NamedWindow(WindowDefinition w, ExpressionContext c) =>
+        new(WindowName(w.WindowName), Window(w.RefWindowName, w.Partitions, w.OrderByClause, w.WindowFrameClause, c));
+
+    /// <summary>A window name as PostgreSQL writes it: folded like an alias.</summary>
+    private string WindowName(Identifier name) => names.Alias(name.Value);
+
+    private PgWindow Window(Identifier? name, IList<ScalarExpression> partitions, OrderByClause? orderBy, WindowFrameClause? frameClause, ExpressionContext c)
+    {
+        string? frame = frameClause is { } wf
             ? $"{(wf.WindowFrameType == WindowFrameType.Rows ? "ROWS" : "RANGE")} " + (wf.Bottom is null
                 ? Delimiter(wf.Top, c)
                 : $"BETWEEN {Delimiter(wf.Top, c)} AND {Delimiter(wf.Bottom, c)}")
             : null;
-        return new PgWindow(over.Partitions.Select(p => Scalar(p, c)).ToList(),
-            over.OrderByClause?.OrderByElements.Select(o => SortKey(o, c)).ToList() ?? [], frame);
+        return new PgWindow(partitions.Select(p => Scalar(p, c)).ToList(),
+            orderBy?.OrderByElements.Select(o => SortKey(o, c)).ToList() ?? [], frame, name is null ? null : WindowName(name));
     }
 
     private string Delimiter(WindowDelimiter d, ExpressionContext c) => d.WindowDelimiterType switch
@@ -500,6 +622,9 @@ public sealed partial class ExpressionTranslator
     /// <summary>A value SQL Server would read as a datetime: a string becomes timestamp; timestamptz is taken in UTC.</summary>
     private PgExpr AsTimestamp(ScalarExpression e, ExpressionContext c)
     {
+        // A datetimeoffset with a zone of its own compares and counts in UTC, as SQL Server does.
+        if (IsOffsetExpression(e))
+            return new PgAtTimeZone(Instant(e, c), PgLiteral.String("UTC"));
         var t = TypeOf(e, c);
         var x = Scalar(e, c);
         return t?.Name switch
@@ -542,7 +667,9 @@ public sealed partial class ExpressionTranslator
 
     private PgExpr DatePartOf(string part, ScalarExpression date, TSqlFragment source, ExpressionContext c)
     {
-        var d = AsTimestamp(date, c);
+        if (part == "tzoffset")
+            return TzOffset(date, asText: false, source, c);
+        var d = WallClock(date, c);
         PgExpr Extract(string field) => new PgCast(new PgTemplate($"extract({field} FROM {{0}})", [d]), "integer");
         switch (part)
         {
@@ -636,15 +763,8 @@ public sealed partial class ExpressionTranslator
     {
         if (f.Parameters[0] is not StringLiteral { Value: var algorithm })
             throw Untranslatable(f, "HASHBYTES with an algorithm that is not a literal");
-        var input = Scalar(f.Parameters[1], c);
         var type = TypeOf(f.Parameters[1], c);
-        if (TypeRules.IsString(type))
-        {
-            if (TypeRules.IsUnicode(type))
-                c.Report(DiagnosticCodes.HashEncodingDiffers, Severity.Warning,
-                    "HASHBYTES hashes an nvarchar value's UTF-16 bytes in SQL Server; the translation hashes its UTF-8 bytes, so hashes differ for the same text.");
-            input = new PgFunctionCall("convert_to", [input, PgLiteral.String("UTF8")]);
-        }
+        PgExpr input = TypeRules.IsString(type) ? HashedBytes(f.Parameters[1], type!, c) : Scalar(f.Parameters[1], c);
         return algorithm.ToUpperInvariant() switch
         {
             "MD5" => new PgFunctionCall("decode", [new PgFunctionCall("md5", [input]), PgLiteral.String("hex")]),
@@ -653,6 +773,24 @@ public sealed partial class ExpressionTranslator
             "SHA1" or "SHA" => Extension(PermittedExtensions.PgCrypto, new PgFunctionCall("digest", [input, PgLiteral.String("sha1")]), f, c),
             _ => throw Untranslatable(f, $"HASHBYTES('{algorithm}')"),
         };
+    }
+
+    /// <summary>
+    /// The bytes SQL Server hashes for a string: the bytes it stores (UTF-16LE for nchar and
+    /// nvarchar, the collation's code page for char and varchar). Without the compat schema a
+    /// varchar value is encoded in its code page directly, and an nvarchar value is hashed as UTF-8
+    /// with a warning.
+    /// </summary>
+    private PgExpr HashedBytes(ScalarExpression value, SqlServerType type, ExpressionContext c)
+    {
+        var text = PaddedText(value, c);
+        if (options.UseCompatSchema)
+            return Encoded(text, type, c, value);
+        if (!TypeRules.IsUnicode(type))
+            return new PgFunctionCall("convert_to", [text, PgLiteral.String(CodePage(type, value))]);
+        c.Report(DiagnosticCodes.HashEncodingDiffers, Severity.Warning,
+            "HASHBYTES hashes an nvarchar value's UTF-16 bytes in SQL Server; without the compat schema the translation hashes its UTF-8 bytes, so hashes differ for the same text.");
+        return new PgFunctionCall("convert_to", [text, PgLiteral.String("UTF8")]);
     }
 
     private PgExpr VectorDistance(FunctionCall f, ExpressionContext c)

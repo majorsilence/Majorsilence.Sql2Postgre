@@ -53,11 +53,30 @@ The view uses something that is not converted: a function or procedure (routines
 in Stage 3), or another view that needs a person. It cannot be created until that exists, so it
 is held back, and the views built on it with it.
 
-### S2P0204 SessionStatementDropped (Info)
+### S2P0204 SessionStatementDropped (Info or Warning)
 
 A script's `USE` or session `SET` option (`NOCOUNT`, `ANSI_NULLS`, `DATEFORMAT`, `ROWCOUNT`,
-`TRANSACTION ISOLATION LEVEL`, …) is dropped. A PostgreSQL connection stays in one database; set
-an isolation level with `BEGIN ISOLATION LEVEL …` where it matters.
+`TRANSACTION ISOLATION LEVEL`, …) is dropped, in a script, a routine or dynamic SQL. A PostgreSQL
+connection stays in one database; set an isolation level with `BEGIN ISOLATION LEVEL …` where it
+matters.
+
+The converted code behaves as SQL Server does with its defaults (`us_english`, `ANSI_NULLS ON`,
+…). An option that changes the results of the statements after it is a **Warning**, and the
+message says what it changes:
+
+| Option | Changes |
+|---|---|
+| `SET DATEFIRST` | `DATEPART(weekday, …)`, `DATETRUNC(week, …)`, `@@DATEFIRST` |
+| `SET DATEFORMAT` | how strings convert to dates |
+| `SET LANGUAGE` | `DATENAME`, month and day names in conversions, the date format |
+| `SET ROWCOUNT n` in a script | how many rows later statements return or change (in a routine it is translated, as `LIMIT` on its result sets) |
+| `ANSI_NULLS`, `CONCAT_NULL_YIELDS_NULL`, `ANSI_WARNINGS`, `ARITHABORT`, `ANSI_DEFAULTS` `OFF` | comparisons and concatenation with NULL, arithmetic errors |
+| `QUOTED_IDENTIFIER OFF` | double-quoted text is a string; the converter reads it as a name |
+| `IMPLICIT_TRANSACTIONS`, `NUMERIC_ROUNDABORT` `ON` | transactions; rounding errors |
+| `NOEXEC`, `FMTONLY`, `PARSEONLY` `ON` | whether the statements run at all |
+
+The rest (`NOCOUNT`, `LOCK_TIMEOUT`, `DEADLOCK_PRIORITY`, `TRANSACTION ISOLATION LEVEL`, the
+`ON` defaults, …) are an Info.
 
 ### S2P0205 DdlInScript (Error)
 
@@ -145,6 +164,42 @@ The `postgis` extension is disabled in the options, so a `geography`/`geometry` 
 The `vector` (pgvector) extension is disabled, so a `vector(n)` column becomes `real[]`.
 Enable `vector` to keep it as a vector type with distance operators.
 
+### S2P1108 GraphTable (Info, Warning)
+
+A node or edge table (`CREATE TABLE … AS NODE | AS EDGE`). PostgreSQL has no graph tables; the
+converted table keeps SQL Server's pseudo-columns as `text` columns of the same names, holding the
+same JSON ids (`{"type":"node","schema":"dbo","table":"Person","id":0}`): `"$node_id"` on a node
+table; `"$edge_id"`, `"$from_id"` and `"$to_id"` on an edge table, first, as `SELECT *` lists
+them. The `mssql_compat` `graph` helper keeps them:
+
+- The table's row trigger (`<table>_graph`) gives a new row the next id from the table's sequence
+  (`<table>_graph_id_seq`, from 0). An id given in the `INSERT` must be one of this table (else
+  SQL Server's message, *JSON data for INSERT/UPDATE of graph pseudocolumn … is malformed*), and
+  the numbers continue after it. `$from_id` and `$to_id` are written in SQL Server's form (key
+  order and the case of names do not matter, as in SQL Server); a value that is not a node id of a
+  graph table becomes NULL, which the NOT NULL column refuses, as SQL Server does. None of the
+  three can be updated.
+- A unique index on the id stands for SQL Server's (`GRAPH_UNIQUE_INDEX_…`).
+- An edge constraint (`CONNECTION (a TO b, …)`) is a trigger on the edge table that refuses an
+  edge whose nodes are not of a listed pair, or are not there (SQLSTATE 23503, SQL Server's
+  message), and one on each node table it names that deletes the node's edges (`ON DELETE
+  CASCADE`) or refuses to delete a node that has edges.
+- The data copy copies SQL Server's ids, and the sequence continues after the highest. SQL Server
+  continues after the highest id it ever gave, so a node deleted after the highest one was given
+  is numbered again here. Without a constraint an edge may name a node that is not there, as in
+  SQL Server.
+
+`MATCH(a-(e)->b)` becomes `e."$from_id" = a."$node_id" AND e."$to_id" = b."$node_id"` (the arrow's
+direction picks the ends; chains and `AND` give one pair per hop). `OBJECT_ID_FROM_NODE_ID`,
+`GRAPH_ID_FROM_NODE_ID`, `NODE_ID_FROM_PARTS` and their edge forms are `mssql_compat.graph_object_id`,
+`graph_number` and `graph_id_from_parts`; object ids are PostgreSQL oids (S2P3044).
+`sys.tables` has `is_node` and `is_edge`.
+
+A result column that is a pseudo-column without an alias is named `$node_id` here and
+`$node_id_<32 hex digits>` in SQL Server.
+
+Warning: the compat schema is disabled, so nothing fills the ids.
+
 ### S2P1199 UnknownType (Error)
 
 There is no mapping for the column's type. The column is written as `text`; add a
@@ -163,11 +218,22 @@ and the target is before PostgreSQL 18. PostgreSQL 15–17 allow neither `LIKE` 
 searches (`strpos`, `position`, `replace`, `split_part`, `string_to_array`) on such a column.
 PostgreSQL 18 allows both; no version allows regular expressions (`SIMILAR TO`, `~`).
 
-The converter rewrites `LIKE` on such a column, before 18, and `SIMILAR TO` (T-SQL's `[a-c]`
-patterns) on every version, as a case-insensitive match on the default collation:
-`lower(name COLLATE "default") LIKE lower('b%')`. Substring searches of the column
-(`CHARINDEX`, `REPLACE`, …) are not rewritten and fail at run time before 18: target
-PostgreSQL 18, or keep the default collation for those columns.
+The converter rewrites what it translates on such a column (or an expression of it) as a
+case-insensitive match on the default collation, as SQL Server matches under `_CI`:
+
+| T-SQL | Rewritten | When |
+|---|---|---|
+| `LIKE` | `lower(name COLLATE "default") LIKE lower('b%')` | before 18 |
+| `SIMILAR TO` (T-SQL's `[a-c]` patterns) | the same with `SIMILAR TO` | every version |
+| `CHARINDEX` | `charindex(lower(…), lower(…))` on the default collation | every version (the helper's search would be case-sensitive on 18) |
+| `REPLACE` | `regexp_replace(name COLLATE "default", escaped find, replacement, 'gi')` | before 18 |
+| `STRING_SPLIT` | `regexp_split_to_table(name COLLATE "default", escaped separator, 'i')` | before 18 |
+
+The mssql_compat helpers that use regular expressions (`ISNUMERIC`, `TRY_CONVERT` with style
+126) run them on the default collation, so they work on such a column on every version.
+Substring searches written by hand in code the converter passes through (`strpos`, `position`,
+`split_part`) fail before 18: target PostgreSQL 18, or keep the default collation for those
+columns. `lower()` makes a few characters longer (`İ`), which can move a `CHARINDEX` position.
 
 ### S2P1401 ExtensionRequired (Info)
 
@@ -181,6 +247,22 @@ creates it with `CREATE EXTENSION IF NOT EXISTS`; the target server must have it
 A computed column that is not `PERSISTED` is calculated on read in SQL Server. PostgreSQL 18
 has the same (`VIRTUAL`); before 18 a generated column is always `STORED`, so it takes space and
 is calculated on write. Values are the same.
+
+A computed column or default may call a user-defined function when the function is IMMUTABLE
+(it reads no table, and calls only immutable functions): the function, and those it calls, are
+then created with the tables, before the table (in `05-tables.sql`). PostgreSQL 18 allows no
+user-defined function in a `VIRTUAL` column, so such a column is `STORED`. A function that reads
+a table, or whose result can change (`GETDATE()`), cannot be created before the tables, and the
+column is reported (S2P3001) and left out (S2P2014 for what uses it).
+
+So is a column that a procedure indexes (`CREATE INDEX` or `CREATE FULLTEXT INDEX`, also in
+dynamic SQL of known text), as an indexed column of the source is: PostgreSQL cannot index a
+`VIRTUAL` column.
+
+A column that a trigger on its table names is `STORED` too: PostgreSQL 18 gives a `VIRTUAL`
+generated column no value (NULL) in a trigger's `inserted` and `deleted` transition tables, or
+in `NEW`, where SQL Server's trigger reads the computed value (AdventureWorks'
+`iduSalesOrderDetail` reads `inserted.LineTotal`).
 
 ### S2P2002 ClusteredIgnored (Info)
 
@@ -212,7 +294,8 @@ and identity are not kept; a caller supplies every value.
   to a routine, it becomes `ARRAY(SELECT ROW(…)::type FROM it)`, through a helper variable for a
   CALL, which allows no subquery.
 - **From other SQL**, pass `ARRAY[ROW(…)::type, …]`.
-- **From application code**, pass an array of a mapped composite (S2P8003).
+- **From application code**, the converted code passes the rows as `PostgresTableValue.From(rows)`
+  with `NpgsqlDbType.Unknown` (S2P8003).
 
 ### S2P2006 SequenceTypeChanged (Info)
 
@@ -263,7 +346,7 @@ every new and changed row. Drop the constraint if it should stay off.
 
 A primary key, unique constraint, check, foreign key or index uses a column that was left out of
 the table because its definition could not be translated (usually a computed column calling a
-user-defined function or a `hierarchyid` method). It is kept as a comment. Once the column has
+user-defined function that reads tables or is not immutable, or a `hierarchyid` method). It is kept as a comment. Once the column has
 been added by hand, create this object too.
 
 ### S2P2015 MaterializedViewRefresh (Warning)
@@ -371,6 +454,67 @@ A SQL Server Agent job is scheduled with pg_cron:
   its extension only there: set it to the target database. Times are UTC unless `cron.timezone`
   says otherwise; SQL Server Agent used the server's local time.
 
+### S2P2026 IncludedColumnDropped (Warning)
+
+An index's included columns (`INCLUDE (…)`) are left out of the PostgreSQL index, widest first,
+because with them the index's longest possible row is longer than a btree index row may be
+(2704 bytes, a third of a page). SQL Server limits only an index's keys; PostgreSQL stores the
+included columns in the btree row as well, and a row that does not fit fails the `INSERT` or
+`UPDATE` (or the `CREATE INDEX`, when the data copied in already has one):
+
+```
+ERROR:  index row size 3816 exceeds btree version 4 maximum 2704 for index "ix_review_product"
+```
+
+The longest value the column's type allows is counted, uncompressed: up to 3 bytes in UTF-8 for
+each character of `nvarchar(n)`, and of `varchar(n)` (except under a UTF-8 collation, 1); no limit
+for `max` types. Compression often makes long values fit, but how well depends on the data, and on
+`default_toast_compression`, which is lz4 from PostgreSQL 19 (pglz before). In AdventureWorks,
+`IX_ProductReview_ProductID_Name` includes `Comments nvarchar(3850)`, whose rows fit on 18 and not
+on 19.
+
+Queries give the same results. An index-only scan cannot return the columns left out, so a query
+that read only the index in SQL Server also reads the table.
+
+### S2P2027 ColumnFeatureDropped (Warning)
+
+A column has a SQL Server property PostgreSQL columns do not have; the column is created without
+it:
+
+- **HIDDEN** (a temporal table's period columns): SQL Server's `SELECT *` leaves the column out,
+  PostgreSQL's returns it. List the columns in queries that must not see it.
+- **Dynamic data masking** (`MASKED WITH (FUNCTION = 'email()')`): SQL Server shows a reader
+  without `UNMASK` masked values; PostgreSQL shows every reader with `SELECT` on the table the
+  values. Restrict the column with column privileges (`REVOKE SELECT (col)`), or a view that
+  masks it.
+- **Typed xml** (`xml(dbo.Schema)`, `xml(DOCUMENT dbo.Schema)`): SQL Server validates the values
+  against the XML schema collection; PostgreSQL's `xml` checks only that they are well-formed. A
+  `CHECK` constraint with `xpath_exists` can test what matters. (Typed xml variables and
+  parameters in routines are not reported.)
+- **Always Encrypted** (`ENCRYPTED WITH (…)`): SQL Server stores only ciphertext and the client
+  holds the keys; PostgreSQL stores the column in the clear. The data copy reads it as SQL Server
+  sends it, which is ciphertext unless the source connection string has
+  `Column Encryption Setting=Enabled` and the client can reach the keys.
+
+The catalog reader takes these from `sys.columns` (`is_hidden`, `encryption_type_desc`,
+`xml_collection_id`, `is_xml_document`), `sys.masked_columns` and `sys.xml_schema_collections`;
+the script reader from the column definition. In a routine,
+`ALTER TABLE … ADD` or `ALTER COLUMN` with one of them is not translated (S2P5070).
+
+### S2P2028 HistoryRetention (Warning)
+
+A system-versioned table has `HISTORY_RETENTION_PERIOD = 6 MONTHS` (or days, weeks, years): SQL
+Server deletes history rows older than that in the background. The converted history table keeps
+every row. If they must go, delete them on a schedule, for example with pg_cron:
+
+```sql
+DELETE FROM public.pricehistory WHERE validto < (now() AT TIME ZONE 'UTC') - interval '6 months';
+```
+
+The catalog reader takes the period from `sys.tables` (`history_retention_period`, SQL Server
+2017 and later); the script reader from `SYSTEM_VERSIONING = ON (…)` in `CREATE TABLE` and
+`ALTER TABLE … SET`. `INFINITE` is not reported.
+
 ## S2P3xxx — expressions and built-in functions
 
 ### S2P3001 UnsupportedExpression (Error)
@@ -389,9 +533,10 @@ PostgreSQL equivalent by hand.
 ### S2P3003 ConvertStyleUnsupported (Error)
 
 `CONVERT` with a style the translator does not know, or a style that is not a literal. The date
-and time styles 1–5, 10–12, 20–25, 101–105, 108, 110–112, 114, 120, 121 and 126 are translated
-(to `to_char` / `to_date` / `to_timestamp`), and money styles 1 and 2. Write the conversion by
-hand with `to_char`.
+and time styles 1–7, 10–12, 20–25, 101–108, 110–112, 114, 120, 121 and 126 are translated
+(to `to_char` / `to_date` / `to_timestamp`), and money styles 1 and 2. The month names of styles
+6, 7, 106 and 107 (`Jan 05, 2024`) are English, as `to_char`'s `Mon` writes them and SQL Server
+does under `us_english`. Write the conversion by hand with `to_char`.
 
 From text, SQL Server also reads some year-first strings under a style that is not year-first,
 and the translation does the same (established on SQL Server 2022):
@@ -400,6 +545,9 @@ and the translation does the same (established on SQL Server 2022):
 - for datetime and smalldatetime, `yyyy-a-b` (with a time or not) as year, then month and day in
   the style's order, so `2000-06-01` is 6 January under 103;
 - for date and datetime2, ISO 8601 with a `T`.
+
+`TRY_CONVERT` with a style: from a date or time to text it is `CONVERT`'s translation (it cannot
+fail); from text to datetime2 or date under 126 or 127 see S2P3049; other styles are this error.
 
 ### S2P3004 FormatUnsupported (Error)
 
@@ -444,9 +592,13 @@ number forms as SQL Server does:
 
 ### S2P3008 HashEncodingDiffers (Warning)
 
-`HASHBYTES` on an `nvarchar` hashes its UTF-16 bytes in SQL Server; the translation hashes the
-text's UTF-8 bytes, so the same text gives a different hash. Stored hashes computed by SQL Server
-will not match; hash `varchar` (single-byte) text, or recompute the stored hashes.
+`HASHBYTES` hashes the bytes SQL Server stores for a string: UTF-16LE for `nchar`/`nvarchar`,
+the collation's code page for `char`/`varchar` (see "Binary and string conversions" under
+S2P3051). The translation hashes the same bytes through the `mssql_compat` `string_bytes`
+helpers, so hashes match. Only when the compat schema is disabled is an `nvarchar` value hashed
+as UTF-8, which this warning reports: the same text then gives a different hash, and stored hashes
+computed by SQL Server will not match. (A `varchar` value needs no helper: it is hashed with
+`convert_to` in its code page.)
 
 ### S2P3009 ExtensionDisabled (Error)
 
@@ -489,7 +641,11 @@ The translation needs an `mssql_compat` helper (for `DATEDIFF`, `CHARINDEX`, `IS
 
 A spatial method or property that is not translated:
 
-- **Without `postgis`** (the columns are WKB in bytea, S2P1106), no spatial method is.
+- **Without `postgis`** (the columns are WKB in bytea, S2P1106), no spatial method is, and of the
+  properties only a point's `Lat` and `Long` (geography) and `STX` and `STY` (geometry) are:
+  `mssql_compat.wkb_point_coord` reads them from the WKB, and gives NULL for anything but a
+  point, as SQL Server does. `Z`, `M` and `STSrid` are not in the WKB SQL Server's `STAsBinary()`
+  writes.
 - **With `postgis`**, methods become PostGIS functions on the geography and geometry columns:
   - `STDistance`, `STIntersects`, `STDisjoint`, `STEquals`, `STContains`, `STWithin`;
   - `STArea`, `STLength` (a polygon's perimeter, as in SQL Server), `STBuffer`;
@@ -529,8 +685,9 @@ A spatial method maps to a PostGIS function that answers slightly differently:
 
 ### S2P3040 XmlModify (Error)
 
-The xml `modify()` method (`insert`, `replace value of`, `delete`), in `UPDATE … SET
-x.modify(…)` or `SET @x.modify(…)`. PostgreSQL's xml type has no update functions. Build the new
+An xml `modify()` the converter does not translate (S2P3050 lists what it does): `insert` or
+`replace value of` forms beyond those, or `modify()` outside `UPDATE … SET x.modify(…)` and
+`SET @x.modify(…)`. PostgreSQL's xml type has no update functions. Build the new
 document instead, in the application or with `xmlelement`/`xmlconcat`, and assign it. For a
 value inside it, store that value in a column of its own.
 
@@ -582,6 +739,23 @@ Full-text search goes through PostgreSQL text search.
 - **LANGUAGE** changes only how the condition is read, as in SQL Server: a constant picks the
   configuration, and a variable goes through `mssql_compat.fulltext_config(lcid)`.
 - **SERVERPROPERTY('LCID')** is the LCID of PostgreSQL's `default_text_search_config`.
+- **Full-text DDL in routines** (WP 4.25), also in dynamic SQL. PostgreSQL has no full-text
+  catalogs, so a catalog is a row of `mssql_compat.fulltext_catalogs`, the `catalog` helper's
+  table that `sys.fulltext_catalogs` reads; the converter fills it with the source's catalogs.
+  - `CREATE FULLTEXT CATALOG name [AS DEFAULT]` adds a row (the default one moves to it);
+    `DROP FULLTEXT CATALOG` removes it.
+  - `CREATE FULLTEXT INDEX` creates the GIN index the schema converter would, and records it in
+    `mssql_compat.fulltext_indexes` with its KEY INDEX, catalog and change tracking, which
+    `sys.fulltext_indexes` lists while the GIN index exists. `DROP FULLTEXT INDEX` drops both.
+    A search of the table (`CONTAINS`, `FREETEXTTABLE`…) translates when a routine creates its
+    index, as when the source has it.
+  - As in SQL Server, these fail: a full-text index without `ON catalog` when there is no
+    default catalog; a second catalog of a name or index on a table; dropping a catalog that does
+    not exist or that holds an index; dropping an index that does not exist.
+  - `CHANGE_TRACKING`, `STOPLIST` and `FILEGROUP` change nothing in PostgreSQL, which keeps a
+    GIN index up to date as rows change (sys.fulltext_indexes reports the change tracking as
+    written). A catalog's `ACCENT_SENSITIVITY = OFF` is a Warning (S2P2021): text search matches
+    accents as written.
 
 Which rows match is close to SQL Server's, but not the same:
 
@@ -602,10 +776,29 @@ The Warning form names a varbinary column that `*` leaves out (S2P2021).
 
 A SQL Server catalog view, or a `SERVERPROPERTY` property, the converter does not answer. The
 views it answers are `sys.objects`, `sys.tables`, `sys.views`, `sys.procedures`,
-`sys.sequences`, `sys.schemas` and `sys.columns`, and `INFORMATION_SCHEMA.TABLES`, `VIEWS`,
-`COLUMNS`, `ROUTINES` and `SCHEMATA` (see S2P3044). For anything else (`sys.indexes`,
-`sys.database_principals`, `sys.partition_schemes`, …), query PostgreSQL's own catalogs
-(`pg_catalog`, `information_schema`) instead.
+`sys.sequences`, `sys.schemas`, `sys.columns`, `sys.indexes`, `sys.fulltext_catalogs`,
+`sys.fulltext_indexes`, `sys.database_principals`, `sys.database_role_members`,
+`sys.syslanguages`, `sys.time_zone_info`, `sys.server_audits`, `sys.server_audit_specifications`,
+`sys.database_audit_specifications` (see S2P5078), and
+`INFORMATION_SCHEMA.TABLES`, `VIEWS`, `COLUMNS`, `ROUTINES` and
+`SCHEMATA` (see S2P3044). For anything else, query PostgreSQL's own catalogs (`pg_catalog`,
+`information_schema`) instead.
+
+The views of SQL Server features PostgreSQL does not have say so in the message:
+
+| Views | Feature |
+|---|---|
+| `sys.server_audit_specification_details`, `sys.database_audit_specification_details` | The actions of an audit specification. The converter keeps them (`mssql_compat.audit_actions`) but does not answer these views; see S2P5078. |
+| `sys.partition_functions`, `sys.partition_schemes`, `sys.partition_range_values`, `sys.partition_parameters` | Partition functions and schemes. PostgreSQL partitions a table declaratively (`PARTITION BY`), and the converter does not partition tables. |
+| `sys.filegroups`, `sys.database_files`, `sys.master_files`, `sys.data_spaces`, `sys.destination_data_spaces` | Files and filegroups. A PostgreSQL database lives in the data directory; tablespaces are the nearest thing. |
+| `sys.fulltext_index_columns`, `sys.fulltext_stoplists` | Full-text index columns and stoplists: the converter's full-text indexes are GIN indexes (S2P3042); `sys.fulltext_catalogs` and `sys.fulltext_indexes` are answered. |
+| `sys.memory_optimized_tables_internal_attributes`, `sys.hash_indexes` | In-Memory OLTP. |
+| `sys.server_principals`, `sys.sql_logins`, `sys.server_role_members` | Logins: PostgreSQL roles are the server's, and `sys.database_principals` lists them. |
+| `sys.configurations` | Server settings: `pg_settings`, under other names. |
+| `sys.dm_*` | Dynamic management views: PostgreSQL's statistics views (`pg_stat_*`) have other columns. |
+
+Code that only reaches these views after a check of the feature (`IF SERVERPROPERTY(N'IsXTPSupported') = 0 … ELSE …`)
+is not translated at all: see S2P3046.
 
 ### S2P3044 CatalogEmulated (Info)
 
@@ -624,6 +817,29 @@ Code that asks SQL Server about itself is answered from the converted database:
   function kinds) are `mssql_compat` functions over the same table.
 - **Ids** are PostgreSQL oids: they agree between the views and the functions, not with SQL
   Server's numbers.
+- **`sys.indexes`** lists each converted table's primary key, unique constraints and indexes
+  under their SQL Server names (the PostgreSQL name when SQL Server generated the name), with
+  `type` and `type_desc` as the source has them: the clustered index is `1 CLUSTERED` with
+  `index_id` 1, a table without one has a `0 HEAP` row, and the others are numbered from 2 in
+  the order the source lists them (SQL Server numbers them by creation, which is usually the
+  same). An index the converter does not create (columnstore, xml) is not listed, nor is one a
+  routine has dropped since; one created after the conversion is not listed either.
+- **`sys.database_principals`** lists the PostgreSQL roles (not the predefined `pg_*` ones):
+  a role that can log in is a SQL user (`S`, default schema `dbo`), one that cannot is a
+  database role (`R`), and `public` is there with id 0. Roles belong to the PostgreSQL server,
+  so every database lists the same ones. Fixed database roles (`db_owner`, `db_datareader`, …)
+  are not listed. **`sys.database_role_members`** is `pg_auth_members`.
+- **`sys.syslanguages`** lists the 34 languages SQL Server 2022 lists, with its rows (names,
+  aliases, date formats, first days, month and day names, LCIDs). PostgreSQL has no server
+  languages (dates and messages follow `lc_time` and `lc_messages`), so the view only lists them:
+  `SET LANGUAGE` and `@@LANGUAGE` are not affected.
+- **`sys.time_zone_info`** lists SQL Server 2022's 144 zone names (141, and Alberta, British Columbia and
+  Manitoba, which later 2022 images added), with `current_utc_offset` and
+  `is_currently_dst` from PostgreSQL's time zone data for the IANA zone each maps to
+  (`mssql_compat.sys_time_zone_info`, part of the `time_zone` helper, not the name table). The
+  engines' data can differ: Kamchatka and Mid-Atlantic Standard Time have a summer time in
+  SQL Server that no IANA zone has, Morocco and Cuba differ from late 2026, and the three Canadian
+  zones (permanent summer time) agree on the offset but not always on `is_currently_dst`.
 - **Without the table:**
   - `DB_ID`, `DB_NAME` read `pg_database`.
   - `IS_ROLEMEMBER` is `pg_has_role`; `db_owner` is the database's owner.
@@ -634,6 +850,269 @@ Code that asks SQL Server about itself is answered from the converted database:
 
 Objects created after the conversion (by dynamic SQL, say) are not in the table. Neither are the
 system objects SQL Server lists: these views show only user objects (`is_ms_shipped` is 0).
+
+### S2P3045 SessionContext (Info)
+
+`SESSION_CONTEXT(N'key')` reads the PostgreSQL setting `sql2pg.session_key`, the key in lower
+case (PostgreSQL folds setting names): `current_setting('sql2pg.session_key', true)`, which is
+NULL until it is set, as SESSION_CONTEXT is NULL for a key never set. The value is text (SQL
+Server's is `sql_variant`). Where SQL Server code or the application calls
+`sp_set_session_context`, set the value with `SET sql2pg.session_key = '…'` or
+`set_config('sql2pg.session_key', …, false)`. A key that is not a literal plain name (letters,
+digits, `_`) is not translated (S2P3001).
+
+### S2P3046 FeatureBranchNotTaken (Warning)
+
+An IF tests a server property that PostgreSQL answers with a constant (S2P3044):
+`IsXTPSupported`, `IsPolybaseInstalled`, `IsHadrEnabled`, `IsClustered`, `IsSingleUser` and
+`IsAdvancedAnalyticsInstalled` are 0, `IsFullTextInstalled` is 1 and `EngineEdition` is 3. The
+condition is then decided when the routine is converted, as SQL Server would decide it on a
+server without the feature: the branch that runs is translated, and the one that never runs
+stays in the routine as a `sql2pg:untranslated` comment.
+
+```sql
+IF SERVERPROPERTY(N'IsXTPSupported') = 0
+    PRINT N'Warning: In-memory tables cannot be created on this edition.';
+ELSE
+BEGIN
+    ALTER DATABASE CURRENT ADD FILEGROUP InMemory_Data CONTAINS MEMORY_OPTIMIZED_DATA;
+    …
+END;
+```
+
+becomes the `RAISE NOTICE` alone, with the `ELSE` block commented out. Configuration
+procedures that switch on In-Memory OLTP, columnstore indexes, partitioning or PolyBase this
+way convert, and do what they do on SQL Server editions without those features.
+
+A condition counts only when it reads nothing but these properties and integers (`=`, `<>`, `<`,
+`>`, `AND`, `OR`, `NOT`, `CAST(… AS int)`); `IF SERVERPROPERTY(N'IsXTPSupported') = 0 AND
+@force = 1` is translated as written.
+
+### S2P3047 IgnoreNulls (Error)
+
+`FIRST_VALUE`, `LAST_VALUE`, `LAG` or `LEAD` with `IGNORE NULLS`, for a target before
+PostgreSQL 19. From 19 it is written as it is (`last_value(x) IGNORE NULLS OVER (…)`), with the
+same results as SQL Server. `RESPECT NULLS` is the default on both engines and is left out.
+
+`LAG` and `LEAD` with an offset other than 1, or a default, differ between the engines: SQL
+Server goes to the row n away (past the partition's edge it gives the default) and takes the
+first non-NULL value from there on, or NULL; PostgreSQL counts n non-NULL rows, and gives the
+default when there are fewer. So for 19 these become SQL Server's rule written out:
+
+```sql
+CASE WHEN lead(true, 2, false) OVER w
+     THEN first_value(x) IGNORE NULLS OVER (w ROWS BETWEEN 2 FOLLOWING AND UNBOUNDED FOLLOWING)
+     ELSE 0 END                                    -- LEAD(x, 2, 0) IGNORE NULLS OVER w
+```
+
+The offset must then be a number (`LEAD(x, @n) IGNORE NULLS` is reported, on 19 too).
+
+### S2P3048 XmlNamespaces (Error)
+
+`WITH XMLNAMESPACES ('urn:x' AS x) …` declares namespace prefixes for the query's `FOR XML` element
+names and its xml methods' paths. It is not translated: without it, `FOR XML` would write the
+prefixes (`x:row`) with no declaration, and the paths would not match. Write the namespace into
+the PostgreSQL query (`xmlattributes('urn:x' AS "xmlns:x")` on the root element, or
+`xpath(…, ARRAY[ARRAY['x', 'urn:x']])`).
+
+Target PostgreSQL 19, or rewrite the query without `IGNORE NULLS`. Carrying the last non-NULL
+value forward, for example, is `max(x) OVER (PARTITION BY grp)` over a subquery that numbers the
+groups with `count(x) OVER (ORDER BY …) AS grp`.
+
+### S2P3049 TryConvertIso (Info)
+
+`TRY_CONVERT(datetime2 | date, s, 126 | 127)` becomes `mssql_compat.try_convert_iso8601(s)`,
+cast to the target type. It reads what SQL Server 2022 reads under those styles:
+
+- `yyyy-mm-dd` (or `yyyy/mm/dd`), then optionally an upper-case `T` or a space and `hh:mi:ss`
+  with a fraction of any length, then optionally `Z` or an offset up to `±14:00`, which SQL
+  Server ignores (the time is kept as written);
+- `yyyymmdd`;
+- a blank string, which is `1900-01-01`.
+
+Anything else is NULL: a date or time that does not exist, `24:00:00`, `2013-01-02T07:05`,
+padding, a lower-case `t`. One difference: SQL Server also reads a date with a month name
+(`Jan 2 2013`) under these styles; the helper gives NULL.
+
+The helper is IMMUTABLE (it reads no setting), so a computed column can use it, as
+WideWorldImporters' `Sales.Invoices.ConfirmedDeliveryTime` does.
+
+### S2P3050 XmlModifyRebuilt (Info)
+
+`UPDATE … SET col.modify('…')` or `SET @x.modify('…')` becomes an assignment of the rebuilt
+document. The mssql_compat `xml_modify` helpers find the target with `xpath` and change the
+document's text at that node:
+
+```sql
+UPDATE person.person
+SET demographics = mssql_compat.xml_modify_insert(person.demographics, '(/d:IndividualSurvey)[1]',
+    CAST('{{"d","http://…/IndividualSurvey"}}' AS text[]), '<TotalPurchaseYTD>0.00</TotalPurchaseYTD>',
+    'http://…/IndividualSurvey', 'first')
+FROM inserted WHERE …;
+```
+
+- `insert <element constructor> as first into | as last into | into | before | after (path)[1]`.
+  The constructor is written as SQL Server writes the node (whitespace-only text between tags
+  dropped, CDATA as text, `<a></a>` as `<a/>`). Its elements take the prolog's default element
+  namespace; where the namespace in scope differs, the inserted element declares it with `xmlns`.
+- A sequence of element constructors and `text {expr}` (`insert (<a/>, text {"t"}, <b/>) …`),
+  in order (`xml_modify_insert_nodes`).
+- Enclosed expressions (`{expr}`, the value forms below) in an element's content and as the whole
+  value of an attribute (`<n k="{sql:variable("@v")}">x{sql:column("c")}y</n>`): the value is
+  escaped and written as SQL Server writes its type; an empty sequence (NULL) writes nothing, so
+  an element left with nothing inside is `<n/>`. `{{` and `}}` are braces.
+- `insert attribute name {expr}` (or a sequence of them) `as first into | as last into | into
+  (path)[1]`; an attribute the element has already fails, as SQL Server's 6308
+  (`xml_modify_insert_attributes`).
+- `delete path`: every node the path finds in the document as it is, elements (with what is
+  inside them), attributes, text nodes, comments and processing instructions
+  (`xml_modify_delete`). Text on both sides of a deleted node runs together, an element left
+  empty is `<a/>`, and deleting the root element leaves an empty document, as in SQL Server.
+- `replace value of (path)[1] with expr`, the target a text node (`text()`), an attribute
+  without a prefix, or (typed xml) an element of simple type. `expr` is a string or number
+  literal, `sql:column`, `sql:variable`, `data(path)`, `string(path)` or a path, or `+ - * div`
+  and unary `-` of them. They are typed as XQuery types them: a node of untyped xml is
+  xs:double in arithmetic, a node of typed xml has the type the column's XML schema collection
+  gives its element, `int`/`bigint`… are xs:integer, `decimal`/`money` xs:decimal, `float`
+  xs:double, `bit` xs:boolean. The result is written as SQL Server writes the type: integers and
+  decimals without trailing zeros (`8249`), doubles with 15 significant digits, in scientific
+  notation below 1E-6 and from 1E6 (`3.0E6`, `0.0E0`), booleans `true`/`false`.
+- As in SQL Server: a NULL document fails ("cannot be called on a null value"), so does a new
+  value that is empty (NULL, or text that is not a number in arithmetic), and a target that is
+  not found leaves the document as it is.
+
+Differences: where SQL Server writes a prefix for the inserted element's namespace
+(`<p1:z xmlns:p1="urn:x"/>`), the helper writes `<z xmlns="urn:x"/>`, the same element; and typed
+xml in SQL Server stores values normalised (`<T>0.00</T>` reads back as `<T>0</T>`, as `value()`
+sees either way), where PostgreSQL keeps the text the constructor or assignment wrote.
+
+Still S2P3040: namespace prefixes in a constructor, an attribute with a prefix, an attribute
+value that mixes text and an enclosed expression (SQL Server refuses it, 9313), a path in an
+enclosed expression (SQL Server inserts copies of the nodes it finds; `data()` or `string()` of
+it converts), computed element names, attributes inserted `before` or `after` a node, `div` of
+decimals or integers (SQL Server's scale for the quotient), `idiv`, `mod`, `()`, and
+`sql:column`/`sql:variable` of other types (dates, binary).
+
+### S2P3051 CompressStored (Warning)
+
+`COMPRESS(x)` becomes `mssql_compat.compress(<the bytes of x>)`: valid gzip that `DECOMPRESS`
+(SQL Server's or `mssql_compat.decompress`) reads, written with stored (uncompressed) DEFLATE
+blocks. Two differences:
+
+- It is not smaller than the value (about 23 bytes larger).
+- Its bytes differ from those SQL Server writes for the same value, so comparing compressed
+  values, for example a new `COMPRESS(x)` with a migrated column, does not match. Compare the
+  decompressed values.
+
+`DECOMPRESS(x)` becomes `mssql_compat.decompress(x)`, which reads any gzip, so migrated data
+needs no change. As SQL Server: empty input gives empty; a stream cut short gives NULL; input that
+is not gzip or DEFLATE fails (SQLSTATE `XX001`); the CRC-32 and length are checked when all eight
+trailer bytes are there; what follows them is ignored. It is PL/pgSQL, about 1.5 ms for a value
+of 400 bytes (PostgreSQL 18), so a query that decompresses many rows is much slower than on SQL
+Server: filter before decompressing, or keep a decompressed column.
+
+#### Binary and string conversions
+
+`CAST`, `CONVERT` and implicit conversions between binary and string types keep the bytes, as SQL
+Server does, through the `mssql_compat` `string_bytes` helpers (PostgreSQL's own cast would write
+hex text):
+
+- `nchar`, `nvarchar`: UTF-16LE (`to_utf16le`, `from_utf16le`).
+- `char`, `varchar`: the collation's code page (`to_codepage`, `from_codepage`): 1252 for the
+  `Latin1_General` and `SQL_Latin1_General_CP1_` collations and when the script names none,
+  UTF-8 for `_UTF8` collations. Other code pages are reported (S2P3001).
+
+`+` of two binary values concatenates them, and `SUBSTRING` of binary data returns bytes.
+`HASHBYTES` of a string hashes the same bytes (S2P3008).
+
+A value PostgreSQL's text cannot hold (U+0000, a surrogate without its pair) fails, as does
+reading or writing the bytes `81 8D 8F 90 9D`, which code page 1252 leaves undefined.
+
+**Characters code page 1252 lacks.** SQL Server writes them into a `char` or `varchar` as a best
+fit (`Łódź` → `Lódz`, `π` → `p`) or `?` (`??` for a character outside the Basic Multilingual
+Plane). `mssql_compat.best_fit_1252` does the same, and is applied:
+
+- to a `CAST`, `CONVERT`, `TRY_CAST` or `TRY_CONVERT` of an `nvarchar` or `nchar` value to `char`,
+  `varchar` or `text` of code page 1252, and to an assignment to a variable shorter than the value;
+- before the bytes of a `char` or `varchar` value are taken (`to_codepage`).
+
+Any other implicit conversion (an `nvarchar` value written to a `varchar` column, variable or
+parameter without a `CAST`) keeps the characters, so the converted database can hold text SQL
+Server would have replaced. A UTF-8 collation keeps every character on both. Collations of other
+code pages keep them too, where SQL Server replaces those their page lacks.
+
+### S2P3052 GraphMatchUnsupported (Error)
+
+A graph search the converter does not translate; the statement stays as a comment. `SHORTEST_PATH`
+converts in a `SELECT`'s `WHERE` (S2P3056). It is reported:
+
+- in an `UPDATE`, `DELETE` or `MERGE`, with `FOR XML` or `FOR JSON`, or with `SELECT *`;
+- `LAST_NODE` of a node that is not the last of a search's repeated group;
+- a `FOR PATH` table's column read outside a `WITHIN GROUP (GRAPH PATH)` aggregate, or such an
+  aggregate of values from two searches (SQL Server refuses both too).
+
+Write the statement as a recursive CTE over the edge table's `"$from_id"` and `"$to_id"`, or move
+the search into a view or derived table and join to it.
+
+### S2P3053 PredictUnsupported (Error)
+
+`PREDICT(MODEL = …, DATA = …)` scores a machine-learning model (a native-scoring or ONNX model)
+inside SQL Server. PostgreSQL has no model scoring and no permitted extension adds one: score the
+rows in the application, or propose an extension to the maintainer. The statement stays as a
+comment.
+
+### S2P3054 OffsetKeptAsInstant (Warning)
+
+`AT TIME ZONE`, `SWITCHOFFSET`, `TODATETIMEOFFSET` and `DATETIMEOFFSETFROMPARTS` give a
+`datetimeoffset`, which is `timestamptz` in PostgreSQL: the instant, without the offset. Zone
+names are Windows names (`sys.time_zone_info`), which `mssql_compat.time_zone` maps to PostgreSQL's
+IANA names (an unknown one raises SQL Server's error).
+
+Where SQL Server reads the value's wall-clock time, the translation computes the local time in the
+zone or offset, and nothing is reported:
+
+- `CAST` or `CONVERT` to `datetime`, `datetime2`, `smalldatetime`, `date` or `time`, and the same
+  conversion on assignment to a variable of those types
+  (`CAST(x AT TIME ZONE 'UTC' AT TIME ZONE 'Central Standard Time' AS datetime)` converts a UTC time
+  to Central, as in SQL Server);
+- `DATEPART`, `DATENAME`, `YEAR`, `MONTH`, `DAY`.
+
+`DATEPART(tzoffset, …)` (or `tz`) gives the zone's or offset's minutes, and `DATENAME` the
+`+05:30` text. Besides the offset expressions above, it is translated for:
+
+- `SYSDATETIMEOFFSET()`: the session `TimeZone`'s offset (SQL Server gives the server's). The
+  other date parts of `SYSDATETIMEOFFSET()` are the session's local time too;
+- a `datetime2`: 0 (`+00:00`), as in SQL Server.
+
+It is an Error (S2P3001) for a `datetimeoffset` read from a column or a variable, whose offset
+`timestamptz` does not keep, and for `datetime`, `smalldatetime`, `date` and `time`, where SQL
+Server raises error 9810.
+
+`DATEDIFF` counts in UTC, as SQL Server does. Anywhere else (returned as it is, stored in a
+`datetimeoffset` column, converted to text) the value is the instant, shown in the session's
+`TimeZone`: this Warning. Set the session's `TimeZone`, or cast to `datetime2` where the local time
+is what is wanted.
+
+### S2P3055 CodePageCharactersKept (Info)
+
+Converting an `nvarchar` value to `char` or `varchar`, SQL Server writes a character the code page
+lacks as its best fit or `?`. The converter does the same with `mssql_compat.best_fit_1252`; with
+the compat schema disabled the conversion keeps the character, and this says so.
+
+### S2P3056 GraphShortestPath (Info)
+
+`SHORTEST_PATH` becomes a `LATERAL` recursive query beside the start table: a breadth-first search
+that reaches each node once, so the rows are one shortest path from each start to every node it can
+reach (the start too, when a cycle returns to it), as in SQL Server. `+` and `{1,n}`, both pattern
+forms, several hops in the repeated group, several searches and `LAST_NODE` convert; the
+`WITHIN GROUP (GRAPH PATH)` aggregates run over arrays the search collects along the path.
+
+- **Ties.** Where several paths to a node are equally short, either engine takes one of them, not
+  necessarily the same one, so an aggregate along the path can differ.
+- **Speed.** One search per start row. Each keeps the nodes it has reached in an array, so a search
+  that reaches many thousands of nodes slows down faster than the graph grows (one start over 3,000
+  nodes and 9,000 edges took 0.7 s on PostgreSQL 15). Index the edge table's `"$from_id"` (and
+  `"$to_id"` for searches against the arrows), and filter the start rows in `WHERE`.
 
 ## S2P4xxx — queries and DML
 
@@ -742,6 +1221,16 @@ start and end the period columns:
 
 It is a Warning when the table has no history table in the source: only the current rows are
 read. Times are UTC, as in SQL Server.
+
+### S2P4017 TableSample (Info or Error)
+
+`TABLESAMPLE (n PERCENT) [REPEATABLE (seed)]` (or `TABLESAMPLE SYSTEM (n)`) becomes
+`TABLESAMPLE SYSTEM (n) [REPEATABLE (seed)]`, an Info: both engines sample whole pages, so which
+rows, and how many, differ from run to run and between the engines, and `REPEATABLE` repeats a
+sample only on the same engine and data. `TABLESAMPLE (100 PERCENT)` reads every row on both.
+
+`TABLESAMPLE (n ROWS)` is an Error: PostgreSQL's core sampling takes a percentage, and the method
+that takes a row count (`tsm_system_rows`) is not a permitted extension. Write it as a percentage.
 
 ## S2P5xxx — procedural code
 
@@ -1053,6 +1542,12 @@ a CATCH block whose transaction is doomed: AdventureWorks' `uspLogError` tests f
 - 0 when no `BEGIN TRAN` comes before. The test is then false, as in SQL Server, and earlier
   work is not rolled back.
 
+
+In a trigger, `@@TRANCOUNT` is 1, also in CATCH, since the trigger runs inside the triggering
+statement's transaction; after the trigger's `ROLLBACK` it is 0. A `ROLLBACK` in a trigger does
+not stop it: as in SQL Server, the rest of the trigger runs, and the trigger then fails the
+triggering statement, which undoes it and its transaction (SQL Server ends the batch with error
+3609). Work the trigger does after its `ROLLBACK` is undone too, where SQL Server keeps it.
 ### S2P5042 TransactionInTry (Error)
 
 `COMMIT` or `ROLLBACK` inside `TRY`, other than a `COMMIT` that ends it, or `EXEC` of a procedure
@@ -1114,11 +1609,43 @@ The dynamic SQL is kept as a comment, for one of these reasons:
 - Its text cannot be followed back to a literal. For example, it is a parameter, it is built
   with `+=`, or it is assigned in a loop.
 - It does not parse.
-- It contains statements other than queries and DML: DDL, `DECLARE`, `IF`, `EXEC`.
+- It contains statements other than queries, DML, the DDL a routine may run (S2P5071–S2P5079)
+  and routine and trigger definitions: `DECLARE`, `IF`, `EXEC`, `CREATE TABLE`, `CREATE TYPE`,
+  `ALTER DATABASE`.
+- It creates a procedure, function or trigger from names or values put in at run time, or one
+  that another statement creates with a different definition, or one whose own translation
+  fails (the error is that translation's). A procedure with another definition than the
+  database's own is translated from the dynamic definition (WP 4.25) when its callers see the
+  same thing: the same parameters, status code, result sets and their columns, and whether it
+  ends transactions (WideWorldImporters' full-text search procedures). Otherwise, and for
+  functions and triggers, it stays here.
 - It reads a variable it does not declare.
 - It assigns something other than an OUTPUT parameter.
 - A value is spliced into the middle of a string literal (`'%' + @v + '%'`).
 - It names objects at run time under `NameStyle = SnakeCase`.
+
+**What is known before it runs (WP 4.18).** A string held in a variable is followed back to the
+SET or DECLARE that last gave it its value. Pieces that are constants there are part of the text,
+as SQL Server puts it together: literals, variables last set to constants (cut to their declared
+length), `NCHAR(13)`/`CHAR(10)`, `QUOTENAME` of a constant, `CAST` of a number to a string, and
+`CASE`, `COALESCE` and `ISNULL` over constants. A variable is not a constant when anything between
+that assignment and the EXEC may change it, including a later statement of a `WHILE` around the
+EXEC. A comparison of constants is decided only when it comes out the same under a
+case-sensitive and a case-insensitive collation.
+
+**DDL in dynamic SQL.** With its text known, dynamic SQL may also run:
+
+- `CREATE PROCEDURE`, `CREATE FUNCTION`, `CREATE TRIGGER` (and `CREATE OR ALTER`, `ALTER`): the
+  object is translated as one of the database's own would be, and `EXECUTE` creates the
+  PostgreSQL routine (and trigger). Procedures that call a procedure only dynamic SQL creates
+  resolve it.
+- The DDL a routine may run itself (S2P5071–S2P5079): index, constraint and column changes,
+  `DROP PROCEDURE`/`FUNCTION`, `DROP TRIGGER`, security policies, `ALTER SEQUENCE … RESTART`.
+
+Each translated statement runs as an `EXECUTE` of its own, so a trigger (a function and a
+trigger) or a list of statements also works with sp_executesql's parameters. A number put in at
+run time where T-SQL takes only a number (`RESTART WITH ' + CAST(@n AS nvarchar(20))`) is
+`%s` in `format()`.
 
 ### S2P5061 DynamicIdentifier (Info)
 
@@ -1140,12 +1667,21 @@ own, and only the failing statement is undone. PostgreSQL's exception block undo
 the TRY did. Wrap the TRY's work in `BEGIN TRAN … COMMIT` if all-or-nothing is what the code
 means. If it is not, split the TRY.
 
+### S2P5063 DynamicSqlContext (Warning)
+
+`EXEC ('…') AS USER = 'name'` (or `AS LOGIN`) runs the SQL as that user in SQL Server. The
+converted `EXECUTE` runs it as the caller, with the caller's privileges: it may succeed where SQL
+Server's would fail, or the other way round. To run it as a role, put `SET ROLE name` before it
+and `RESET ROLE` after; the caller must be a member of the role.
+
 ### S2P5070 DdlInRoutine (Error)
 
 A procedure, function or trigger runs DDL that is not translated. That covers:
 
 - `ALTER TABLE … SET (…)` other than `SYSTEM_VERSIONING`, and `SWITCH`;
-- `CREATE`/`DROP` of a table, view or trigger;
+- `CREATE`/`DROP` of a table or view, `CREATE TRIGGER` written in the routine itself, and
+  `DROP TRIGGER` of a trigger that is neither the database's own nor one its procedures create
+  with dynamic SQL of known text;
 - `ALTER INDEX … DISABLE` of an index the source model does not have;
 - `NOCHECK`/`CHECK CONSTRAINT` of a constraint the routine neither added nor the model has;
 - an unnamed constraint, and a column with a computed value or inline constraints;
@@ -1154,8 +1690,18 @@ A procedure, function or trigger runs DDL that is not translated. That covers:
 Rewrite the statement for PostgreSQL, or move it out of the routine; it stays as a comment.
 
 Index, constraint and column changes on real tables, and dropping procedures and functions, are
-translated (S2P5071 to S2P5074). Temp tables are not affected: their DDL is translated. In an
-ad-hoc script, DDL is S2P0205.
+translated (S2P5071 to S2P5074). So are, since WP 4.18:
+
+- `DROP TRIGGER`: `DROP TRIGGER … ON table` and `DROP ROUTINE` of the trigger function, for each
+  event the converter made one for (`_insert`, `_update`, `_delete` when there are several). The
+  table and events come from the trigger's definition: the database's own, or a `CREATE TRIGGER`
+  that a procedure runs as dynamic SQL (S2P5074, Info).
+- `ALTER SEQUENCE … RESTART [WITH n]`, which is the same in PostgreSQL.
+- `CREATE`/`DROP SECURITY POLICY` (S2P5076).
+- `CREATE ROLE`, `ALTER ROLE … ADD MEMBER` / `DROP MEMBER` / `WITH NAME =`, `DROP ROLE` (S2P5077,
+  since WP 4.19).
+
+Temp tables are not affected: their DDL is translated. In an ad-hoc script, DDL is S2P0205.
 
 ### S2P5071 IndexDdlInRoutine (Info)
 
@@ -1170,8 +1716,8 @@ Index DDL in a routine was translated:
   is missing (`DISABLE` dropped it), and is `REINDEX INDEX` otherwise.
 - `ALTER INDEX … REORGANIZE` is `REINDEX INDEX`, which rebuilds the whole index (PostgreSQL has no
   lighter form). `ALTER INDEX ALL … REBUILD|REORGANIZE` is `REINDEX TABLE`.
-- DDL on an index PostgreSQL does not have (a columnstore, xml or full-text index, S2P2003) is
-  dropped.
+- DDL on an index PostgreSQL does not have (a columnstore or xml index, S2P2003) is dropped. A
+  full-text index is a GIN index: `CREATE` and `DROP FULLTEXT INDEX` create and drop it (S2P3042).
 
 ### S2P5072 IndexDisabled (Warning)
 
@@ -1223,6 +1769,129 @@ Each becomes `ALTER TABLE … DISABLE`/`ENABLE TRIGGER` on the triggers of S2P20
 Switching on versioning into a history table other than the source's, or on a table without a
 period in the source, stays S2P5070.
 
+### S2P5076 SecurityPolicy (Info or Error)
+
+A routine (or its dynamic SQL) creates or drops a security policy. It becomes PostgreSQL
+row-level security:
+
+- **CREATE SECURITY POLICY p** gives each table it names
+  `ALTER TABLE … ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` (SQL Server applies
+  the policy to the table's owner too), and one permissive policy per command, `p_select`,
+  `p_insert`, `p_update` and `p_delete`. There is one per command because PostgreSQL ORs the
+  permissive policies of a command, while SQL Server applies every predicate:
+
+  | Predicate | Becomes |
+  |---|---|
+  | `FILTER` | `USING` of the SELECT, UPDATE and DELETE policies |
+  | `BLOCK … AFTER INSERT` | `WITH CHECK` of the INSERT policy |
+  | `BLOCK … AFTER UPDATE` | `WITH CHECK` of the UPDATE policy |
+  | `BLOCK … BEFORE UPDATE` | `USING` of the UPDATE policy |
+  | `BLOCK … BEFORE DELETE` | `USING` of the DELETE policy |
+  | `BLOCK` (no operation) | all four |
+
+  A predicate is its inline function over the table's columns,
+  `EXISTS (SELECT 1 FROM fn(col))`, and the predicates of one policy are AND-ed. A command
+  with none gets `true`. With `STATE = OFF` the policies are created and row-level security is
+  not switched on.
+- **DROP SECURITY POLICY p** drops those policies from each table of p and switches row-level
+  security off there (`NO FORCE`, `DISABLE`). The tables come from the `CREATE SECURITY POLICY`
+  that a procedure of the database runs as dynamic SQL. A policy no procedure creates is an
+  Error, as is `ALTER` or `DROP` of a predicate inside `CREATE SECURITY POLICY`.
+
+A superuser, or a role with `BYPASSRLS`, still sees every row: connect the application as an
+ordinary role for the policy to apply. Security policies in the source catalog
+(`sys.security_policies`) are not read; only those that procedures create are converted.
+
+### S2P5077 RoleDdl (Info)
+
+A routine (or its dynamic SQL) creates, changes or drops a database role. It becomes a
+PostgreSQL role:
+
+| T-SQL | PostgreSQL |
+|---|---|
+| `CREATE ROLE r [AUTHORIZATION o]` | `CREATE ROLE r` (a role that cannot log in; a PostgreSQL role has no owner) |
+| `ALTER ROLE r ADD MEMBER m` | `GRANT r TO m` |
+| `ALTER ROLE r DROP MEMBER m` | `REVOKE r FROM m` |
+| `ALTER ROLE r WITH NAME = n` | `ALTER ROLE r RENAME TO n` |
+| `DROP ROLE [IF EXISTS] r` | `DROP ROLE [IF EXISTS] r` |
+
+- **Names are kept as written**, case and spaces included (`"Sales Team"`): roles are not
+  schema objects, so the name style does not apply, and a name dynamic SQL puts in with
+  `QUOTENAME(@role)` is used as it is (`format('CREATE ROLE %I', role)`). SQL Server compares
+  role names without regard to case; PostgreSQL does not.
+- **Roles belong to the server**, not to one database: every database on the PostgreSQL server
+  sees a role a procedure creates, and two converted databases that create the same role
+  share it.
+- **Privileges.** Creating, renaming and dropping roles needs `CREATEROLE`; adding a member needs
+  `ADMIN` on the role (PostgreSQL 16 gives the creator that), so the procedure must run as such a
+  role. A role with members, or that owns objects, cannot be dropped in either engine.
+- Users (`CREATE USER`) and the fixed database roles (`db_datareader`, …) are not translated
+  (S2P5070); `sp_addrolemember` and `sp_droprolemember` are system procedures (S2P5023).
+
+### S2P5078 AuditDdl (Info)
+
+A routine (or its dynamic SQL) creates, changes or drops a SQL Server Audit: `CREATE` / `ALTER` /
+`DROP SERVER AUDIT`, `SERVER AUDIT SPECIFICATION` or `DATABASE AUDIT SPECIFICATION`. It needs the
+`pgaudit` extension (without it the statement is S2P3009, as the audit views were S2P3043), loaded
+with `shared_preload_libraries` before the schema is applied (`CREATE EXTENSION pgaudit` fails
+otherwise).
+
+| T-SQL | PostgreSQL |
+|---|---|
+| `CREATE SERVER AUDIT a …` | a row of `mssql_compat.server_audits`, disabled unless `STATE = ON` |
+| `ALTER SERVER AUDIT a WITH (STATE = ON)` / `MODIFY NAME` | an `UPDATE` of that row (an error when there is none) |
+| `CREATE SERVER` / `DATABASE AUDIT SPECIFICATION s FOR SERVER AUDIT a ADD (…)` | a row of `audit_specifications` and a row of `audit_actions` per group or action |
+| `ALTER … SPECIFICATION s ADD (…)`, `DROP (…)`, `WITH (STATE = …)` | rows added to or deleted from `audit_actions`, an `UPDATE` of the state |
+| `DROP SERVER AUDIT a`, `DROP … SPECIFICATION s` | the `DELETE` (an error when there is none; a specification still naming an audit stops its `DROP`) |
+
+`sys.server_audits`, `sys.server_audit_specifications` and `sys.database_audit_specifications`
+list them (id, name, `is_state_enabled`). A trigger on the three tables runs
+`mssql_compat.apply_audit()`, which sets, for the database, with `ALTER DATABASE … SET`:
+
+- `pgaudit.log` to the classes of the action groups (and `DATABASE::` actions) of every enabled
+  specification of an enabled audit. As in SQL Server an audit and its specifications are created
+  disabled, so they log nothing until `STATE = ON`.
+- `pgaudit.role` to `mssql_compat_audit`, a role the function creates and grants SELECT, INSERT,
+  UPDATE or DELETE on the tables the enabled object actions name. pgaudit's object auditing logs
+  what that role could do.
+
+| Action group | pgaudit |
+|---|---|
+| `DATABASE_CHANGE_GROUP`, `DATABASE_OBJECT_CHANGE_GROUP`, `SCHEMA_OBJECT_CHANGE_GROUP`, the `*_OWNERSHIP_CHANGE_GROUP`s, `SERVER_OBJECT_CHANGE_GROUP` | `ddl` (all DDL, wider than the group) |
+| `DATABASE_PRINCIPAL_CHANGE_GROUP`, `SERVER_PRINCIPAL_CHANGE_GROUP`, the role member, password and permission change groups | `role` |
+| `SCHEMA_OBJECT_ACCESS_GROUP`, `DATABASE_OBJECT_ACCESS_GROUP` | `read` and `write` |
+| `SELECT` / `INSERT` / `UPDATE` / `DELETE` ON `OBJECT::t` | object auditing of that table |
+| … ON `SCHEMA::s` | object auditing of the tables the schema has when the specification is applied |
+| … ON `DATABASE::d` | `read` (SELECT) and `write` (the others); `EXECUTE` is `function` |
+
+- **The role needs privileges**: `CREATE ROLE`, `ALTER DATABASE` on the database and the right to
+  set `pgaudit.log` (a superuser, or `GRANT SET ON PARAMETER`). A new session picks the settings up.
+- The converter owns `pgaudit.log` and `pgaudit.role` of the database once a specification
+  changes: a value set by hand is replaced the next time `apply_audit()` finds it different from
+  what is enabled (nothing is touched when they agree).
+- The target of an audit (a file, the Application or Security log) is the PostgreSQL server log,
+  where pgaudit writes. Its other options are not kept.
+- The database specification branch of WideWorldImporters' `Configuration_ApplyAuditing` runs only
+  when `SERVERPROPERTY('IsXTPSupported')` is not 0, which is 0 here (S2P3046): the procedure
+  creates the server audit and server specification, as it does on an edition without In-Memory
+  OLTP.
+
+### S2P5079 AuditActionUnmapped (Warning)
+
+Part of an audit pgaudit has no counterpart for. The row is kept (so `DROP` of it works) and
+audits nothing, or more than SQL Server would:
+
+- an action group with no pgaudit class: logins and logouts and failed logins (PostgreSQL's
+  `log_connections` and `log_disconnections` log those, and a failed login always), `AUDIT_CHANGE_GROUP`,
+  `TRACE_CHANGE_GROUP`, backup and restore, `DBCC` and the rest;
+- an action other than SELECT, INSERT, UPDATE and DELETE on a table (`EXECUTE`, `RECEIVE`,
+  `REFERENCES`), or on a type of object other than a table, schema or the database;
+- `BY` a principal other than `public` (pgaudit logs every role), a column list (the whole table is
+  audited), an audit `WHERE` predicate (everything the settings cover is logged), an `ON_FAILURE`
+  other than `CONTINUE`, and a target other than the Application or Security log;
+- `ON SCHEMA::s`, which audits the tables the schema has when the specification is applied: a table
+  created later is not audited until the next change to the specification.
+
 ## S2P6xxx — triggers
 
 DML triggers are converted; each event (INSERT, UPDATE, DELETE) becomes a trigger function and
@@ -1260,6 +1929,10 @@ whether the value changed in some row:
   changed counts as changed. A table without a primary key gives true.
 - INSTEAD OF trigger: `NEW.c IS DISTINCT FROM OLD.c`.
 
+An xml or json column has no equality operator in PostgreSQL, so its text is compared
+(`c::text`); a document written differently but equal counts as changed, as it would in SQL
+Server, where any SET of the column counts.
+
 The answers differ only for `SET c = c`, where the value does not change. `UPDATE(column)` is
 true in an INSERT trigger and false in a DELETE trigger, as in SQL Server.
 
@@ -1270,16 +1943,33 @@ equivalent. Compare `inserted` with `deleted` column by column instead.
 
 ### S2P6003 InsteadOfPerRow (Warning)
 
-An INSTEAD OF trigger on a view runs once per row in PostgreSQL, and once per statement in SQL
-Server. This is reported when its body is more than one statement. The body sees one row in
+An INSTEAD OF trigger (on a view, or on a table: S2P6004) runs once per row in PostgreSQL, and
+once per statement in SQL Server. This is reported when its body is more than one statement. The body sees one row in
 `inserted`/`deleted` each time, so code that counts or aggregates them, or that should run once,
 needs a look.
 
-### S2P6004 InsteadOfTable (Error)
+### S2P6004 InsteadOfTable (Warning)
 
-An INSTEAD OF trigger on a table. PostgreSQL has INSTEAD OF triggers on views only. A `BEFORE …
-FOR EACH ROW` trigger that does the work and returns NULL (which skips the row) is the usual
-rewrite.
+An INSTEAD OF trigger on a table, which PostgreSQL allows on views only. It becomes a `BEFORE …
+FOR EACH ROW` trigger that runs the body, with `inserted` / `deleted` as the row, and returns
+NULL, so the row is changed only by what the body does:
+
+```sql
+CREATE TRIGGER dvendor BEFORE DELETE ON purchasing.vendor FOR EACH ROW EXECUTE FUNCTION purchasing.dvendor();
+```
+
+While the body runs, a transaction-local setting (`sql2pg.instead_of_<trigger>`) is on, and the
+trigger lets a row through when it is: a statement the body runs on the table itself (the
+`UPDATE` that marks a row deleted, the `INSERT` of rewritten rows) is not intercepted again, as
+SQL Server does not fire the trigger again for it.
+
+Differences, established on SQL Server 2022:
+
+- SQL Server fires the trigger once per statement, also for a statement that matches no rows;
+  PostgreSQL once per row, and not for no rows (S2P6003 for a body of more than one statement).
+- The statement reports 0 rows changed in PostgreSQL (each row's trigger returned NULL), and
+  `@@ROWCOUNT` after it is 0; SQL Server reports rows (2 for a statement that matched two rows
+  whose trigger updated both).
 
 ### S2P6005 DdlTrigger (Error)
 
@@ -1363,23 +2053,85 @@ timeout, which surfaces in Npgsql as an `NpgsqlException` with a `TimeoutExcepti
 Test the SQLSTATE of the same PostgreSQL error (PostgreSQL manual, appendix A) or the exception
 type.
 
-### S2P8003 TableValuedParameter (Error)
+### S2P8003 TableValuedParameter (Warning or Error)
 
 `SqlDbType.Structured`, a table-valued parameter. The converted routine takes an array of the
-table type's composite type (S2P2005), so the code that builds the `DataTable` changes:
+table type's composite type (S2P2005). The converter adds `PostgresTableValue` to the project
+(`PostgresTableValue.cs` or `.vb`, in the folder of the `.csproj`/`.vbproj`, once) and, for each
+such parameter:
 
-1. Write a class with the type's columns, mapping each property to its field (`[PgName("orderreference")]`).
-2. Map the class to the type: `dataSourceBuilder.MapComposite<OrderRow>("public.orderlist")`.
-3. Pass a `OrderRow[]` as the parameter's value.
+- `SqlDbType.Structured` becomes `NpgsqlDbType.Unknown`: Npgsql sends the value as text of no
+  type, and PostgreSQL reads it as the routine's parameter type.
+- The value becomes `PostgresTableValue.From(value)`, where it is set: `Value = x` in an
+  initializer, `p.Value = x`, `Parameters.Add(…, SqlDbType.Structured).Value = x`,
+  `AddWithValue(name, x)` with the type set after, or `new SqlParameter(name, x)`. `From` writes
+  the rows of a `DataTable`, a data reader or `IDataRecord`s as the text of the composite array,
+  columns by position as SqlClient sends them.
+- `TypeName` is removed: `NpgsqlParameter` has none, and the routine's parameter gives the type.
 
-From SQL, pass `ARRAY[ROW(…)::public.orderlist, …]`. The converter does not rewrite the
-`DataTable` code itself.
+`SqlDataRecord` and `SqlMetaData` (the rows of an `IEnumerable<SqlDataRecord>`) become
+`PostgresDataRecord` and `PostgresMetaData`, classes the converter adds to the project
+(`PostgresDataRecord.cs` or `.vb`), with the same constructors and `Set…` methods (`SetInt32`,
+`SetString`, `SetDBNull`, `SetValues`, the `SetSql…` setters, …); the
+`Microsoft.Data.SqlClient.Server` and `Microsoft.SqlServer.Server` imports are removed. The rows go
+to the routine as above (`Value = records` is wrapped in `PostgresTableValue.From`). A Warning:
+an empty sequence is an empty table, where SqlClient throws an `ArgumentException`; values are not
+checked against their column's type; and `SqlMetaData`'s other members (`InferFromValue`, `Adjust`,
+collation options) do not exist.
 
-### S2P8004 SqlBulkCopy (Error)
+With Dapper (in a file that imports it), `rows.AsTableValuedParameter(…)` becomes
+`PostgresDapperTableValue.From(rows)`, from a second class the converter adds
+(`PostgresDapperTableValue.cs` or `.vb`): a Dapper parameter that adds itself to the command as an
+`NpgsqlParameter` of `NpgsqlDbType.Unknown` holding `PostgresTableValue.From(rows)`. A `DataTable`
+passed as a value, which Dapper sends as a table-valued parameter, is wrapped the same way where
+the syntax shows it is one: a member of the anonymous object given to a `Query…` or `Execute…`
+call or to `new DynamicParameters(…)`, holding a variable declared as `DataTable` or made with
+`new DataTable(…)`.
 
-`SqlBulkCopy` has no Npgsql class of the same shape. The fast path is binary COPY:
-`connection.BeginBinaryImport("COPY t (a, b) FROM STDIN (FORMAT BINARY)")`, then `StartRow` and
-`Write` for each row, and `Complete`.
+Warning: what differs from SqlClient. The table type's defaults, identity and keys are not applied
+(the composite type has none), so give every column a value; and a value is read by its column
+type's input function, from the text `From` writes.
+
+Error, where the code must change:
+
+- the converter cannot see where the value is set (the parameter comes from elsewhere): pass
+  `PostgresTableValue.From(rows)` as the value;
+- Dapper's `AsTableValuedParameter` without its receiver (`using static Dapper.SqlMapper`): write
+  `rows.AsTableValuedParameter()`, which converts. The static form with a receiver,
+  `SqlMapper.AsTableValuedParameter(rows[, typeName])`, converts too;
+- a `DataTable` passed to Dapper under an implicit member name (`new { table }`): name the member
+  (`new { table = table }`), which converts.
+
+From SQL, pass `ARRAY[ROW(…)::public.orderlist, …]`. A table-valued parameter in a text command
+must name a routine that takes it (`SELECT … FROM public.f(@ids)`): text of no type read as a
+table (`FROM @ids`) has no type to be read as.
+
+### S2P8004 SqlBulkCopy (Warning)
+
+`SqlBulkCopy` has no Npgsql class of the same shape, so the converter adds one to the project:
+`PostgresBulkCopy` (`PostgresBulkCopy.cs` or `.vb`, in the folder of the `.csproj`/`.vbproj`, once),
+over Npgsql's binary COPY (`BeginBinaryImport`). `SqlBulkCopy`, `SqlBulkCopyOptions`,
+`SqlBulkCopyColumnMapping`, `SqlRowsCopiedEventArgs` and `SqlRowsCopiedEventHandler` are renamed to
+its types, which keep the members applications use: the constructors (connection, options and
+transaction; or a connection string), `DestinationTableName`, `ColumnMappings` (by name or ordinal,
+all one way on each side, as SqlBulkCopy requires), `BatchSize` (one COPY per batch),
+`BulkCopyTimeout`, `NotifyAfter` with `SqlRowsCopied` (and `Abort`), and `WriteToServer` /
+`WriteToServerAsync` of a `DataTable` (with a row state), `DataRow[]` or data reader.
+
+As SqlBulkCopy: without mappings, columns go by position; an identity column gets the value
+PostgreSQL gives it unless `KeepIdentity`, and with `KeepIdentity` the identity continues after
+the values written. Names are matched to the converted table: the destination as given, else
+without brackets, in lower case, and `dbo` as `public`; a column ignoring case and underscores.
+
+Differences:
+
+- COPY checks constraints and fires triggers whatever the options say; SqlBulkCopy does neither
+  unless `CheckConstraints` or `FireTriggers` is given.
+- A NULL is written as NULL; SqlBulkCopy without `KeepNulls` writes the column's default.
+- `TableLock`, `UseInternalTransaction`, `EnableStreaming` and the encryption option change
+  nothing.
+- `Abort` throws `OperationCanceledException`; SqlClient throws `OperationAbortedException`, which
+  only SqlClient can create.
 
 ### S2P8005 IntegratedSecurity (Warning)
 
@@ -1394,10 +2146,34 @@ Connection string keys with no Npgsql counterpart are dropped: `MultipleActiveRe
 It is a Warning for a named instance (`server\instance`) or LocalDB, which PostgreSQL does not
 have: give the PostgreSQL server's port instead.
 
-### S2P8007 SqlTypes (Error)
+### S2P8007 SqlTypes (Warning, Info or Error)
 
-`System.Data.SqlTypes` values (`SqlString`, `SqlInt32`, …) and the readers that return them
-(`GetSqlString`, …) are SqlClient's. Use the plain .NET types, the plain getters and `IsDBNull`.
+`System.Data.SqlTypes` (`SqlString`, `SqlInt32`, …) is .NET's own and keeps working with Npgsql.
+Two things were SqlClient's, and `sql2pg code` handles both with `PostgresSqlTypes`, a class it adds
+to the project (C# or VB):
+
+- **Warning:** SqlDataReader's getters (`GetSqlString`, `GetSqlInt32`, … `GetSqlValue`,
+  `GetSqlValues`). The class gives any data reader the same getters as extension methods, so the
+  calls stay as they are. What differs:
+  - a `SqlString` has the default culture and compare options, not the column's collation;
+  - a `SqlDecimal` has the value's precision and scale, not the column's;
+  - `GetSqlValue` takes the type from the PostgreSQL column: a converted `tinyint` gives
+    `SqlInt16` (not `SqlByte`) and a converted `money` gives `SqlDecimal` (not `SqlMoney`).
+    `timestamp(3)` and `timestamp(0)` columns give `SqlDateTime`, so a `datetime2(3)` or
+    `datetime2(0)` column does too, where SqlClient gives `DateTime`.
+- **Info:** SqlTypes values as parameters. Npgsql writes none, so in a file that uses SqlTypes each
+  parameter value (other than a literal or `DBNull.Value`) is wrapped in
+  `PostgresSqlTypes.Value(…)`, which gives the plain value SqlClient sends (`Null` →
+  `DBNull.Value`). `SqlValue = x` becomes `Value = …` the same way. A value set where the
+  converter cannot see it is a parameter (a parameter reached through a method call, say) is not
+  wrapped: wrap it yourself.
+- **Warning:** reading `parameter.SqlValue` (an output parameter after the call, say) becomes
+  `PostgresSqlTypes.SqlValue(parameter)`: the SqlTypes value for the parameter's value (`int` →
+  `SqlInt32`, `string` → `SqlString`, `DateTime` → `SqlDateTime` where it fits), a NULL typed from the
+  parameter's `DbType`. A converted `money` gives `SqlDecimal` (SqlClient: `SqlMoney`), a `tinyint`
+  `SqlInt16`.
+- **Error:** getters of newer SqlClient types (`GetSqlJson`, `GetSqlVector`), which have no
+  counterpart, and `SqlValue` read through `?.` or in a `With` block.
 
 ### S2P8008 SqlClientOnly (Error)
 
@@ -1435,8 +2211,10 @@ procedure and call it, or into the application code.
 ### S2P8013 CompatHelperInCode (Warning)
 
 The translated SQL calls `mssql_compat` helpers (for example `charindex`, `datediff`). `sql2pg
-schema` creates only the helpers the schema needs. Make sure the database has these too, or
-rewrite the expression.
+schema` creates only the helpers the schema needs, so `sql2pg code` writes the ones the converted
+code calls (SQL in code, and EF functions, S2P8042) to `sql2pg-compat.sql` at the output's root:
+`CREATE SCHEMA IF NOT EXISTS` and a `CREATE OR REPLACE FUNCTION` for each, in the compat schema
+the options name. Run it once against the converted database.
 
 ### S2P8020 ProcedureCursors (Error)
 
@@ -1497,16 +2275,62 @@ at the end of `OnModelCreating` (or adds the method):
   datetime and datetime2 are converted to. Npgsql's default for `DateTime` is
   `timestamp with time zone`.
 
-It is a Warning when the loop cannot be added (an expression-bodied OnModelCreating), and under
+An expression-bodied `OnModelCreating` is given a block body to hold it. It is a Warning under
 `NameStyle = SnakeCase`, where the model needs a snake_case convention.
 
-### S2P8042 EfSqlServerFunction (Error)
+### S2P8042 EfSqlServerFunction (Warning or Error)
 
-An `EF.Functions` method that only SQL Server translates (`DateDiffDay` and the other
-`DateDiff…` methods, `DateFromParts`, `IsDate`, `IsNumeric`, `DataLength`, full-text `Contains`
-and `FreeText`), or a temporal table (`IsTemporal`). Write the query with what Npgsql translates.
-For example, `(end.Date - start.Date).Days` for a day difference, or `EF.Functions.ILike` and
-`to_tsvector` search. Keep history with a trigger instead of a temporal table.
+An `EF.Functions` method that only SQL Server translates.
+
+**Warning:** `DateDiffYear` … `DateDiffNanosecond`, `IsDate`, `IsNumeric`, `DateFromParts`,
+`DateTimeFromParts`, `DateTime2FromParts`, `SmallDateTimeFromParts`, `TimeFromParts`,
+`DateTimeOffsetFromParts`, `AtTimeZone` and `DataLength` become methods of `PostgresEfFunctions`, a class the converter adds to the project
+(C# or VB), which EF maps to SQL functions:
+
+- `DateDiff("day", a, b)` → `mssql_compat.datediff('day', a, b)`, which counts boundaries crossed
+  as SQL Server does (`DATEDIFF(year, '2024-12-31', '2025-01-01')` is 1; weeks start on Sunday);
+- `IsDate(s)`, `IsNumeric(s)` → `mssql_compat.isdate`, `mssql_compat.isnumeric`; the converter
+  compares them with 1 (`(PostgresEfFunctions.IsDate(s) == 1)`), since they return 1 or 0;
+- `DateFromParts(y, m, d)` → PostgreSQL's `make_date`;
+- `DateTimeFromParts`, `DateTime2FromParts`, `SmallDateTimeFromParts`, `TimeFromParts` →
+  `mssql_compat` helpers over `make_timestamp` and `make_time` (`fractions` counts units of
+  10^-`precision` seconds);
+- `AtTimeZone(x, zone)` → `mssql_compat.at_time_zone` (SQL Server's Windows zone names, S2P3054) and
+  `DateTimeOffsetFromParts` → `mssql_compat.datetimeoffsetfromparts`. Both give the instant: a
+  `DateTimeOffset` read from PostgreSQL has offset zero, where SQL Server gives the zone's;
+- `DataLength(s)` of a string → `mssql_compat.datalength_nvarchar`, which counts UTF-16 bytes as SQL
+  Server does for `nvarchar` (EF's default for a string; a `varchar` column counts one byte per
+  character there, and the converter cannot tell); of a `byte[]` → `octet_length`. DataLength of
+  numbers and dates does not compile against it.
+
+The converter adds `PostgresEfFunctions.Register(modelBuilder)` to each DbContext's
+`OnModelCreating` (making one if there is none); `sql2pg code` converts a project's DbContext
+files again when another of its files uses the class. The `mssql_compat` helpers must exist in
+the database: `sql2pg code` writes them to `sql2pg-compat.sql` (S2P8013). `DateDiff` takes
+`DateTime` and `DateOnly` values; `DateTimeOffset`, `TimeSpan` and `TimeOnly` arguments do not
+compile against it: write those with what Npgsql translates.
+
+**Full-text search (Warning).** `Contains(column, condition[, language])` and `FreeText(…)` become
+Npgsql's text search, over the expression the converted full-text index has, so the index is used:
+
+```csharp
+EF.Functions.ToTsVector("english", d.Body).Matches(PostgresEfFunctions.ContainsQuery("english", condition))
+```
+
+`ContainsQuery` and `FreeTextQuery` are `mssql_compat.contains_query` and `freetext_query`, which
+read SQL Server's condition. Which rows match differs as S2P3042 describes (PostgreSQL's
+stemmer also matches `quickly` for `quick`, say).
+
+The configuration is the full-text index's, read from `--source`: of the indexed columns named as
+the property is, else of all the database's full-text columns, when they agree. A constant
+`language` argument sets how the condition is read, and stands for the configuration when
+`--source` does not give one.
+
+**Error:** full-text search with no configuration to be known (no `--source` and no language, or
+columns that disagree), a language that is not a constant, named arguments, an xml full-text
+column or a disabled compat schema; the other `EF.Functions` methods only SQL Server has; and
+temporal tables (`IsTemporal`). Write the query with what Npgsql translates, for example
+`EF.Functions.ILike` or `ToTsVector`. Keep history with a trigger instead of a temporal table.
 
 ### S2P8043 EfMigrations (Warning)
 

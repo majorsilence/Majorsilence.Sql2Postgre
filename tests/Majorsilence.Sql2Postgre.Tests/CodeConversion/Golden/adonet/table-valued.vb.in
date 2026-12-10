@@ -1,0 +1,25 @@
+Imports System.Data
+Imports Microsoft.Data.SqlClient
+
+Public Class Orders
+    Public Sub Insert(connection As SqlConnection, orders As DataTable, lines As DataTable, ids As DataTable, more As IDataReader)
+        Using command As New SqlCommand("dbo.InsertOrders", connection) With {.CommandType = CommandType.StoredProcedure}
+            ' In an initializer, with the type's name.
+            command.Parameters.Add(New SqlParameter("@Orders", SqlDbType.Structured) With {.TypeName = "dbo.OrderList", .Value = orders})
+            ' Add(…).Value.
+            command.Parameters.Add("@Lines", SqlDbType.Structured).Value = lines
+            ' AddWithValue, then the type.
+            Dim p = command.Parameters.AddWithValue("@Ids", ids)
+            p.SqlDbType = SqlDbType.Structured
+            p.TypeName = "dbo.IdList"
+            ' A variable, its value set later.
+            Dim q As New SqlParameter("@More", SqlDbType.Structured) With {.Value = more, .TypeName = "dbo.IdList"}
+            command.Parameters.Add(q)
+            command.ExecuteNonQuery()
+        End Using
+    End Sub
+
+    Public Sub Configure(parameter As SqlParameter)
+        parameter.SqlDbType = SqlDbType.Structured
+    End Sub
+End Class

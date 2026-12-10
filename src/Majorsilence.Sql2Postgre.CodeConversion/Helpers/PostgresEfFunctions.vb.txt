@@ -1,0 +1,176 @@
+' Added by sql2pg code: SQL Server's EF.Functions methods for EF Core on PostgreSQL.
+' The converter replaced EF.Functions.DateDiffDay(a, b) and the like with these methods, which EF
+' Core maps to SQL functions: PostgresEfFunctions.Register(modelBuilder), in OnModelCreating, maps
+' them. They run only inside a LINQ query.
+' - DateDiff counts boundaries as SQL Server's DATEDIFF does, through mssql_compat.datediff;
+'   IsDate and IsNumeric go through mssql_compat.isdate and mssql_compat.isnumeric (1 or 0).
+'   These helpers must exist in the database: sql2pg schema creates the ones the schema needs,
+'   and sql2pg code writes the ones the code needs to sql2pg-compat.sql.
+' - DateFromParts is PostgreSQL's make_date; DateTimeFromParts, DateTime2FromParts,
+'   SmallDateTimeFromParts and TimeFromParts are mssql_compat helpers over make_timestamp and
+'   make_time.
+' - DataLength of a string counts UTF-16 bytes, as SQL Server does for nvarchar (EF's default for
+'   a string): mssql_compat.datalength_nvarchar. A varchar column (IsUnicode(false)) counts one
+'   byte per character in SQL Server. DataLength of a byte array is octet_length.
+' - AtTimeZone takes SQL Server's (Windows) zone names, through mssql_compat.at_time_zone, and
+'   DateTimeOffsetFromParts is mssql_compat.datetimeoffsetfromparts. Both give the instant:
+'   a DateTimeOffset read from PostgreSQL has offset zero, where SQL Server gives the zone's.
+' - EF.Functions.Contains and FreeText became EF.Functions.ToTsVector(config, column).Matches(...):
+'   ContainsQuery and FreeTextQuery are mssql_compat.contains_query and freetext_query, which read
+'   SQL Server's search condition.
+Option Strict On
+Imports System
+Imports System.Reflection
+Imports Microsoft.EntityFrameworkCore
+Imports NpgsqlTypes
+
+Public Module PostgresEfFunctions
+    ''' <summary>
+    ''' Maps the methods to their SQL functions; schema is the compat schema the database was
+    ''' converted with. DateTime values are timestamp (without time zone), as the converted datetime
+    ''' and datetime2 columns are; Npgsql's default for DateTime is timestamptz.
+    ''' </summary>
+    Public Sub Register(modelBuilder As ModelBuilder, Optional schema As String = "mssql_compat")
+        For Each method In GetType(PostgresEfFunctions).GetMethods(BindingFlags.Public Or BindingFlags.Static)
+            Select Case method.Name
+                Case NameOf(DateDiff)
+                    Dim dateDiffFunction = modelBuilder.HasDbFunction(method).HasName("datediff").HasSchema(schema)
+                    For Each parameter In method.GetParameters()
+                        If parameter.ParameterType Is GetType(DateTime) OrElse parameter.ParameterType Is GetType(DateTime?) Then
+                            dateDiffFunction.HasParameter(parameter.Name).HasStoreType("timestamp without time zone")
+                        End If
+                    Next
+                Case NameOf(IsDate)
+                    modelBuilder.HasDbFunction(method).HasName("isdate").HasSchema(schema)
+                Case NameOf(IsNumeric)
+                    modelBuilder.HasDbFunction(method).HasName("isnumeric").HasSchema(schema)
+                Case NameOf(DateFromParts)
+                    modelBuilder.HasDbFunction(method).HasName("make_date").IsBuiltIn().HasStoreType("timestamp without time zone")
+                Case NameOf(DateTimeFromParts)
+                    modelBuilder.HasDbFunction(method).HasName("datetimefromparts").HasSchema(schema).HasStoreType("timestamp without time zone")
+                Case NameOf(DateTime2FromParts)
+                    modelBuilder.HasDbFunction(method).HasName("datetime2fromparts").HasSchema(schema).HasStoreType("timestamp without time zone")
+                Case NameOf(SmallDateTimeFromParts)
+                    modelBuilder.HasDbFunction(method).HasName("smalldatetimefromparts").HasSchema(schema).HasStoreType("timestamp without time zone")
+                Case NameOf(TimeFromParts)
+                    modelBuilder.HasDbFunction(method).HasName("timefromparts").HasSchema(schema).HasStoreType("time")
+                Case NameOf(AtTimeZone)
+                    Dim atTimeZoneFunction = modelBuilder.HasDbFunction(method).HasName("at_time_zone").HasSchema(schema).HasStoreType("timestamp with time zone")
+                    Dim zoned = method.GetParameters()(0)
+                    Dim local = zoned.ParameterType Is GetType(DateTime) OrElse zoned.ParameterType Is GetType(DateTime?)
+                    atTimeZoneFunction.HasParameter(zoned.Name).HasStoreType(If(local, "timestamp without time zone", "timestamp with time zone"))
+                Case NameOf(DateTimeOffsetFromParts)
+                    modelBuilder.HasDbFunction(method).HasName("datetimeoffsetfromparts").HasSchema(schema).HasStoreType("timestamp with time zone")
+                Case NameOf(ContainsQuery)
+                    modelBuilder.HasDbFunction(method).HasName("contains_query").HasSchema(schema).HasStoreType("tsquery")
+                Case NameOf(FreeTextQuery)
+                    modelBuilder.HasDbFunction(method).HasName("freetext_query").HasSchema(schema).HasStoreType("tsquery")
+                Case NameOf(DataLength)
+                    If method.GetParameters()(0).ParameterType Is GetType(String) Then
+                        modelBuilder.HasDbFunction(method).HasName("datalength_nvarchar").HasSchema(schema)
+                    Else
+                        modelBuilder.HasDbFunction(method).HasName("octet_length").IsBuiltIn()
+                    End If
+            End Select
+        Next
+    End Sub
+
+    ''' <summary>SQL Server's DATEDIFF: the number of part boundaries (year, month, week, day, hour, minute, second, millisecond, microsecond) crossed from start to end.</summary>
+    Public Function DateDiff(part As String, start As DateTime, [end] As DateTime) As Integer
+        Throw InQueryOnly()
+    End Function
+
+    Public Function DateDiff(part As String, start As DateTime?, [end] As DateTime?) As Integer?
+        Throw InQueryOnly()
+    End Function
+
+    Public Function DateDiff(part As String, start As DateOnly, [end] As DateOnly) As Integer
+        Throw InQueryOnly()
+    End Function
+
+    Public Function DateDiff(part As String, start As DateOnly?, [end] As DateOnly?) As Integer?
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's ISDATE: 1 when the text reads as a date or datetime, else 0.</summary>
+    Public Function IsDate(text As String) As Integer
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's ISNUMERIC: 1 when SQL Server could convert the text to some numeric type, else 0.</summary>
+    Public Function IsNumeric(text As String) As Integer
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's DATEFROMPARTS, PostgreSQL's make_date.</summary>
+    Public Function DateFromParts(year As Integer, month As Integer, day As Integer) As DateTime
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's DATETIMEFROMPARTS.</summary>
+    Public Function DateTimeFromParts(year As Integer, month As Integer, day As Integer, hour As Integer, minute As Integer, second As Integer, millisecond As Integer) As DateTime
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's DATETIME2FROMPARTS: fractions counts units of 10^-precision seconds.</summary>
+    Public Function DateTime2FromParts(year As Integer, month As Integer, day As Integer, hour As Integer, minute As Integer, second As Integer, fractions As Integer, precision As Integer) As DateTime
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's SMALLDATETIMEFROMPARTS.</summary>
+    Public Function SmallDateTimeFromParts(year As Integer, month As Integer, day As Integer, hour As Integer, minute As Integer) As DateTime
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's TIMEFROMPARTS: fractions counts units of 10^-precision seconds.</summary>
+    Public Function TimeFromParts(hour As Integer, minute As Integer, second As Integer, fractions As Integer, precision As Integer) As TimeSpan
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's DATALENGTH of an nvarchar value: UTF-16 bytes.</summary>
+    Public Function DataLength(value As String) As Integer?
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's DATALENGTH of a varbinary value.</summary>
+    Public Function DataLength(value As Byte()) As Integer?
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's AT TIME ZONE: a DateTime is a local time in the (Windows-named) zone.</summary>
+    Public Function AtTimeZone(value As DateTime, timeZone As String) As DateTimeOffset
+        Throw InQueryOnly()
+    End Function
+
+    Public Function AtTimeZone(value As DateTime?, timeZone As String) As DateTimeOffset?
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's AT TIME ZONE of a datetimeoffset: the same instant.</summary>
+    Public Function AtTimeZone(value As DateTimeOffset, timeZone As String) As DateTimeOffset
+        Throw InQueryOnly()
+    End Function
+
+    Public Function AtTimeZone(value As DateTimeOffset?, timeZone As String) As DateTimeOffset?
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>SQL Server's DATETIMEOFFSETFROMPARTS: the instant of the local time at the offset.</summary>
+    Public Function DateTimeOffsetFromParts(year As Integer, month As Integer, day As Integer, hour As Integer, minute As Integer, second As Integer, fractions As Integer, hourOffset As Integer, minuteOffset As Integer, precision As Integer) As DateTimeOffset
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>A CONTAINS search condition as a tsquery in the configuration.</summary>
+    Public Function ContainsQuery(config As String, condition As String) As NpgsqlTsQuery
+        Throw InQueryOnly()
+    End Function
+
+    ''' <summary>FREETEXT's words as a tsquery in the configuration: any of them, stemmed.</summary>
+    Public Function FreeTextQuery(config As String, words As String) As NpgsqlTsQuery
+        Throw InQueryOnly()
+    End Function
+
+    Private Function InQueryOnly() As InvalidOperationException
+        Return New InvalidOperationException("PostgresEfFunctions methods are translated to SQL by EF Core: call them only inside a LINQ query, after PostgresEfFunctions.Register(modelBuilder).")
+    End Function
+End Module

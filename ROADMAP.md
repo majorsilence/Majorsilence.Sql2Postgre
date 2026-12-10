@@ -22,7 +22,7 @@ lands; every change gets a `CHANGELOG.md` entry under `## Unreleased`.
 
 **The output is pure, unmodified PostgreSQL.** Everything emitted runs on a stock community
 PostgreSQL server: core features, plus a short list of permitted extensions — PostGIS,
-pgvector, pgcrypto, pg_trgm, pg_cron, hstore, uuid-ossp and pg_stat_statements. Others (e.g.
+pgvector, pgcrypto, pg_trgm, pg_cron, pgaudit, hstore, uuid-ossp and pg_stat_statements. Others (e.g.
 `citext`, `ltree`, `tablefunc`) are considered case by case by the maintainer and are not used
 until approved. No C functions, no forks or compatibility layers. A core construct is preferred
 whenever one does the job; a permitted extension is emitted only when a converted object needs

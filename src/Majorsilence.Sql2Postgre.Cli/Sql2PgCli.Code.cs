@@ -36,17 +36,58 @@ public sealed partial class Sql2PgCli
 
         var (root, files) = CodeInput.Discover(path);
         var converter = new CodeConverter(new CodeConversionOptions(options, model));
+        var texts = new List<(string Text, Encoding Encoding)>();
         var results = new List<CodeFileResult>();
         foreach (var file in files)
         {
             var (text, encoding) = await ReadTextAsync(file.FullPath, ct);
-            var result = converter.ConvertFile(file.RelativePath, text);
-            results.Add(result);
-            string target = inPlace ? file.FullPath : Path.Combine(outDir!.FullName, file.RelativePath);
-            if (inPlace && !result.Changed)
+            texts.Add((text, encoding));
+            results.Add(converter.ConvertFile(file.RelativePath, text));
+        }
+
+        // PostgresEfFunctions must be registered in OnModelCreating: convert the DbContext files of a
+        // project again when another of its files uses the class.
+        var efProjects = results.Where(r => r.Helpers.Contains(CodeHelpers.EfFunctions)).Select(r => CodeHelpers.ProjectFolder(root, r.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (efProjects.Count > 0)
+        {
+            var registering = new CodeConverter(new CodeConversionOptions(options, model, RegisterEfFunctions: true));
+            for (int i = 0; i < files.Count; i++)
+                if (!results[i].Helpers.Contains(CodeHelpers.EfFunctions) && texts[i].Text.Contains("DbContext", StringComparison.OrdinalIgnoreCase)
+                    && efProjects.Contains(CodeHelpers.ProjectFolder(root, results[i].Path)))
+                    results[i] = registering.ConvertFile(files[i].RelativePath, texts[i].Text);
+        }
+
+        for (int i = 0; i < files.Count; i++)
+        {
+            string target = inPlace ? files[i].FullPath : Path.Combine(outDir!.FullName, files[i].RelativePath);
+            if (inPlace && !results[i].Changed)
                 continue;
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            await File.WriteAllTextAsync(target, result.NewText, encoding, ct);
+            await File.WriteAllTextAsync(target, results[i].NewText, texts[i].Encoding, ct);
+        }
+
+        // Helper classes the converted code uses (PostgresBulkCopy): once per project folder and language.
+        foreach (var (folder, language, helper) in results
+                     .SelectMany(r => r.Helpers.Select(h => (Folder: CodeHelpers.ProjectFolder(root, r.Path), r.Language, Helper: h)))
+                     .Distinct())
+        {
+            string relative = Path.Combine(folder, CodeHelpers.FileName(helper, language));
+            string target = Path.Combine(inPlace ? root : outDir!.FullName, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            await File.WriteAllTextAsync(target, CodeHelpers.Source(helper, language), new UTF8Encoding(false), ct);
+            await output.WriteLineAsync($"Added {relative}: {helper}, which the converted code uses.");
+        }
+
+        // The mssql_compat helpers the converted code calls (SQL in code, EF functions), to run once against the database.
+        var compat = results.SelectMany(r => r.CompatFunctions).ToHashSet(StringComparer.Ordinal);
+        if (compat.Count > 0)
+        {
+            string target = Path.Combine(inPlace ? root : outDir!.FullName, CodeHelpers.CompatScript);
+            var script = new StringBuilder("-- Written by sql2pg code: the mssql_compat helpers the converted code calls. Run it once against the converted database.\n");
+            foreach (var o in Postgres.SchemaConverter.CompatObjects(compat, options))
+                script.Append(o.Sql).Append('\n');
+            await File.WriteAllTextAsync(target, script.ToString(), new UTF8Encoding(false), ct);
+            await output.WriteLineAsync($"Wrote {CodeHelpers.CompatScript}: the mssql_compat helpers the converted code calls ({string.Join(", ", compat.Order(StringComparer.Ordinal))}); run it once against the database.");
         }
 
         int changed = results.Count(r => r.Changed);

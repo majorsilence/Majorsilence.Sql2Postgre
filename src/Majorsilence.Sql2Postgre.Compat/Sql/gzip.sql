@@ -1,0 +1,438 @@
+-- COMPRESS and DECOMPRESS: gzip (RFC 1952) around DEFLATE (RFC 1951), in PL/pgSQL.
+-- gzip_crc32 is the CRC-32 of RFC 1952.
+CREATE OR REPLACE FUNCTION {schema}.gzip_crc32(data bytea) RETURNS bigint
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE
+    tab constant bigint[] := ARRAY[
+        0,1996959894,3993919788,2567524794,124634137,1886057615,3915621685,2657392035,
+        249268274,2044508324,3772115230,2547177864,162941995,2125561021,3887607047,2428444049,
+        498536548,1789927666,4089016648,2227061214,450548861,1843258603,4107580753,2211677639,
+        325883990,1684777152,4251122042,2321926636,335633487,1661365465,4195302755,2366115317,
+        997073096,1281953886,3579855332,2724688242,1006888145,1258607687,3524101629,2768942443,
+        901097722,1119000684,3686517206,2898065728,853044451,1172266101,3705015759,2882616665,
+        651767980,1373503546,3369554304,3218104598,565507253,1454621731,3485111705,3099436303,
+        671266974,1594198024,3322730930,2970347812,795835527,1483230225,3244367275,3060149565,
+        1994146192,31158534,2563907772,4023717930,1907459465,112637215,2680153253,3904427059,
+        2013776290,251722036,2517215374,3775830040,2137656763,141376813,2439277719,3865271297,
+        1802195444,476864866,2238001368,4066508878,1812370925,453092731,2181625025,4111451223,
+        1706088902,314042704,2344532202,4240017532,1658658271,366619977,2362670323,4224994405,
+        1303535960,984961486,2747007092,3569037538,1256170817,1037604311,2765210733,3554079995,
+        1131014506,879679996,2909243462,3663771856,1141124467,855842277,2852801631,3708648649,
+        1342533948,654459306,3188396048,3373015174,1466479909,544179635,3110523913,3462522015,
+        1591671054,702138776,2966460450,3352799412,1504918807,783551873,3082640443,3233442989,
+        3988292384,2596254646,62317068,1957810842,3939845945,2647816111,81470997,1943803523,
+        3814918930,2489596804,225274430,2053790376,3826175755,2466906013,167816743,2097651377,
+        4027552580,2265490386,503444072,1762050814,4150417245,2154129355,426522225,1852507879,
+        4275313526,2312317920,282753626,1742555852,4189708143,2394877945,397917763,1622183637,
+        3604390888,2714866558,953729732,1340076626,3518719985,2797360999,1068828381,1219638859,
+        3624741850,2936675148,906185462,1090812512,3747672003,2825379669,829329135,1181335161,
+        3412177804,3160834842,628085408,1382605366,3423369109,3138078467,570562233,1426400815,
+        3317316542,2998733608,733239954,1555261956,3268935591,3050360625,752459403,1541320221,
+        2607071920,3965973030,1969922972,40735498,2617837225,3943577151,1913087877,83908371,
+        2512341634,3803740692,2075208622,213261112,2463272603,3855990285,2094854071,198958881,
+        2262029012,4057260610,1759359992,534414190,2176718541,4139329115,1873836001,414664567,
+        2282248934,4279200368,1711684554,285281116,2405801727,4167216745,1634467795,376229701,
+        2685067896,3608007406,1308918612,956543938,2808555105,3495958263,1231636301,1047427035,
+        2932959818,3654703836,1088359270,936918000,2847714899,3736837829,1202900863,817233897,
+        3183342108,3401237130,1404277552,615818150,3134207493,3453421203,1423857449,601450431,
+        3009837614,3294710456,1567103746,711928724,3020668471,3272380065,1510334235,755167117];
+    src bytea := data || ''::bytea;
+    crc bigint := 4294967295;
+BEGIN
+    FOR i IN 0 .. octet_length(src) - 1 LOOP
+        crc := tab[((crc # get_byte(src, i)) & 255)::int + 1] # (crc >> 8);
+    END LOOP;
+    RETURN crc # 4294967295;
+END
+$$;
+
+-- A canonical Huffman code from its code lengths (RFC 1951 3.2.2): the number of codes of each
+-- length 1 to 15, then the symbols ordered by code. NULL when the lengths allow no such code.
+CREATE OR REPLACE FUNCTION {schema}.gzip_huffman(lengths int[]) RETURNS int[]
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE
+    counts int[] := array_fill(0, ARRAY[15]);
+    offsets int[] := array_fill(0, ARRAY[15]);
+    result int[];
+    len int;
+    space int := 1;
+    used int := 0;
+BEGIN
+    FOREACH len IN ARRAY lengths LOOP
+        IF len > 0 THEN
+            counts[len] := counts[len] + 1;
+        END IF;
+    END LOOP;
+    FOR i IN 1 .. 15 LOOP
+        space := space * 2 - counts[i];
+        IF space < 0 THEN
+            RETURN NULL;
+        END IF;
+        offsets[i] := 16 + used;
+        used := used + counts[i];
+    END LOOP;
+    result := counts || array_fill(0, ARRAY[used]);
+    FOR symbol IN 0 .. cardinality(lengths) - 1 LOOP
+        len := lengths[symbol + 1];
+        IF len > 0 THEN
+            result[offsets[len]] := symbol;
+            offsets[len] := offsets[len] + 1;
+        END IF;
+    END LOOP;
+    RETURN result;
+END
+$$;
+
+-- gzip with stored (uncompressed) DEFLATE blocks: DECOMPRESS reads it, only it is not smaller.
+-- SQL Server's COMPRESS of no bytes is no bytes.
+CREATE OR REPLACE FUNCTION {schema}.compress(data bytea) RETURNS bytea
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE
+    src bytea := data || ''::bytea;
+    n int := octet_length(data);
+    done int := 0;
+    size int;
+    head bytea;
+    parts bytea[] := ARRAY[decode('1f8b0800000000000400', 'hex')];
+    tail bytea := decode('0000000000000000', 'hex');
+    crc bigint;
+BEGIN
+    IF n = 0 THEN
+        RETURN src;
+    END IF;
+    WHILE done < n LOOP
+        size := least(65535, n - done);
+        head := decode('0000000000', 'hex');
+        head := set_byte(head, 0, CASE WHEN done + size = n THEN 1 ELSE 0 END);
+        head := set_byte(head, 1, size & 255);
+        head := set_byte(head, 2, size >> 8);
+        head := set_byte(head, 3, (65535 - size) & 255);
+        head := set_byte(head, 4, (65535 - size) >> 8);
+        parts := parts || (head || substring(src FROM done + 1 FOR size));
+        done := done + size;
+    END LOOP;
+    crc := {schema}.gzip_crc32(src);
+    FOR i IN 0 .. 3 LOOP
+        tail := set_byte(tail, i, ((crc >> (8 * i)) & 255)::int);
+        tail := set_byte(tail, 4 + i, ((n::bigint >> (8 * i)) & 255)::int);
+    END LOOP;
+    parts := parts || tail;
+    RETURN (SELECT string_agg(p, ''::bytea ORDER BY i) FROM unnest(parts) WITH ORDINALITY AS t(p, i));
+END
+$$;
+
+-- As SQL Server's DECOMPRESS: no bytes give no bytes; a stream that ends early gives NULL; data
+-- that is not gzip or not DEFLATE fails (error 9826); the CRC-32 and the length are checked when
+-- all eight trailer bytes are there; what follows them is ignored.
+CREATE OR REPLACE FUNCTION {schema}.decompress(data bytea) RETURNS bytea
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE
+    corrupt constant text := 'Uncompressed or corrupted data passed as argument to DECOMPRESS builtin.';
+    -- Length codes 257..285 and distance codes 0..29 (RFC 1951 3.2.5), and the order the code
+    -- length code's lengths come in (3.2.7).
+    length_base constant int[] := ARRAY[3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+    length_extra constant int[] := ARRAY[0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+    distance_base constant int[] := ARRAY[1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+    distance_extra constant int[] := ARRAY[0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+    code_order constant int[] := ARRAY[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+    src bytea := data || ''::bytea;
+    n int := octet_length(data);
+    pos int := 10;            -- the next byte to read
+    bits int := 0;            -- bits read and not yet used, the next one lowest
+    held int := 0;            -- how many
+    flags int;
+    final int := 0;
+    kind int;
+    need int;
+    literals int[];           -- gzip_huffman of the block's literal/length code
+    distances int[];
+    lengths_code int[];
+    lens int[];
+    literal_count int;
+    distance_count int;
+    code int;
+    first int;
+    idx int;
+    symbol int;
+    length int;
+    distance int;
+    previous int;
+    repeats int;
+    output int[] := '{}';
+    produced int := 0;
+    result bytea;
+    crc bigint := 0;
+    size bigint := 0;
+BEGIN
+    IF n = 0 THEN
+        RETURN src;
+    END IF;
+    IF get_byte(src, 0) <> 31 OR (n > 1 AND get_byte(src, 1) <> 139) OR (n > 2 AND get_byte(src, 2) <> 8) THEN
+        RAISE EXCEPTION '%', corrupt USING ERRCODE = 'data_corrupted';
+    END IF;
+    IF n < 10 THEN
+        RETURN NULL;
+    END IF;
+    flags := get_byte(src, 3);
+    IF flags & 4 <> 0 THEN    -- an extra field
+        IF pos + 2 > n THEN
+            RETURN NULL;
+        END IF;
+        pos := pos + 2 + get_byte(src, pos) + 256 * get_byte(src, pos + 1);
+    END IF;
+    FOR flag IN 3 .. 4 LOOP   -- a file name, a comment: each ends with a zero byte
+        IF flags & (1 << flag) <> 0 THEN
+            WHILE pos < n AND get_byte(src, pos) <> 0 LOOP
+                pos := pos + 1;
+            END LOOP;
+            pos := pos + 1;
+        END IF;
+    END LOOP;
+    IF flags & 2 <> 0 THEN    -- a header CRC
+        pos := pos + 2;
+    END IF;
+
+    WHILE final = 0 LOOP
+        WHILE held < 3 LOOP
+            IF pos >= n THEN
+                RETURN NULL;
+            END IF;
+            bits := bits | (get_byte(src, pos) << held);
+            held := held + 8;
+            pos := pos + 1;
+        END LOOP;
+        final := bits & 1;
+        kind := (bits >> 1) & 3;
+        bits := bits >> 3;
+        held := held - 3;
+
+        IF kind = 0 THEN      -- stored: starts at the next byte
+            bits := 0;
+            held := 0;
+            IF pos + 4 > n THEN
+                RETURN NULL;
+            END IF;
+            length := get_byte(src, pos) + 256 * get_byte(src, pos + 1);
+            IF length + get_byte(src, pos + 2) + 256 * get_byte(src, pos + 3) <> 65535 THEN
+                RAISE EXCEPTION '%', corrupt USING ERRCODE = 'data_corrupted';
+            END IF;
+            pos := pos + 4;
+            IF pos + length > n THEN
+                RETURN NULL;
+            END IF;
+            FOR i IN pos .. pos + length - 1 LOOP
+                produced := produced + 1;
+                output[produced] := get_byte(src, i);
+            END LOOP;
+            pos := pos + length;
+            CONTINUE;
+        ELSIF kind = 1 THEN   -- the fixed codes (3.2.6)
+            literals := {schema}.gzip_huffman(array_fill(8, ARRAY[144]) || array_fill(9, ARRAY[112])
+                || array_fill(7, ARRAY[24]) || array_fill(8, ARRAY[8]));
+            distances := {schema}.gzip_huffman(array_fill(5, ARRAY[30]));
+        ELSIF kind = 2 THEN   -- codes described in the block (3.2.7)
+            WHILE held < 14 LOOP
+                IF pos >= n THEN
+                    RETURN NULL;
+                END IF;
+                bits := bits | (get_byte(src, pos) << held);
+                held := held + 8;
+                pos := pos + 1;
+            END LOOP;
+            literal_count := (bits & 31) + 257;
+            distance_count := ((bits >> 5) & 31) + 1;
+            need := ((bits >> 10) & 15) + 4;
+            bits := bits >> 14;
+            held := held - 14;
+            lens := array_fill(0, ARRAY[19]);
+            FOR i IN 1 .. need LOOP
+                WHILE held < 3 LOOP
+                    IF pos >= n THEN
+                        RETURN NULL;
+                    END IF;
+                    bits := bits | (get_byte(src, pos) << held);
+                    held := held + 8;
+                    pos := pos + 1;
+                END LOOP;
+                lens[code_order[i] + 1] := bits & 7;
+                bits := bits >> 3;
+                held := held - 3;
+            END LOOP;
+            lengths_code := {schema}.gzip_huffman(lens);
+            IF lengths_code IS NULL THEN
+                RAISE EXCEPTION '%', corrupt USING ERRCODE = 'data_corrupted';
+            END IF;
+            lens := '{}';
+            previous := NULL;
+            WHILE cardinality(lens) < literal_count + distance_count LOOP
+                code := 0;
+                first := 0;
+                idx := 16;
+                symbol := NULL;
+                FOR len IN 1 .. 15 LOOP
+                    IF held = 0 THEN
+                        IF pos >= n THEN
+                            RETURN NULL;
+                        END IF;
+                        bits := get_byte(src, pos);
+                        held := 8;
+                        pos := pos + 1;
+                    END IF;
+                    code := code | (bits & 1);
+                    bits := bits >> 1;
+                    held := held - 1;
+                    IF code - first < lengths_code[len] THEN
+                        symbol := lengths_code[idx + code - first];
+                        EXIT;
+                    END IF;
+                    idx := idx + lengths_code[len];
+                    first := (first + lengths_code[len]) << 1;
+                    code := code << 1;
+                END LOOP;
+                IF symbol IS NULL OR (symbol = 16 AND previous IS NULL) THEN
+                    RAISE EXCEPTION '%', corrupt USING ERRCODE = 'data_corrupted';
+                END IF;
+                IF symbol < 16 THEN
+                    previous := symbol;
+                    lens := array_append(lens, symbol);
+                    CONTINUE;
+                END IF;
+                -- 16 repeats the previous length 3-6 times, 17 and 18 repeat zero 3-10 and 11-138 times.
+                need := CASE symbol WHEN 16 THEN 2 WHEN 17 THEN 3 ELSE 7 END;
+                WHILE held < need LOOP
+                    IF pos >= n THEN
+                        RETURN NULL;
+                    END IF;
+                    bits := bits | (get_byte(src, pos) << held);
+                    held := held + 8;
+                    pos := pos + 1;
+                END LOOP;
+                repeats := (bits & ((1 << need) - 1)) + CASE symbol WHEN 18 THEN 11 ELSE 3 END;
+                bits := bits >> need;
+                held := held - need;
+                IF symbol <> 16 THEN
+                    previous := 0;
+                END IF;
+                lens := lens || array_fill(previous, ARRAY[repeats]);
+            END LOOP;
+            IF cardinality(lens) > literal_count + distance_count THEN
+                RAISE EXCEPTION '%', corrupt USING ERRCODE = 'data_corrupted';
+            END IF;
+            literals := {schema}.gzip_huffman(lens[1 : literal_count]);
+            distances := {schema}.gzip_huffman(lens[literal_count + 1 : literal_count + distance_count]);
+        ELSE
+            RAISE EXCEPTION '%', corrupt USING ERRCODE = 'data_corrupted';
+        END IF;
+        IF literals IS NULL OR distances IS NULL THEN
+            RAISE EXCEPTION '%', corrupt USING ERRCODE = 'data_corrupted';
+        END IF;
+
+        LOOP                  -- the block's literals and (length, distance) pairs
+            code := 0;
+            first := 0;
+            idx := 16;
+            symbol := NULL;
+            FOR len IN 1 .. 15 LOOP
+                IF held = 0 THEN
+                    IF pos >= n THEN
+                        RETURN NULL;
+                    END IF;
+                    bits := get_byte(src, pos);
+                    held := 8;
+                    pos := pos + 1;
+                END IF;
+                code := code | (bits & 1);
+                bits := bits >> 1;
+                held := held - 1;
+                IF code - first < literals[len] THEN
+                    symbol := literals[idx + code - first];
+                    EXIT;
+                END IF;
+                idx := idx + literals[len];
+                first := (first + literals[len]) << 1;
+                code := code << 1;
+            END LOOP;
+            IF symbol < 256 THEN
+                produced := produced + 1;
+                output[produced] := symbol;
+                CONTINUE;
+            END IF;
+            EXIT WHEN symbol = 256;
+            IF symbol IS NULL OR symbol > 285 THEN
+                RAISE EXCEPTION '%', corrupt USING ERRCODE = 'data_corrupted';
+            END IF;
+            need := length_extra[symbol - 256];
+            WHILE held < need LOOP
+                IF pos >= n THEN
+                    RETURN NULL;
+                END IF;
+                bits := bits | (get_byte(src, pos) << held);
+                held := held + 8;
+                pos := pos + 1;
+            END LOOP;
+            length := length_base[symbol - 256] + (bits & ((1 << need) - 1));
+            bits := bits >> need;
+            held := held - need;
+
+            code := 0;
+            first := 0;
+            idx := 16;
+            symbol := NULL;
+            FOR len IN 1 .. 15 LOOP
+                IF held = 0 THEN
+                    IF pos >= n THEN
+                        RETURN NULL;
+                    END IF;
+                    bits := get_byte(src, pos);
+                    held := 8;
+                    pos := pos + 1;
+                END IF;
+                code := code | (bits & 1);
+                bits := bits >> 1;
+                held := held - 1;
+                IF code - first < distances[len] THEN
+                    symbol := distances[idx + code - first];
+                    EXIT;
+                END IF;
+                idx := idx + distances[len];
+                first := (first + distances[len]) << 1;
+                code := code << 1;
+            END LOOP;
+            IF symbol IS NULL OR symbol > 29 THEN
+                RAISE EXCEPTION '%', corrupt USING ERRCODE = 'data_corrupted';
+            END IF;
+            need := distance_extra[symbol + 1];
+            WHILE held < need LOOP
+                IF pos >= n THEN
+                    RETURN NULL;
+                END IF;
+                bits := bits | (get_byte(src, pos) << held);
+                held := held + 8;
+                pos := pos + 1;
+            END LOOP;
+            distance := distance_base[symbol + 1] + (bits & ((1 << need) - 1));
+            bits := bits >> need;
+            held := held - need;
+            IF distance > produced THEN
+                RAISE EXCEPTION '%', corrupt USING ERRCODE = 'data_corrupted';
+            END IF;
+            FOR i IN 1 .. length LOOP
+                produced := produced + 1;
+                output[produced] := output[produced - distance];
+            END LOOP;
+        END LOOP;
+    END LOOP;
+
+    SELECT coalesce(decode(string_agg(lpad(to_hex(b), 2, '0'), ''), 'hex'), ''::bytea) INTO result FROM unnest(output) AS t(b);
+    IF n - pos >= 8 THEN
+        FOR i IN 0 .. 3 LOOP
+            crc := crc | (get_byte(src, pos + i)::bigint << (8 * i));
+            size := size | (get_byte(src, pos + 4 + i)::bigint << (8 * i));
+        END LOOP;
+        IF crc <> {schema}.gzip_crc32(result) OR size <> produced THEN
+            RAISE EXCEPTION '%', corrupt USING ERRCODE = 'data_corrupted';
+        END IF;
+    END IF;
+    RETURN result;
+END
+$$;

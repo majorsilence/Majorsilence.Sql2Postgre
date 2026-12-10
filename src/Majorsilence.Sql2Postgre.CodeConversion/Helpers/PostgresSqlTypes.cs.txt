@@ -1,0 +1,164 @@
+// Added by sql2pg code: System.Data.SqlTypes with Npgsql.
+// SqlString, SqlInt32 and the other SqlTypes are .NET's own and keep working. What was SqlClient's:
+// - SqlDataReader's GetSql... getters: these extension methods give any data reader the same
+//   getters, so reader.GetSqlString(0) works unchanged on an NpgsqlDataReader.
+// - Sending a SqlTypes value as a parameter: Npgsql writes none, so the converter wrapped
+//   parameter values in PostgresSqlTypes.Value, which gives the plain value SqlClient sends.
+// Differences from SqlClient:
+// - Reading parameter.SqlValue becomes PostgresSqlTypes.SqlValue(parameter): the SqlTypes value for
+//   the parameter's value (a converted money is a SqlDecimal, not a SqlMoney).
+// - A SqlString has the default culture and compare options, not the column's collation.
+// - A SqlDecimal has the value's precision and scale, not the column's.
+// - GetSqlValue picks the type from the PostgreSQL column: a converted tinyint (smallint) gives
+//   SqlInt16, a converted money (numeric(19,4)) SqlDecimal; timestamp(3) and timestamp(0), the
+//   converted datetime and smalldatetime, give SqlDateTime, other timestamps DateTime.
+#nullable enable
+using System;
+using System.Data;
+using System.Data.Common;
+using System.Data.SqlTypes;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using System.IO;
+using System.Xml;
+
+public static class PostgresSqlTypes
+{
+    public static SqlString GetSqlString(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlString.Null : new SqlString(record.GetString(i));
+    public static SqlInt16 GetSqlInt16(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlInt16.Null : new SqlInt16(Convert.ToInt16(record.GetValue(i), CultureInfo.InvariantCulture));
+    public static SqlInt32 GetSqlInt32(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlInt32.Null : new SqlInt32(Convert.ToInt32(record.GetValue(i), CultureInfo.InvariantCulture));
+    public static SqlInt64 GetSqlInt64(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlInt64.Null : new SqlInt64(Convert.ToInt64(record.GetValue(i), CultureInfo.InvariantCulture));
+    public static SqlByte GetSqlByte(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlByte.Null : new SqlByte(Convert.ToByte(record.GetValue(i), CultureInfo.InvariantCulture));
+    public static SqlBoolean GetSqlBoolean(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlBoolean.Null : new SqlBoolean(record.GetBoolean(i));
+    public static SqlDecimal GetSqlDecimal(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlDecimal.Null : new SqlDecimal(record.GetDecimal(i));
+    public static SqlMoney GetSqlMoney(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlMoney.Null : new SqlMoney(record.GetDecimal(i));
+    public static SqlDouble GetSqlDouble(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlDouble.Null : new SqlDouble(Convert.ToDouble(record.GetValue(i), CultureInfo.InvariantCulture));
+    public static SqlSingle GetSqlSingle(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlSingle.Null : new SqlSingle(Convert.ToSingle(record.GetValue(i), CultureInfo.InvariantCulture));
+    public static SqlDateTime GetSqlDateTime(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlDateTime.Null : new SqlDateTime(record.GetDateTime(i));
+    public static SqlGuid GetSqlGuid(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlGuid.Null : new SqlGuid(record.GetGuid(i));
+    public static SqlBinary GetSqlBinary(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlBinary.Null : new SqlBinary((byte[])record.GetValue(i));
+    public static SqlBytes GetSqlBytes(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlBytes.Null : new SqlBytes((byte[])record.GetValue(i));
+    public static SqlChars GetSqlChars(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlChars.Null : new SqlChars(record.GetString(i).ToCharArray());
+    public static SqlXml GetSqlXml(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlXml.Null : Xml(record.GetString(i));
+
+    /// <summary>The column's value as a SqlTypes value, or as the plain value where SqlClient gives one (date, time, timestamptz).</summary>
+    public static object GetSqlValue(this IDataRecord record, int i)
+    {
+        Type type = record.GetFieldType(i);
+        string name = record.GetDataTypeName(i);
+        bool isNull = record.IsDBNull(i);
+        if (type == typeof(string))
+            return name == "xml" ? isNull ? SqlXml.Null : Xml(record.GetString(i)) : record.GetSqlString(i);
+        if (type == typeof(char))
+            return isNull ? SqlString.Null : new SqlString(record.GetValue(i).ToString());
+        if (type == typeof(short)) return record.GetSqlInt16(i);
+        if (type == typeof(int)) return record.GetSqlInt32(i);
+        if (type == typeof(long)) return record.GetSqlInt64(i);
+        if (type == typeof(byte)) return record.GetSqlByte(i);
+        if (type == typeof(bool)) return record.GetSqlBoolean(i);
+        if (type == typeof(decimal)) return record.GetSqlDecimal(i);
+        if (type == typeof(double)) return record.GetSqlDouble(i);
+        if (type == typeof(float)) return record.GetSqlSingle(i);
+        if (type == typeof(Guid)) return record.GetSqlGuid(i);
+        if (type == typeof(byte[])) return record.GetSqlBinary(i);
+        if (type == typeof(DateTime) && name is "timestamp(3) without time zone" or "timestamp(0) without time zone")
+        {
+            if (isNull)
+                return SqlDateTime.Null;
+            DateTime value = record.GetDateTime(i);
+            if (value >= SqlDateTime.MinValue.Value && value <= SqlDateTime.MaxValue.Value)
+                return new SqlDateTime(value);
+            return value;
+        }
+        // Npgsql reads date and time as DateOnly and TimeOnly; SqlClient gives DateTime and TimeSpan.
+        if (type.FullName == "System.DateOnly")
+            return isNull ? DBNull.Value : record.GetDateTime(i);
+        if (type.FullName == "System.TimeOnly" && record is DbDataReader reader)
+            return isNull ? DBNull.Value : reader.GetFieldValue<TimeSpan>(i);
+        return record.GetValue(i);
+    }
+
+    /// <summary>The row's values as GetSqlValue gives them; the number of values written.</summary>
+    public static int GetSqlValues(this IDataRecord record, object[] values)
+    {
+        if (values is null)
+            throw new ArgumentNullException(nameof(values));
+        int count = Math.Min(values.Length, record.FieldCount);
+        for (int i = 0; i < count; i++)
+            values[i] = record.GetSqlValue(i);
+        return count;
+    }
+
+    /// <summary>
+    /// A parameter value as SqlClient sends it: a SqlTypes value's plain value, or DBNull.Value for
+    /// its Null; anything else unchanged.
+    /// </summary>
+    [return: NotNullIfNotNull(nameof(value))]
+    public static object? Value(object? value) => value switch
+    {
+        INullable n when n.IsNull => DBNull.Value,
+        SqlString s => s.Value,
+        SqlInt16 x => x.Value,
+        SqlInt32 x => x.Value,
+        SqlInt64 x => x.Value,
+        SqlByte x => (short)x.Value,
+        SqlBoolean x => x.Value,
+        SqlDecimal x => x.Value,
+        SqlMoney x => x.Value,
+        SqlDouble x => x.Value,
+        SqlSingle x => x.Value,
+        SqlDateTime x => x.Value,
+        SqlGuid x => x.Value,
+        SqlBinary x => x.Value,
+        SqlBytes x => x.Value,
+        SqlChars x => new string(x.Value),
+        SqlXml x => x.Value,
+        _ => value,
+    };
+
+    /// <summary>
+    /// A parameter's value as the SqlTypes value SqlParameter.SqlValue gives: from the value's type
+    /// (int → SqlInt32, DateTime → SqlDateTime where it fits), a NULL from the parameter's DbType.
+    /// </summary>
+    public static object SqlValue(DbParameter parameter)
+    {
+        object? value = parameter.Value;
+        if (value is null or DBNull)
+            return parameter.DbType switch
+            {
+                DbType.Int16 => SqlInt16.Null,
+                DbType.Int32 => SqlInt32.Null,
+                DbType.Int64 => SqlInt64.Null,
+                DbType.Byte => SqlByte.Null,
+                DbType.Boolean => SqlBoolean.Null,
+                DbType.Decimal or DbType.VarNumeric => SqlDecimal.Null,
+                DbType.Currency => SqlMoney.Null,
+                DbType.Double => SqlDouble.Null,
+                DbType.Single => SqlSingle.Null,
+                DbType.DateTime or DbType.DateTime2 or DbType.Date => SqlDateTime.Null,
+                DbType.Guid => SqlGuid.Null,
+                DbType.Binary => SqlBinary.Null,
+                DbType.Xml => SqlXml.Null,
+                _ => SqlString.Null,
+            };
+        return value switch
+        {
+            string s => new SqlString(s),
+            short x => new SqlInt16(x),
+            int x => new SqlInt32(x),
+            long x => new SqlInt64(x),
+            byte x => new SqlByte(x),
+            bool x => new SqlBoolean(x),
+            decimal x => new SqlDecimal(x),
+            double x => new SqlDouble(x),
+            float x => new SqlSingle(x),
+            DateTime x when x >= SqlDateTime.MinValue.Value && x <= SqlDateTime.MaxValue.Value => new SqlDateTime(x),
+            Guid x => new SqlGuid(x),
+            byte[] x => new SqlBinary(x),
+            _ => value,
+        };
+    }
+
+    private static SqlXml Xml(string text) =>
+        new SqlXml(XmlReader.Create(new StringReader(text), new XmlReaderSettings { ConformanceLevel = ConformanceLevel.Fragment }));
+}

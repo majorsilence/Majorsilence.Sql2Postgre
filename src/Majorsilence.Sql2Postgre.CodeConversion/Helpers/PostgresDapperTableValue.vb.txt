@@ -1,0 +1,38 @@
+' Added by sql2pg code: Dapper table-valued parameters for PostgreSQL.
+' The converted routine takes an array of the table type's composite type, which PostgreSQL reads
+' from text of no type. Dapper gives every value it adds a type, so the converter replaced
+' rows.AsTableValuedParameter(...) (and a DataTable passed as a value) with
+' PostgresDapperTableValue.From(rows): a parameter that adds itself to the command, as an
+' NpgsqlParameter of NpgsqlDbType.Unknown whose value is PostgresTableValue.From(rows) (see
+' PostgresTableValue for the differences from SqlClient).
+Option Strict On
+Imports System.Data
+Imports Dapper
+Imports Npgsql
+Imports NpgsqlTypes
+
+Public Module PostgresDapperTableValue
+    ''' <summary>The rows (a DataTable, a data reader or IDataRecords) as a Dapper parameter the converted routine reads as its table-type array.</summary>
+    Public Function From(rows As Object) As SqlMapper.ICustomQueryParameter
+        Return New TableValueParameter(rows)
+    End Function
+
+    Private NotInheritable Class TableValueParameter
+        Implements SqlMapper.ICustomQueryParameter
+
+        Private ReadOnly _rows As Object
+
+        Public Sub New(rows As Object)
+            _rows = rows
+        End Sub
+
+        Public Sub AddParameter(command As IDbCommand, name As String) Implements SqlMapper.ICustomQueryParameter.AddParameter
+            Dim parameter = command.CreateParameter()
+            parameter.ParameterName = name
+            parameter.Value = PostgresTableValue.From(_rows)
+            Dim typed = TryCast(parameter, NpgsqlParameter)
+            If typed IsNot Nothing Then typed.NpgsqlDbType = NpgsqlDbType.Unknown
+            command.Parameters.Add(parameter)
+        End Sub
+    End Class
+End Module

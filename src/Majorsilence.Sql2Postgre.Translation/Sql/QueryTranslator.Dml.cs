@@ -86,6 +86,7 @@ public sealed partial class QueryTranslator
         if (column?.Name == "bit")
             return ExpressionTranslator.AsBoolean(translated);
         var valueType = _x.TypeOf(value, c);
+        translated = _x.AsString(value, translated, column, c);
         if (column is not null && value is not (StringLiteral or NullLiteral) && TypeRules.IsString(valueType)
             && (TypeRules.IsNumeric(column) || TypeRules.IsDateTime(column) || column.Name == "uniqueidentifier"))
             return new PgCast(translated, _x.Types.Map(column).PgType);
@@ -94,10 +95,15 @@ public sealed partial class QueryTranslator
         return translated;
     }
 
-    /// <summary>An INSERT without a column list fills every column but identity, computed and rowversion columns, as SQL Server does.</summary>
+    /// <summary>
+    /// An INSERT without a column list fills every column but identity, computed and rowversion
+    /// columns, and a graph table's own id ($node_id, $edge_id), as SQL Server does.
+    /// </summary>
     private IReadOnlyList<string> InsertableColumns(DmlTarget target) =>
         target.Source is { } name && _model.Table(name) is { } table
-            ? table.Columns.Where(col => col.Identity is null && col.Computed is null && col.Type.Name is not ("timestamp" or "rowversion")).Select(col => col.Name).ToList()
+            ? table.Columns.Where(col => col.Identity is null && col.Computed is null && col.Type.Name is not ("timestamp" or "rowversion")
+                    && col.Features?.Graph is not (GraphColumn.NodeId or GraphColumn.EdgeId))
+                .Select(col => col.Name).ToList()
             : target.Relation.Columns.Select(col => col.Name).ToList();
 
     // ---- OUTPUT ----
@@ -268,7 +274,7 @@ public sealed partial class QueryTranslator
             PgMerge m => (m with { With = [] }, m.With, m.Returning),
             _ => throw ExpressionTranslator.Untranslatable(into, "OUTPUT … INTO here", DiagnosticCodes.OutputInto),
         };
-        var columns = into.IntoTableColumns.Select(col => Column(table, col.MultiPartIdentifier.Identifiers[^1].Value)).ToList();
+        var columns = into.IntoTableColumns.Select(col => Column(table, ExpressionTranslator.ColumnName(col))).ToList();
         bool star = returning.Any(t => t.Star);
         List<string> names = star ? [] : Enumerable.Range(1, returning.Count).Select(k => $"c{k}").ToList();
         var rows = new PgSelect
@@ -324,23 +330,26 @@ public sealed partial class QueryTranslator
             throw ExpressionTranslator.Untranslatable(spec.TopRowFilter, "INSERT TOP (n)", DiagnosticCodes.DmlTop);
         var target = TargetOf(spec.Target, c);
         var columns = spec.Columns.Count > 0
-            ? spec.Columns.Select(col => col.MultiPartIdentifier.Identifiers[^1].Value).ToList()
+            ? spec.Columns.Select(ExpressionTranslator.ColumnName).ToList()
             : InsertableColumns(target);
         var types = columns.Select(col => target.Relation.Column(col)?.Type).ToList();
+        // The statement's own WITH comes first: its names are what the source reads.
+        var ctes = Ctes(statement.WithCtesAndXmlNamespaces, c, out var cteScope);
+        var sc = c.With(cteScope);
 
         PgQuery? source = spec.InsertSource switch
         {
             ValuesInsertSource { IsDefaultValues: true } => null,
             ValuesInsertSource v => new PgValues(v.RowValues.Select(row => (IReadOnlyList<PgExpr>)row.ColumnValues
-                .Select((value, i) => Assigned(value, i < types.Count ? types[i] : null, c)).ToList()).ToList()),
-            SelectInsertSource s => InsertSelect(s.Select, types, c),
+                .Select((value, i) => Assigned(value, i < types.Count ? types[i] : null, sc)).ToList()).ToList()),
+            SelectInsertSource s => InsertSelect(s.Select, types, sc),
             ExecuteInsertSource e => ExecuteSource?.Invoke(e, c)
                                      ?? throw ExpressionTranslator.Untranslatable(e, "INSERT … EXEC", DiagnosticCodes.InsertExec),
             var other => throw ExpressionTranslator.Untranslatable(other, "this INSERT source"),
         };
         return OutputInto(new PgInsert(target.Name, source is null ? [] : columns.Select(col => Column(target, col)).ToList(), source)
         {
-            With = Ctes(statement.WithCtesAndXmlNamespaces, c, out _),
+            With = ctes,
             Returning = Returning(spec.OutputClause, spec.OutputIntoClause, target, c, null, Dml.Insert, target.Name.Name, out _),
         }, spec.OutputIntoClause, c);
     }
@@ -361,6 +370,7 @@ public sealed partial class QueryTranslator
     private IReadOnlyList<PgCte> Ctes(WithCtesAndXmlNamespaces? with, ExpressionContext c, out Scope scope)
     {
         scope = c.Scope;
+        RejectXmlNamespaces(with);
         if (with is not { CommonTableExpressions.Count: > 0 })
             return [];
         scope = c.Scope.Child();
@@ -517,13 +527,13 @@ public sealed partial class QueryTranslator
 
     private PgAssignment Assignment(SetClause set, DmlTarget target, ExpressionContext c)
     {
-        if (set is FunctionCallSetClause { MutatorFunction.FunctionName.Value: var mutator } && mutator.Equals("modify", StringComparison.OrdinalIgnoreCase))
-            throw ExpressionTranslator.Untranslatable(set, "the xml modify() method (PostgreSQL's xml type has no update functions: build the new document instead)", DiagnosticCodes.XmlModify);
+        if (set is FunctionCallSetClause { MutatorFunction: { FunctionName.Value: var mutator } call } && mutator.Equals("modify", StringComparison.OrdinalIgnoreCase))
+            return XmlModify(set, call, target, c);
         if (set is not AssignmentSetClause a || a.Column is null)
             throw ExpressionTranslator.Untranslatable(set, "this SET clause");
         if (a.Variable is not null)
             throw ExpressionTranslator.Untranslatable(set, "SET @v = column = value", DiagnosticCodes.QuirkyUpdate);
-        string column = a.Column.MultiPartIdentifier.Identifiers[^1].Value;
+        string column = ExpressionTranslator.ColumnName(a.Column);
         var type = target.Relation.Column(column)?.Type;
         PgExpr value = Assigned(a.NewValue, type, c);
         string? op = a.AssignmentKind switch
@@ -540,7 +550,30 @@ public sealed partial class QueryTranslator
             _ => throw ExpressionTranslator.Untranslatable(set, "this compound assignment"),
         };
         string mapped = Column(target, column);
-        return new PgAssignment(mapped, op is null ? value : new PgBinary(op, new PgColumnRef(mapped), value));
+        // The target's own column is qualified: the source of a MERGE or an UPDATE … FROM may have one of that name.
+        string qualifier = target.Alias is { } alias ? _names.Alias(alias) : target.Name.Name;
+        return new PgAssignment(mapped, op is null ? value : new PgBinary(op, new PgColumnRef(mapped, qualifier), value));
+    }
+
+    /// <summary>
+    /// <c>SET col.modify('…')</c>: the column becomes the rebuilt document. The document is read as
+    /// the target's column (qualified, as the UPDATE's FROM may have a column of the same name).
+    /// </summary>
+    private PgAssignment XmlModify(SetClause set, FunctionCall call, DmlTarget target, ExpressionContext c)
+    {
+        if (call.CallTarget is not MultiPartIdentifierCallTarget { MultiPartIdentifier.Identifiers: [.., var last] })
+            throw ExpressionTranslator.Untranslatable(set, "xml modify() on something other than a column", DiagnosticCodes.XmlModify);
+        string column = last.Value;
+        if (target.Relation.Column(column)?.Type is { Name: not "xml" })
+            throw ExpressionTranslator.Untranslatable(set, $"modify() on {column}, which is not xml", DiagnosticCodes.XmlModify);
+        var document = new ColumnReferenceExpression { MultiPartIdentifier = new MultiPartIdentifier() };
+        IEnumerable<string> qualifier = target.Alias is { } alias ? [alias] : target.Source is { } source ? [source.Schema, source.Name] : [];
+        foreach (string part in qualifier.Append(column))
+            document.MultiPartIdentifier.Identifiers.Add(new Identifier { Value = part });
+        string? collection = target.Source is { } table
+            ? _model.Table(table)?.Columns.FirstOrDefault(col => col.Name.Equals(column, StringComparison.OrdinalIgnoreCase))?.Features?.XmlSchemaCollection
+            : null;
+        return new PgAssignment(Column(target, column), _x.XmlModify(set, call.Parameters, document, collection, c));
     }
 
     private PgStatement Delete(DeleteStatement statement, ExpressionContext c)
@@ -771,7 +804,7 @@ public sealed partial class QueryTranslator
 
     private PgMergeAction MergeInsert(InsertMergeAction ins, DmlTarget target, ExpressionContext c)
     {
-        var columns = ins.Columns.Count > 0 ? ins.Columns.Select(col => col.MultiPartIdentifier.Identifiers[^1].Value).ToList() : InsertableColumns(target);
+        var columns = ins.Columns.Count > 0 ? ins.Columns.Select(ExpressionTranslator.ColumnName).ToList() : InsertableColumns(target);
         if (ins.Source is ValuesInsertSource { IsDefaultValues: true })
             return new PgMergeInsert(columns.Select(col => Column(target, col)).ToList(), null);
         var row = ((ValuesInsertSource)ins.Source).RowValues.Single().ColumnValues;

@@ -1,0 +1,26 @@
+using System.Data;
+using Dapper;
+using Microsoft.Data.SqlClient;
+
+class Items
+{
+    public int Add(SqlConnection connection, DataTable items, DataTable ids)
+    {
+        connection.Execute("dbo.AddItems", new { Items = items.AsTableValuedParameter("dbo.ItemList") }, commandType: CommandType.StoredProcedure);
+        connection.Execute("dbo.AddItems", new { Items = items }, commandType: CommandType.StoredProcedure);
+
+        var more = new DataTable();
+        var parameters = new DynamicParameters();
+        parameters.Add("Items", more.AsTableValuedParameter());
+        connection.Execute("dbo.AddItems", parameters, commandType: CommandType.StoredProcedure);
+
+        var other = new DynamicParameters(new { Ids = ids });
+        var count = connection.QuerySingle<int>("SELECT COUNT(*) FROM dbo.ItemsFor(@Ids)", param: new { Ids = ids.AsTableValuedParameter() });
+
+        connection.Execute("dbo.AddItems", new { items }, commandType: CommandType.StoredProcedure);
+        connection.Execute("dbo.AddItems", new { Items = SqlMapper.AsTableValuedParameter(items, "dbo.ItemList") }, commandType: CommandType.StoredProcedure);
+        connection.Execute("dbo.AddItems", new { Items = Dapper.SqlMapper.AsTableValuedParameter(items) }, commandType: CommandType.StoredProcedure);
+        connection.Execute("dbo.AddItems", new { Name = "not a table" }, commandType: CommandType.StoredProcedure);
+        return count;
+    }
+}

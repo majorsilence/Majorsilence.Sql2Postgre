@@ -1,0 +1,259 @@
+// Added by sql2pg code: SqlDataRecord and SqlMetaData for table-valued parameters on PostgreSQL.
+// The converter renamed SqlDataRecord to PostgresDataRecord and SqlMetaData to PostgresMetaData:
+// the same constructors and setters, so the code that builds the rows of a table-valued
+// parameter (IEnumerable<SqlDataRecord>, one record filled again for each row) stays as it was.
+// PostgresTableValue.From writes the rows as the text of the converted routine's composite array.
+// Differences from SqlClient:
+// - An empty sequence is an empty table (SqlClient refuses it).
+// - A value is not checked against its column's type when it is set.
+// - SqlMetaData's other members (InferFromValue, Adjust, collation options) do not exist.
+#nullable enable
+using System;
+using System.Data;
+using System.Data.SqlTypes;
+using NpgsqlTypes;
+
+/// <summary>A column of a <see cref="PostgresDataRecord"/>: its name and type.</summary>
+public sealed class PostgresMetaData
+{
+    public PostgresMetaData(string name, NpgsqlDbType dbType) : this(name, dbType, 0, 0, 0) { }
+
+    public PostgresMetaData(string name, NpgsqlDbType dbType, long maxLength) : this(name, dbType, maxLength, 0, 0) { }
+
+    public PostgresMetaData(string name, NpgsqlDbType dbType, byte precision, byte scale) : this(name, dbType, 0, precision, scale) { }
+
+    private PostgresMetaData(string name, NpgsqlDbType dbType, long maxLength, byte precision, byte scale)
+    {
+        Name = name ?? throw new ArgumentNullException(nameof(name));
+        NpgsqlDbType = dbType;
+        MaxLength = maxLength;
+        Precision = precision;
+        Scale = scale;
+    }
+
+    public string Name { get; }
+
+    public NpgsqlDbType NpgsqlDbType { get; }
+
+    public long MaxLength { get; }
+
+    public byte Precision { get; }
+
+    public byte Scale { get; }
+
+    internal Type ClrType => NpgsqlDbType switch
+    {
+        NpgsqlDbType.Smallint => typeof(short),
+        NpgsqlDbType.Integer => typeof(int),
+        NpgsqlDbType.Bigint => typeof(long),
+        NpgsqlDbType.Boolean => typeof(bool),
+        NpgsqlDbType.Numeric or NpgsqlDbType.Money => typeof(decimal),
+        NpgsqlDbType.Double => typeof(double),
+        NpgsqlDbType.Real => typeof(float),
+        NpgsqlDbType.Text or NpgsqlDbType.Varchar or NpgsqlDbType.Char or NpgsqlDbType.Xml => typeof(string),
+        NpgsqlDbType.Bytea => typeof(byte[]),
+        NpgsqlDbType.Date or NpgsqlDbType.Timestamp or NpgsqlDbType.TimestampTz => typeof(DateTime),
+        NpgsqlDbType.Time => typeof(TimeSpan),
+        NpgsqlDbType.Uuid => typeof(Guid),
+        _ => typeof(object),
+    };
+}
+
+/// <summary>A row of a table-valued parameter, filled with the Set… methods; columns not set are NULL.</summary>
+public sealed class PostgresDataRecord : IDataRecord
+{
+    private readonly PostgresMetaData[] _columns;
+    private readonly object[] _values;
+
+    public PostgresDataRecord(params PostgresMetaData[] metaData)
+    {
+        _columns = metaData ?? throw new ArgumentNullException(nameof(metaData));
+        _values = new object[metaData.Length];
+        Array.Fill(_values, DBNull.Value);
+    }
+
+    public int FieldCount => _columns.Length;
+
+    public object this[int i] => _values[i];
+
+    public object this[string name] => _values[GetOrdinal(name)];
+
+    public string GetName(int i) => _columns[i].Name;
+
+    public string GetDataTypeName(int i) => _columns[i].NpgsqlDbType.ToString();
+
+    public Type GetFieldType(int i) => _columns[i].ClrType;
+
+    public int GetOrdinal(string name)
+    {
+        for (int i = 0; i < _columns.Length; i++)
+            if (string.Equals(_columns[i].Name, name, StringComparison.Ordinal))
+                return i;
+        for (int i = 0; i < _columns.Length; i++)
+            if (string.Equals(_columns[i].Name, name, StringComparison.OrdinalIgnoreCase))
+                return i;
+        throw new IndexOutOfRangeException(name);
+    }
+
+    public object GetValue(int i) => _values[i];
+
+    public int GetValues(object[] values)
+    {
+        int count = Math.Min(values.Length, _values.Length);
+        Array.Copy(_values, values, count);
+        return count;
+    }
+
+    public bool IsDBNull(int i) => _values[i] is DBNull;
+
+    public bool GetBoolean(int i) => Convert.ToBoolean(_values[i]);
+
+    public byte GetByte(int i) => Convert.ToByte(_values[i]);
+
+    public char GetChar(int i) => _values[i] is char c ? c : Convert.ToString(_values[i])![0];
+
+    public DateTime GetDateTime(int i) => Convert.ToDateTime(_values[i]);
+
+    public decimal GetDecimal(int i) => Convert.ToDecimal(_values[i]);
+
+    public double GetDouble(int i) => Convert.ToDouble(_values[i]);
+
+    public float GetFloat(int i) => Convert.ToSingle(_values[i]);
+
+    public Guid GetGuid(int i) => _values[i] is Guid g ? g : Guid.Parse(Convert.ToString(_values[i])!);
+
+    public short GetInt16(int i) => Convert.ToInt16(_values[i]);
+
+    public int GetInt32(int i) => Convert.ToInt32(_values[i]);
+
+    public long GetInt64(int i) => Convert.ToInt64(_values[i]);
+
+    public string GetString(int i) => Convert.ToString(_values[i]) ?? "";
+
+    public IDataReader GetData(int i) => throw new NotSupportedException();
+
+    public long GetBytes(int i, long fieldOffset, byte[]? buffer, int bufferOffset, int length)
+    {
+        var bytes = (byte[])_values[i];
+        if (buffer is null)
+            return bytes.Length;
+        int count = (int)Math.Max(0, Math.Min(length, bytes.Length - fieldOffset));
+        Array.Copy(bytes, fieldOffset, buffer, bufferOffset, count);
+        return count;
+    }
+
+    public long GetChars(int i, long fieldOffset, char[]? buffer, int bufferOffset, int length)
+    {
+        string text = GetString(i);
+        if (buffer is null)
+            return text.Length;
+        int count = (int)Math.Max(0, Math.Min(length, text.Length - fieldOffset));
+        text.CopyTo((int)fieldOffset, buffer, bufferOffset, count);
+        return count;
+    }
+
+    // ---- setters, as SqlDataRecord has them ----
+
+    public void SetValue(int i, object? value) => _values[i] = value ?? DBNull.Value;
+
+    /// <summary>Sets the first columns from the values; returns how many were set.</summary>
+    public int SetValues(params object?[] values)
+    {
+        int count = Math.Min(values.Length, _values.Length);
+        for (int i = 0; i < count; i++)
+            SetValue(i, values[i]);
+        return count;
+    }
+
+    public void SetDBNull(int i) => _values[i] = DBNull.Value;
+
+    public void SetBoolean(int i, bool value) => _values[i] = value;
+
+    public void SetByte(int i, byte value) => _values[i] = value;
+
+    public void SetChar(int i, char value) => _values[i] = value;
+
+    public void SetDateTime(int i, DateTime value) => _values[i] = value;
+
+    public void SetDateTimeOffset(int i, DateTimeOffset value) => _values[i] = value;
+
+    public void SetDecimal(int i, decimal value) => _values[i] = value;
+
+    public void SetDouble(int i, double value) => _values[i] = value;
+
+    public void SetFloat(int i, float value) => _values[i] = value;
+
+    public void SetGuid(int i, Guid value) => _values[i] = value;
+
+    public void SetInt16(int i, short value) => _values[i] = value;
+
+    public void SetInt32(int i, int value) => _values[i] = value;
+
+    public void SetInt64(int i, long value) => _values[i] = value;
+
+    public void SetString(int i, string value) => _values[i] = value ?? (object)DBNull.Value;
+
+    public void SetTimeSpan(int i, TimeSpan value) => _values[i] = value;
+
+    public void SetBytes(int i, long fieldOffset, byte[] buffer, int bufferOffset, int length)
+    {
+        var bytes = _values[i] as byte[] ?? [];
+        if (bytes.Length < fieldOffset + length)
+            Array.Resize(ref bytes, (int)fieldOffset + length);
+        Array.Copy(buffer, bufferOffset, bytes, fieldOffset, length);
+        _values[i] = bytes;
+    }
+
+    public void SetChars(int i, long fieldOffset, char[] buffer, int bufferOffset, int length)
+    {
+        var chars = (_values[i] as string ?? "").ToCharArray();
+        if (chars.Length < fieldOffset + length)
+            Array.Resize(ref chars, (int)fieldOffset + length);
+        Array.Copy(buffer, bufferOffset, chars, fieldOffset, length);
+        _values[i] = new string(chars);
+    }
+
+    public void SetSqlBinary(int i, SqlBinary value) => SetSql(i, value);
+
+    public void SetSqlBoolean(int i, SqlBoolean value) => SetSql(i, value);
+
+    public void SetSqlByte(int i, SqlByte value) => SetSql(i, value);
+
+    public void SetSqlBytes(int i, SqlBytes value) => SetSql(i, value);
+
+    public void SetSqlChars(int i, SqlChars value) => SetSql(i, value);
+
+    public void SetSqlDateTime(int i, SqlDateTime value) => SetSql(i, value);
+
+    public void SetSqlDecimal(int i, SqlDecimal value) => SetSql(i, value);
+
+    public void SetSqlDouble(int i, SqlDouble value) => SetSql(i, value);
+
+    public void SetSqlGuid(int i, SqlGuid value) => SetSql(i, value);
+
+    public void SetSqlInt16(int i, SqlInt16 value) => SetSql(i, value);
+
+    public void SetSqlInt32(int i, SqlInt32 value) => SetSql(i, value);
+
+    public void SetSqlInt64(int i, SqlInt64 value) => SetSql(i, value);
+
+    public void SetSqlMoney(int i, SqlMoney value) => SetSql(i, value);
+
+    public void SetSqlSingle(int i, SqlSingle value) => SetSql(i, value);
+
+    public void SetSqlString(int i, SqlString value) => SetSql(i, value);
+
+    public void SetSqlXml(int i, SqlXml value) => SetSql(i, value);
+
+    /// <summary>A SqlTypes value as its plain value, its Null as NULL.</summary>
+    private void SetSql(int i, INullable value)
+    {
+        if (value.IsNull)
+        {
+            _values[i] = DBNull.Value;
+            return;
+        }
+        object? plain = value.GetType().GetProperty("Value")!.GetValue(value);
+        _values[i] = plain is char[] chars ? new string(chars) : plain ?? DBNull.Value;
+    }
+}
