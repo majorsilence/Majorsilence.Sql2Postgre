@@ -229,7 +229,7 @@ public sealed partial class ProceduralTranslator
 
     private static BooleanExpression ParseBoolean(string tsql, BodyState st)
     {
-        var parser = new TSql160Parser(initialQuotedIdentifiers: true);
+        var parser = new TSql170Parser(initialQuotedIdentifiers: true);
         var e = parser.ParseBooleanExpression(new StringReader(tsql), out var errors);
         return errors.Count == 0 && e is not null
             ? e

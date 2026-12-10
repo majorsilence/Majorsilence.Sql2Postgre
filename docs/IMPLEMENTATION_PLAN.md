@@ -2261,6 +2261,57 @@ a cycle returns to it.
 - Tests: golden files; both-engines runs on a graph with cycles, ties, a self-loop and an
   unreachable node, of each pattern form and aggregate; corpus scans on 15–19.
 
+#### WP 4.37 — SQL Server 2025 as a source (L)
+
+The maintainer chose it (2026-12-10). SQL Server 2025 adds the `json` and `vector` types and new
+built-ins; the converter parsed with the 2022 grammar, read neither type from the catalog and was
+tested on 2022 only. Sources: the T-SQL reference ("What's new in SQL Server 2025" and each
+function's page) and the 2025 engine itself (`mcr.microsoft.com/mssql/server:2025-latest`).
+
+- **The parser** is `TSql170Parser` everywhere (it was `TSql160Parser`); the 2022 output does not
+  change (every golden file and the corpus). New node kinds reach the translator, so each is
+  translated or reported, never passed through:
+  - `CURRENT_DATE` → `current_date` (the switch made it `current_user`: the default arm of the
+    parameterless calls). An unknown parameterless kind is reported, not defaulted.
+  - `TOP … WITH APPROXIMATE` → the exact `LIMIT`, which SQL Server could also return.
+  - `ORDER BY ALL` does not parse in ScriptDom 180 and is not in SQL Server 2025's list.
+- **Types:**
+  - `json` → `jsonb`, in columns, variables, parameters, `CAST`/`CONVERT` and function results
+    (S2P1199 today); `json` values written as text.
+  - `vector(n)` keeps its dimension (the DDL path loses it today); `vector(n, float16)` →
+    pgvector's `halfvec(n)`. Without the `vector` extension both stay `real[]` (S2P1107).
+  - The catalog reader reads both types (`sys.columns` vector dimensions and base type on 2025);
+    the data copier copies them (JSON text into `jsonb`; vectors through their JSON array text).
+  - `CREATE JSON INDEX` → a GIN index on the column (`jsonb_path_ops`) where its paths allow, else
+    reported. Vector indexes and `VECTOR_SEARCH` are preview features in 2025: reported.
+- **Built-ins**, each translated to core PostgreSQL or pgvector (15–19), or a `mssql_compat` helper,
+  after its behaviour is probed on 2025:
+  - `||` and `||=` (string concatenation) → `||` with SQL Server's NULL and type rules;
+  - `SUBSTRING` without a length; `UNISTR` → `unistr` (PostgreSQL 14+) with SQL Server's escapes;
+    `PRODUCT` (an aggregate); `BASE64_ENCODE` / `BASE64_DECODE` (`encode`/`decode` without
+    PostgreSQL's line breaks, and the URL-safe form);
+  - `REGEXP_LIKE`, `REGEXP_REPLACE`, `REGEXP_SUBSTR`, `REGEXP_INSTR`, `REGEXP_COUNT`,
+    `REGEXP_MATCHES`, `REGEXP_SPLIT_TO_TABLE` → PostgreSQL's functions of those names (15+),
+    with the arguments and flags mapped. SQL Server's patterns are RE2; a literal pattern that
+    uses only syntax both read alike translates, any other pattern translates with a new Warning
+    that the dialects differ;
+  - `JSON_OBJECTAGG`, `JSON_ARRAYAGG`, `JSON_CONTAINS`, `JSON_QUERY … WITH ARRAY WRAPPER`, and
+    2022's `JSON_OBJECT` and `JSON_ARRAY` (still S2P3001), with `NULL ON NULL` / `ABSENT ON NULL`;
+  - `VECTOR_NORM`, `VECTOR_NORMALIZE`, `VECTORPROPERTY` (pgvector; S2P3009 without it);
+  - `EDIT_DISTANCE`, `EDIT_DISTANCE_SIMILARITY`, `JARO_WINKLER_DISTANCE`,
+    `JARO_WINKLER_SIMILARITY`: helpers if 2025 runs them without preview features, else reported;
+  - `AI_GENERATE_EMBEDDINGS`, `AI_GENERATE_CHUNKS` and external models: reported (a new Error
+    code): they call a model endpoint PostgreSQL has no counterpart for.
+- Tests: golden files; both-engines runs against a second SQL Server container on 2025
+  (`Engines.SqlServer2025Async`; 2022 stays the default source) for the types, the copy and each
+  built-in; the corpus scan on 15–19 unchanged.
+
+#### WP A.17 — SqlClient's json and vector types in application code (S)
+
+`GetSqlJson` and `GetSqlVector` (S2P8007), and `SqlDbType.Json` / `SqlDbType.Vector` parameters,
+follow WP 4.37: the values are read as Npgsql reads `jsonb` (a string) and pgvector's `vector`
+through `PostgresSqlTypes`. Tests: golden files; a C#/VB program run on 2025 and on PostgreSQL.
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

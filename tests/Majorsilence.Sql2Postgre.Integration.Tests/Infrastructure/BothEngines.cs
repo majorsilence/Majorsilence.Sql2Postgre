@@ -111,7 +111,7 @@ public static class BothEngines
     /// <summary>Whether the script's last statement is a SELECT with an ORDER BY of its own.</summary>
     public static bool HasTopLevelOrderBy(string tsql)
     {
-        var fragment = new TSql160Parser(initialQuotedIdentifiers: true).Parse(new StringReader(tsql), out var errors);
+        var fragment = new TSql170Parser(initialQuotedIdentifiers: true).Parse(new StringReader(tsql), out var errors);
         if (errors.Count > 0 || fragment is not TSqlScript script)
             return false;
         var last = script.Batches.LastOrDefault()?.Statements.LastOrDefault();

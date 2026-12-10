@@ -69,7 +69,7 @@ public sealed partial class SemanticModel
             _modules[m.Name] = m;
             if (string.IsNullOrWhiteSpace(m.Definition))
                 continue;
-            var fragment = new TSql160Parser(initialQuotedIdentifiers: true).Parse(new StringReader(m.Definition), out var errors);
+            var fragment = new TSql170Parser(initialQuotedIdentifiers: true).Parse(new StringReader(m.Definition), out var errors);
             if (errors.Count > 0 || fragment is not TSqlScript script || script.Batches.SelectMany(b => b.Statements).FirstOrDefault() is not { } statement)
             {
                 _diagnostics.Add(new Diagnostic(DiagnosticCodes.ParseError, Severity.Error, m.Name,
@@ -129,7 +129,7 @@ public sealed partial class SemanticModel
             statement.Accept(finder);
             foreach (var (e, at) in Sql.DynamicSqlText.DynamicExecutes(body.Statements))
                 if (Sql.DynamicSqlText.Constant(e, at) is { } sql
-                    && new TSql160Parser(initialQuotedIdentifiers: true).Parse(new StringReader(sql), out var dynamicErrors) is TSqlScript dynamic
+                    && new TSql170Parser(initialQuotedIdentifiers: true).Parse(new StringReader(sql), out var dynamicErrors) is TSqlScript dynamic
                     && dynamicErrors.Count == 0)
                     dynamic.Accept(finder);
             foreach (var index in finder.Indexes)
@@ -323,8 +323,12 @@ public sealed partial class SemanticModel
         IIfCall i => Results([i.ThenExpression, i.ElseExpression], scope, contextSchema),
         CoalesceExpression c => Results(c.Expressions, scope, contextSchema),
         NullIfExpression n => TypeOf(n.FirstExpression, scope, contextSchema),
-        ParameterlessCall p => p.ParameterlessCallType == ParameterlessCallType.CurrentTimestamp
-            ? new SqlServerType("datetime") : new SqlServerType("nvarchar", 128),
+        ParameterlessCall p => p.ParameterlessCallType switch
+        {
+            ParameterlessCallType.CurrentTimestamp => new SqlServerType("datetime"),
+            ParameterlessCallType.CurrentDate => new SqlServerType("date"),
+            _ => new SqlServerType("nvarchar", 128),
+        },
         FunctionCall f => Function(f, scope, contextSchema),
         AtTimeZoneCall => new SqlServerType("datetimeoffset", Scale: 7),
         LeftFunctionCall l => TypeRules.BuiltinReturnType("LEFT", l.Parameters.Select(x => TypeOf(x, scope, contextSchema)).ToList()),
@@ -456,7 +460,7 @@ public sealed partial class SemanticModel
     /// <summary>A data type written as text (an xml <c>value()</c> method's second argument).</summary>
     public static DataTypeReference? ParseDataType(string text)
     {
-        var dataType = new TSql160Parser(initialQuotedIdentifiers: true).ParseScalarDataType(new StringReader(text), out var errors);
+        var dataType = new TSql170Parser(initialQuotedIdentifiers: true).ParseScalarDataType(new StringReader(text), out var errors);
         return errors.Count == 0 ? dataType : null;
     }
 

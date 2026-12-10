@@ -37,7 +37,7 @@ public static partial class SqlServerScriptReader
         {
             foreach (var (batch, firstLine) in SplitBatches(text))
             {
-                var parser = new TSql160Parser(initialQuotedIdentifiers: true);
+                var parser = new TSql170Parser(initialQuotedIdentifiers: true);
                 var fragment = parser.Parse(new StringReader(batch), out var errors);
                 if (errors.Count > 0)
                 {

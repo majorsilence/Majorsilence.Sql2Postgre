@@ -145,7 +145,7 @@ public sealed partial class ProceduralTranslator
         if (p.Parameters[1].ParameterValue is not StringLiteral { Value: var definitions })
             throw DynamicUntranslatable(source, "whose parameter list is not a literal");
         string declare = Regex.Replace(definitions, @"\s+OUT(PUT)?\b", "", RegexOptions.IgnoreCase);
-        var parsed = new TSql160Parser(true).Parse(new StringReader("DECLARE " + declare), out var errors);
+        var parsed = new TSql170Parser(true).Parse(new StringReader("DECLARE " + declare), out var errors);
         if (errors.Count > 0 || parsed is not TSqlScript { Batches: [{ Statements: [DeclareVariableStatement d] }] })
             throw DynamicUntranslatable(source, "whose parameter list cannot be read");
         var arguments = p.Parameters.Skip(2).ToList();
@@ -169,11 +169,11 @@ public sealed partial class ProceduralTranslator
 
     private DynamicStatements TranslateDynamic(ref DynamicTemplate template, IReadOnlyList<DynamicParameter> parameters, TSqlFragment source, BodyState st)
     {
-        var fragment = new TSql160Parser(true).Parse(new StringReader(template.Sql), out var errors);
+        var fragment = new TSql170Parser(true).Parse(new StringReader(template.Sql), out var errors);
         if (errors.Count > 0 && template.NumberMarkers.Count > 0)
         {
             var numbered = template.WithNumberMarkers();
-            var retry = new TSql160Parser(true).Parse(new StringReader(numbered.Sql), out var retryErrors);
+            var retry = new TSql170Parser(true).Parse(new StringReader(numbered.Sql), out var retryErrors);
             if (retryErrors.Count == 0)
                 (template, fragment, errors) = (numbered, retry, retryErrors);
         }
@@ -390,7 +390,7 @@ public sealed partial class ProceduralTranslator
         var sql = new System.Text.StringBuilder();
         foreach (var piece in pieces)
             sql.Append(piece is StringLiteral literal ? literal.Value : DynamicSqlText.TryFold(piece, at, out var folded) && folded is not null ? folded : "[x]");
-        var fragment = new TSql160Parser(true).Parse(new StringReader(sql.ToString()), out var errors);
+        var fragment = new TSql170Parser(true).Parse(new StringReader(sql.ToString()), out var errors);
         return errors.Count == 0 && ((TSqlScript)fragment).Batches.SelectMany(b => b.Statements)
             .Any(s => s is SelectStatement { Into: null } select && IsResultSet(select));
     }

@@ -203,7 +203,7 @@ public static class DynamicSqlText
         {
             if (Constant(e, at) is not { } sql)
                 continue;
-            var fragment = new TSql160Parser(initialQuotedIdentifiers: true).Parse(new StringReader(sql), out var errors);
+            var fragment = new TSql170Parser(initialQuotedIdentifiers: true).Parse(new StringReader(sql), out var errors);
             if (errors.Count > 0 || fragment is not TSqlScript script)
                 continue;
             foreach (var s in script.Batches.SelectMany(b => b.Statements))
