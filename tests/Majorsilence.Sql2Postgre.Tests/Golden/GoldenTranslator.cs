@@ -52,7 +52,7 @@ public static class GoldenTranslator
         var model = Majorsilence.Sql2Postgre.Translation.Semantics.SemanticModel.Build(Shop.Value);
         var expressions = new Majorsilence.Sql2Postgre.Translation.Sql.ExpressionTranslator(options, names, new TypeMapper(options, names), model);
         var queries = new Majorsilence.Sql2Postgre.Translation.Sql.QueryTranslator(expressions);
-        var script = (Microsoft.SqlServer.TransactSql.ScriptDom.TSqlScript)new Microsoft.SqlServer.TransactSql.ScriptDom.TSql160Parser(true)
+        var script = (Microsoft.SqlServer.TransactSql.ScriptDom.TSqlScript)new Microsoft.SqlServer.TransactSql.ScriptDom.TSql170Parser(true)
             .Parse(new StringReader(tsql), out var errors);
         if (errors.Count > 0)
             return new GoldenResult($"-- parse error: {errors[0].Message}\n", []);

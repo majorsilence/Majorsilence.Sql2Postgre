@@ -18,7 +18,7 @@ internal sealed class Procedures(CodeConversionOptions options)
     /// <summary>The procedure a name in code (<c>dbo.GetOrders</c>, <c>[Sales].[Get Orders]</c>, <c>GetOrders</c>) calls, or null when it is not a name.</summary>
     public ProcedureTarget? Resolve(string written)
     {
-        var parsed = new TSql160Parser(true).Parse(new StringReader("EXEC " + written.Trim().TrimEnd(';')), out var errors);
+        var parsed = new TSql170Parser(true).Parse(new StringReader("EXEC " + written.Trim().TrimEnd(';')), out var errors);
         if (errors.Count > 0 || parsed is not TSqlScript { Batches: [{ Statements: [ExecuteStatement { ExecuteSpecification.ExecutableEntity: ExecutableProcedureReference { ProcedureReference.ProcedureReference.Name: { } name } }] }] })
             return null;
         if (options.Model is { } model && model.ResolveRoutine(name, null) is { } routine)

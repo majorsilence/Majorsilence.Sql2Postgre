@@ -31,7 +31,7 @@ public static class ScriptTranslator
     {
         var diagnostics = new List<Diagnostic>();
         var owner = new ObjectName("", source);
-        var fragment = new TSql160Parser(initialQuotedIdentifiers: true).Parse(new StringReader(tsql), out var errors);
+        var fragment = new TSql170Parser(initialQuotedIdentifiers: true).Parse(new StringReader(tsql), out var errors);
         if (errors.Count > 0)
             return new ScriptTranslation("", $"/* sql2pg:untranslated {DiagnosticCodes.ParseError}\n{tsql.Replace("*/", "* /")}\n*/\n",
                 errors.Select(e => new Diagnostic(DiagnosticCodes.ParseError, Severity.Error, owner, $"{source}({e.Line},{e.Column}): {e.Message}",

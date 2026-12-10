@@ -62,7 +62,7 @@ public class FunctionBothEnginesTests
 
     private static string Translate(string tsql)
     {
-        var fragment = new TSql160Parser(true).ParseExpression(new StringReader(tsql), out var errors);
+        var fragment = new TSql170Parser(true).ParseExpression(new StringReader(tsql), out var errors);
         Assert.That(errors, Is.Empty, $"'{tsql}' does not parse");
         var options = new ConversionOptions { TargetVersion = Engines.TargetVersion };
         var names = new NameMapper(options);

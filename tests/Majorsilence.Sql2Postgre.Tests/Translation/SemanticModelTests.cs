@@ -13,7 +13,7 @@ public class SemanticModelTests
 
     private static IReadOnlyList<ColumnInfo> Columns(SemanticModel model, string select, string schema = "dbo")
     {
-        var statement = (SelectStatement)((TSqlScript)new TSql160Parser(true).Parse(new StringReader(select), out var errors)).Batches[0].Statements[0];
+        var statement = (SelectStatement)((TSqlScript)new TSql170Parser(true).Parse(new StringReader(select), out var errors)).Batches[0].Statements[0];
         Assert.That(errors, Is.Empty);
         var scope = new Scope();
         model.DefineCtes(statement.WithCtesAndXmlNamespaces, scope, schema);

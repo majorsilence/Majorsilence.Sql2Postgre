@@ -66,7 +66,7 @@ public sealed class SchemaExpressionTranslator
     {
         var context = Context(table, columns, immutable);
         _called.Clear();
-        var parser = new TSql160Parser(initialQuotedIdentifiers: true);
+        var parser = new TSql170Parser(initialQuotedIdentifiers: true);
         IList<ParseError> errors;
         TSqlFragment? fragment = isPredicate
             ? parser.ParseBooleanExpression(new StringReader(tsql), out errors)
@@ -98,7 +98,7 @@ public sealed class SchemaExpressionTranslator
     /// </summary>
     public string? InferType(string tsql, ObjectName table, IReadOnlyList<Column> columns)
     {
-        var fragment = new TSql160Parser(initialQuotedIdentifiers: true).ParseExpression(new StringReader(tsql), out var errors);
+        var fragment = new TSql170Parser(initialQuotedIdentifiers: true).ParseExpression(new StringReader(tsql), out var errors);
         if (errors.Count > 0 || fragment is null)
             return null;
         var type = _translator.TypeOf(fragment, Context(table, columns, false));

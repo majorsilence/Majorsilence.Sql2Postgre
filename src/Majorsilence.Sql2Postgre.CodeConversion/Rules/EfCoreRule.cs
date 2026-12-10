@@ -311,7 +311,7 @@ public sealed class EfCoreRule : ICodeRule
     /// <summary>A SQL Server column type as the PostgreSQL type the schema converter maps it to.</summary>
     private static string? ColumnType(string type, CodeConversionOptions options)
     {
-        var parsed = new TSql160Parser(true).Parse(new StringReader($"DECLARE @x {type};"), out var errors);
+        var parsed = new TSql170Parser(true).Parse(new StringReader($"DECLARE @x {type};"), out var errors);
         if (errors.Count > 0 || parsed is not TSqlScript { Batches: [{ Statements: [DeclareVariableStatement { Declarations: [{ DataType: { } dataType }] }] }] })
             return null;
         var model = options.Model ?? DatabaseModel.Build(new SourceDatabase("", "", 160, [], [], [], [], [], []));

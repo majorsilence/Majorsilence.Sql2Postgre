@@ -91,7 +91,7 @@ public sealed class DapperContribRule : ICodeRule
 
     private static WrittenName? Table(string written)
     {
-        var parsed = new TSql160Parser(true).Parse(new StringReader($"SELECT 1 FROM {written}"), out var errors);
+        var parsed = new TSql170Parser(true).Parse(new StringReader($"SELECT 1 FROM {written}"), out var errors);
         return errors.Count == 0 && parsed is TSqlScript { Batches: [{ Statements: [SelectStatement { QueryExpression: QuerySpecification { FromClause.TableReferences: [NamedTableReference t] } }] }] }
             ? new WrittenName(t.SchemaObject)
             : null;

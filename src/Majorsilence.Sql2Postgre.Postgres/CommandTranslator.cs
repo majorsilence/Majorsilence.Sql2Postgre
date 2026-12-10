@@ -30,7 +30,7 @@ public static class CommandTranslator
     public static CommandTranslation Translate(string tsql, SemanticModel model, ConversionOptions options, string source = "command")
     {
         var owner = new ObjectName("", source);
-        var fragment = new TSql160Parser(initialQuotedIdentifiers: true).Parse(new StringReader(tsql), out var errors);
+        var fragment = new TSql170Parser(initialQuotedIdentifiers: true).Parse(new StringReader(tsql), out var errors);
         if (errors.Count > 0)
             return new CommandTranslation(tsql, errors.Select(e => new Diagnostic(DiagnosticCodes.ParseError, Severity.Error, owner,
                 $"The SQL does not parse as T-SQL ({e.Line},{e.Column}): {e.Message}", new SourceSpan(e.Line, e.Column, 0))).ToList(), []);

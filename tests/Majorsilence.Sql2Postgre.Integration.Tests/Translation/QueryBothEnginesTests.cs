@@ -61,7 +61,7 @@ public class QueryBothEnginesTests
 
     private string Translate(string tsql)
     {
-        var script = (TSqlScript)new TSql160Parser(true).Parse(new StringReader(tsql), out var errors);
+        var script = (TSqlScript)new TSql170Parser(true).Parse(new StringReader(tsql), out var errors);
         Assert.That(errors, Is.Empty, $"'{tsql}' does not parse");
         var names = new NameMapper(Options);
         var queries = new QueryTranslator(new ExpressionTranslator(Options, names, new TypeMapper(Options, names), _model));

@@ -695,7 +695,10 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
     private static PgExpr Parameterless(ParameterlessCall p) => p.ParameterlessCallType switch
     {
         ParameterlessCallType.CurrentTimestamp => new PgKeyword("localtimestamp"),
-        _ => new PgKeyword("current_user"),
+        ParameterlessCallType.CurrentDate => new PgKeyword("current_date"),
+        ParameterlessCallType.User or ParameterlessCallType.CurrentUser or ParameterlessCallType.SessionUser
+            or ParameterlessCallType.SystemUser => new PgKeyword("current_user"),
+        var kind => throw Untranslatable(p, kind.ToString()),
     };
 
     /// <summary>A call to an mssql_compat helper; with the compat schema disabled the construct is untranslatable.</summary>
