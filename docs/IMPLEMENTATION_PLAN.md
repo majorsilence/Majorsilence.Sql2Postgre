@@ -2293,8 +2293,11 @@ function's page) and the 2025 engine itself (`mcr.microsoft.com/mssql/server:202
     `BASE64_*`, the five scalar `REGEXP_*` functions (S2P3057), `JSON_OBJECT`, `JSON_ARRAY`,
     `JSON_OBJECTAGG`, `JSON_ARRAYAGG`, `JSON_QUERY … WITH ARRAY WRAPPER`, the three vector
     functions, and the four fuzzy matching functions (they run on 2025 without preview features;
-    S2P3058 for accent-insensitive collations). Left: `REGEXP_MATCHES`, `REGEXP_SPLIT_TO_TABLE`,
-    `JSON_CONTAINS`, JSON indexes, and reporting the AI functions.
+    S2P3058 for accent-insensitive collations). Then `REGEXP_MATCHES` (a compat function),
+    `REGEXP_SPLIT_TO_TABLE`, JSON indexes (GIN, S2P2029), vector indexes and `VECTOR_SEARCH`
+    reported (S2P2003, S2P3060), the AI functions and external models reported (S2P3059).
+    `JSON_CONTAINS` stays reported (S2P3001): on 2025 `JSON_CONTAINS(j, 2, '$.b')` is 0 for
+    `"b": [1, 2]` but `JSON_CONTAINS('[1,2]', 2)` is 1, and the rule behind that is not clear.
   - `||` and `||=` (string concatenation) → `||` with SQL Server's NULL and type rules;
   - `SUBSTRING` without a length; `UNISTR` → `unistr` (PostgreSQL 14+) with SQL Server's escapes;
     `PRODUCT` (an aggregate); `BASE64_ENCODE` / `BASE64_DECODE` (`encode`/`decode` without

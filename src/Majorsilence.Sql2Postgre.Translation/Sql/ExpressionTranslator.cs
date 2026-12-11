@@ -68,6 +68,7 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
             NextValueForExpression n => NextValue(n, c),
             ScalarSubquery sq when Subquery is not null => Subquery(sq.QueryExpression, c),
             UserDefinedTypePropertyAccess p when model.SpatialProperty(p, c.Scope, c.Schema) is { } property => SpatialProperty(property, p, c),
+            PrimaryExpression ai when ai.GetType().Name.StartsWith("AI", StringComparison.Ordinal) => throw AiModel(ai),
             _ => throw Untranslatable(e, "this kind of expression"),
         };
     }
@@ -747,6 +748,10 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
         c.CompatFunctions.Add(helper);
         return new PgFunctionCall($"{NameMapper.Quote(options.CompatSchemaName)}.{function}", args);
     }
+
+    /// <summary>SQL Server 2025's AI functions (AI_GENERATE_EMBEDDINGS and the rest) call a model endpoint: reported (S2P3059).</summary>
+    public static UntranslatableException AiModel(TSqlFragment call) =>
+        new(DiagnosticCodes.AiModel, $"this calls an AI model endpoint from SQL Server (an EXTERNAL MODEL), which PostgreSQL has nothing for: call the model from the application and store its result: {Text(call)}");
 
     public static string Text(TSqlFragment fragment)
     {

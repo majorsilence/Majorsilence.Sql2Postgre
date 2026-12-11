@@ -79,6 +79,53 @@ public sealed partial class ExpressionTranslator
         }
     }
 
+    /// <summary>
+    /// REGEXP_SPLIT_TO_TABLE (value, ordinal) as regexp_split_to_table WITH ORDINALITY, or
+    /// REGEXP_MATCHES as the mssql_compat helper regexp_match_rows; null for another name.
+    /// </summary>
+    public PgFromItem? RegexTableFunction(GlobalFunctionTableReference g, string alias, ExpressionContext c)
+    {
+        var a = g.Parameters;
+        string name = g.Name.Value.ToUpperInvariant();
+        if (name is not ("REGEXP_SPLIT_TO_TABLE" or "REGEXP_MATCHES"))
+            return null;
+        if (a.Count is < 2 or > 3)
+            throw Untranslatable(g, $"{name} with {a.Count} argument(s)");
+        var (pattern, flags) = RegexArguments(a[1], a.Count > 2 ? a[2] : null, c, g);
+        if (name == "REGEXP_SPLIT_TO_TABLE")
+            return new PgFunctionRef("regexp_split_to_table", [RegexText(a[0], c), pattern, flags], alias, ["value", "ordinal"]) { WithOrdinality = true };
+        if (a[1] is not StringLiteral { Value: var re })
+            throw new UntranslatableException(DiagnosticCodes.RegexDialect, $"REGEXP_MATCHES with a pattern that is not a literal (its capture groups are counted when it is translated): {Text(g)}");
+        var call = (PgFunctionCall)Compat("regexp_match_rows", [RegexText(a[0], c), pattern, flags, new PgLiteral(CaptureGroups(re).ToString(System.Globalization.CultureInfo.InvariantCulture))], c, g);
+        return new PgFunctionRef(call.Name, call.Arguments, alias, ["match_id", "start_position", "end_position", "match_value", "substring_matches"]);
+    }
+
+    /// <summary>The capturing groups of a pattern: each ( not escaped, not in brackets, and not (?…).</summary>
+    private static int CaptureGroups(string re)
+    {
+        int groups = 0;
+        bool inClass = false;
+        for (int i = 0; i < re.Length; i++)
+        {
+            char ch = re[i];
+            if (ch == '\\')
+                i++;
+            else if (inClass)
+                inClass = ch != ']';
+            else if (ch == '[')
+            {
+                inClass = true;
+                if (i + 1 < re.Length && re[i + 1] == '^')
+                    i++;
+                if (i + 1 < re.Length && re[i + 1] == ']')
+                    i++;
+            }
+            else if (ch == '(' && (i + 1 >= re.Length || re[i + 1] != '?'))
+                groups++;
+        }
+        return groups;
+    }
+
     /// <summary>The searched string as text; a case-insensitive column's nondeterministic collation (which no regular expression may use) set aside.</summary>
     private PgExpr RegexText(ScalarExpression e, ExpressionContext c)
     {

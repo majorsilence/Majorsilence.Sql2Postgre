@@ -176,6 +176,16 @@ public static partial class SqlServerScriptReader
                 case CreateFullTextIndexStatement ft:
                     AddFullTextIndex(ft);
                     break;
+                case CreateJsonIndexStatement json:
+                    AddSpecialIndex(json.OnName, json.Name.Value, [json.JsonColumn.Value], "json");
+                    break;
+                case CreateVectorIndexStatement vector:
+                    AddSpecialIndex(vector.OnName, vector.Name.Value, [vector.VectorColumn.Value], "vector");
+                    break;
+                case CreateExternalModelStatement model:
+                    Diagnostics.Add(new Diagnostic(DiagnosticCodes.AiModel, Severity.Error, null,
+                        $"The external model {model.Name.Value} is not created: it names an AI model endpoint SQL Server calls (AI_GENERATE_EMBEDDINGS), and PostgreSQL has nothing that does. Call the model from the application."));
+                    break;
                 case CreateViewStatement or CreateOrAlterViewStatement:
                     AddModule(((ViewStatementBody)statement).SchemaObjectName, ObjectKind.View, statement);
                     break;

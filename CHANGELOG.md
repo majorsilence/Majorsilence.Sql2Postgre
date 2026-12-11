@@ -21,6 +21,16 @@
   - `EDIT_DISTANCE`, `EDIT_DISTANCE_SIMILARITY`, `JARO_WINKLER_DISTANCE` and
     `JARO_WINKLER_SIMILARITY` as mssql_compat helpers; case-insensitive under a `_CI` collation,
     accent-insensitivity reported (S2P3058, Warning).
+  - `REGEXP_SPLIT_TO_TABLE` is `regexp_split_to_table … WITH ORDINALITY`; `REGEXP_MATCHES` an
+    mssql_compat function with the same five columns.
+  - `JSON_VALUE` and `JSON_QUERY` on a json column read the jsonb directly (no cast to json).
+  - Reported: the AI functions and `CREATE EXTERNAL MODEL` (S2P3059, Error), `VECTOR_SEARCH`
+    (S2P3060, Error), and `JSON_CONTAINS` (S2P3001) whose matching rules the probes did not pin
+    down.
+- **SQL Server 2025's indexes** (WP 4.37): a JSON index becomes a GIN index on the jsonb column
+  (S2P2029, Info); a vector index is not created and the message gives the pgvector hnsw index to
+  create instead (S2P2003). The catalog reader read both as ordinary indexes (JSON's column has
+  no key ordinal), and the script reader skipped them and external models without a word.
 - **SQL Server 2025's json and vector types** (WP 4.37): a `json` column, variable, parameter or
   result becomes `jsonb` (S2P1109, Info: key order, duplicate keys and spacing of the text form
   differ). `vector(n)` keeps its dimension count with pgvector (`vector(n, float16)` becomes the

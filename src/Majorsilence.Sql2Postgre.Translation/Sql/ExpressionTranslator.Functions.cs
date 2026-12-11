@@ -371,12 +371,12 @@ public sealed partial class ExpressionTranslator
             // json, not jsonb: SQL Server returns a fragment as written, and jsonb would reformat it.
             case "JSON_VALUE":
                 Arity(2);
-                return new PgBinary("#>>", new PgCast(Arg(0), "json"), PgLiteral.String(JsonPath(a[1], f)));
+                return new PgBinary("#>>", JsonDocument(a[0], c), PgLiteral.String(JsonPath(a[1], f)));
             case "JSON_QUERY" when f.WithArrayWrapper:
                 return JsonQueryWrapped(f, c);
             case "JSON_QUERY":
                 Arity(1, 2);
-                return new PgCast(a.Count == 1 ? new PgCast(Arg(0), "json") : new PgBinary("#>", new PgCast(Arg(0), "json"), PgLiteral.String(JsonPath(a[1], f))), "text");
+                return new PgCast(a.Count == 1 ? JsonDocument(a[0], c) : new PgBinary("#>", JsonDocument(a[0], c), PgLiteral.String(JsonPath(a[1], f))), "text");
             case "ISJSON" when a.Count == 2:
                 return IsJsonOfType(f, c);
             case "ISJSON":
@@ -945,6 +945,10 @@ public sealed partial class ExpressionTranslator
         }
         return (Prepared(first), Prepared(second));
     }
+
+    /// <summary>A JSON function's document: SQL Server 2025's json is already jsonb; text is read as json.</summary>
+    private PgExpr JsonDocument(ScalarExpression e, ExpressionContext c) =>
+        TypeOf(e, c)?.Name == "json" ? Scalar(e, c) : new PgCast(Scalar(e, c), "json");
 
     /// <summary>VECTOR_NORM's and VECTOR_NORMALIZE's norm: <c>norm1</c>, <c>norm2</c> or <c>norminf</c>.</summary>
     private static string NormType(FunctionCall f, ScalarExpression type) =>

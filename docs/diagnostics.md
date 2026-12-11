@@ -530,6 +530,14 @@ The catalog reader takes the period from `sys.tables` (`history_retention_period
 2017 and later); the script reader from `SYSTEM_VERSIONING = ON (…)` in `CREATE TABLE` and
 `ALTER TABLE … SET`. `INFINITE` is not reported.
 
+### S2P2029 JsonIndex (Info)
+
+A SQL Server 2025 JSON index (`CREATE JSON INDEX ix ON t (doc) [FOR ('$.a', …)]`) becomes a GIN
+index on the column, which is `jsonb` (S2P1109). GIN serves jsonb's containment and path operators
+(`@>`, `?`, `@?`); the index's paths are not kept, since GIN indexes the whole document. The
+translated `JSON_VALUE(doc, '$.a')` reads `doc #>> '{a}'`: for a lookup on one path, an
+expression index on that expression serves it better.
+
 ## S2P3xxx — expressions and built-in functions
 
 ### S2P3001 UnsupportedExpression (Error)
@@ -1157,6 +1165,21 @@ else a column's, else the database's): under a case-insensitive collation both s
 lower-cased first, so `AB` and `ab` are 0 apart in both. An accent-insensitive collation (`_AI`)
 also makes `e` and `é` the same character in SQL Server, which the helpers do not: that call gets
 this warning. (SQL Server refuses these functions under a `SQL_` collation.)
+
+### S2P3059 AiModel (Error)
+
+SQL Server 2025's AI functions (`AI_GENERATE_EMBEDDINGS`, `AI_GENERATE_CHUNKS`, and the preview
+`AI_*` functions) and `CREATE EXTERNAL MODEL` call a model endpoint from inside the database.
+PostgreSQL has nothing that does, and calling out of the server is not something a permitted
+extension provides: call the model from the application and store what it returns (in a `vector`
+column, say). The statement stays in the output as a comment.
+
+### S2P3060 VectorSearch (Error)
+
+`VECTOR_SEARCH` (a SQL Server 2025 preview feature: an approximate nearest-neighbour search on a
+vector index) is not translated. With pgvector the search is a query on the table ordered by the
+distance, `ORDER BY embedding <=> @v LIMIT n` (`<->` for the euclidean metric, `<#>` for dot),
+which an `hnsw` index makes approximate. Vector indexes are not created either (S2P2003).
 
 ## S2P4xxx — queries and DML
 

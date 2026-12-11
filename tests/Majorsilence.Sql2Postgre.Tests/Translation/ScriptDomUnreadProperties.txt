@@ -5,9 +5,17 @@
 # diagnostic code, unless it cannot change results. Lines: Type.Property  reason.
 
 # Spelling only: the value it records is read elsewhere.
+AIGenerateChunksTableReference.ChunkType  AI_GENERATE_CHUNKS is reported (S2P3059)
 BinaryLiteral.IsLargeObject  how long the literal is; its value is read
 BinaryLiteral.LiteralType  the class says the type
+CreateJsonIndexStatement.ForJsonPaths  a JSON index becomes a GIN index on the whole document (S2P2029)
 DefaultLiteral.LiteralType  the class says the type
+ExternalModelStatement.ApiFormat  external models are reported (S2P3059)
+ExternalModelStatement.Credential  external models are reported (S2P3059)
+ExternalModelStatement.LocalRuntimePath  external models are reported (S2P3059)
+ExternalModelStatement.ModelName  external models are reported (S2P3059)
+ExternalModelStatement.ModelType  external models are reported (S2P3059)
+ExternalModelStatement.ModelTypeSpecification  external models are reported (S2P3059)
 IdentifierLiteral.LiteralType  the class says the type
 IntegerLiteral.LiteralType  the class says the type
 Literal.LiteralType  the class says the type
@@ -28,6 +36,7 @@ TSqlScript.TrailingGoCount  GO separators after the last batch
 CreateIndexStatement.Translated80SyntaxTo90  the parser's note that it rewrote SQL Server 2000 syntax
 ColumnEncryptionDefinitionParameter.ParameterKind  the parameter's class says the kind (ColumnFeatureReader)
 ExecuteContext.Principal  printed in the S2P5063 message with the rest of the AS USER / LOGIN clause
+VectorSearchTableReference.ForceAnnOnly  VECTOR_SEARCH is reported (S2P3060)
 XmlNamespaces.XmlNamespacesElements  WITH XMLNAMESPACES is reported as a whole (S2P3048)
 
 # Replication: PostgreSQL has no SQL Server replication agents for these to exempt.

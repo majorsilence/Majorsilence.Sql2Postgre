@@ -117,9 +117,9 @@ public static class SqlServerCatalogReader
                     uniques.Add(new UniqueConstraint(kc.Name, KeysOf(id, kc.IndexId)));
             }
 
-            // Columnstore, xml (3) and spatial (4) index columns have no key ordinal: take them in column order.
+            // Columnstore, xml (3), spatial (4), vector (8) and json (9) index columns have no key ordinal: take them in column order.
             var tableIndexes = indexes[id].Select(i => new TableIndex(i.Name,
-                IsColumnstore(i.Type) || i.Type is 3 or 4
+                IsColumnstore(i.Type) || i.Type is 3 or 4 or 8 or 9
                     ? indexColumns[(id, i.IndexId)].OrderBy(c => c.ColumnId).Select(c => new IndexColumn(c.Name)).ToList()
                     : KeysOf(id, i.IndexId),
                 indexColumns[(id, i.IndexId)].Where(c => c.Included && !IsColumnstore(i.Type)).OrderBy(c => c.ColumnId).Select(c => c.Name).ToList(),
@@ -238,6 +238,8 @@ public static class SqlServerCatalogReader
         4 => "spatial",
         5 or 6 => "columnstore",
         7 => "hash",
+        8 => "vector",
+        9 => "json",
         _ => "rowstore",
     };
 

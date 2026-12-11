@@ -1,0 +1,12 @@
+CREATE TABLE dbo.doc (id int PRIMARY KEY, body json NOT NULL, embedding vector(3) NULL);
+GO
+CREATE JSON INDEX ix_doc_body ON dbo.doc (body) FOR ('$.a', '$.b.c');
+GO
+CREATE JSON INDEX ix_doc_all ON dbo.doc (body);
+GO
+CREATE VECTOR INDEX ix_doc_vec ON dbo.doc (embedding) WITH (METRIC = 'cosine', TYPE = 'diskann');
+GO
+CREATE EXTERNAL MODEL MyModel WITH (LOCATION = 'https://example.invalid/v1/embeddings', API_FORMAT = 'OpenAI', MODEL_TYPE = EMBEDDINGS, MODEL = 'm');
+GO
+CREATE PROCEDURE dbo.near @v vector(3) AS
+    SELECT t.id, s.distance FROM VECTOR_SEARCH(TABLE = dbo.doc AS t, COLUMN = embedding, SIMILAR_TO = @v, METRIC = 'cosine', TOP_N = 2) AS s;

@@ -548,6 +548,24 @@ public sealed partial class SemanticModel
                 scope.Bind(new Binding(ft.Alias?.Value ?? "ft", new RelationInfo(null, ObjectKind.Function,
                     [new ColumnInfo("KEY", keyType), new ColumnInfo("RANK", new SqlServerType("int"))])));
                 break;
+            case GlobalFunctionTableReference g when g.Name.Value.Equals("REGEXP_SPLIT_TO_TABLE", StringComparison.OrdinalIgnoreCase):
+            {
+                var text = g.Parameters.Count > 0 ? TypeOf(g.Parameters[0], scope, contextSchema) : null;
+                scope.Bind(new Binding(g.Alias?.Value ?? g.Name.Value, new RelationInfo(null, ObjectKind.Function,
+                    [new ColumnInfo("value", TypeRules.IsUnicode(text) ? new SqlServerType("nvarchar", -1) : new SqlServerType("varchar", -1)),
+                     new ColumnInfo("ordinal", new SqlServerType("bigint"))])));
+                break;
+            }
+            case GlobalFunctionTableReference g when g.Name.Value.Equals("REGEXP_MATCHES", StringComparison.OrdinalIgnoreCase):
+            {
+                var text = g.Parameters.Count > 0 ? TypeOf(g.Parameters[0], scope, contextSchema) : null;
+                scope.Bind(new Binding(g.Alias?.Value ?? g.Name.Value, new RelationInfo(null, ObjectKind.Function,
+                    [new ColumnInfo("match_id", new SqlServerType("bigint")), new ColumnInfo("start_position", new SqlServerType("int")),
+                     new ColumnInfo("end_position", new SqlServerType("int")),
+                     new ColumnInfo("match_value", TypeRules.IsUnicode(text) ? new SqlServerType("nvarchar", -1) : new SqlServerType("varchar", -1)),
+                     new ColumnInfo("substring_matches", new SqlServerType("json"))])));
+                break;
+            }
             case GlobalFunctionTableReference g:
                 // STRING_SPLIT and GENERATE_SERIES return one column, value.
                 SqlServerType? valueType = g.Name.Value.Equals("STRING_SPLIT", StringComparison.OrdinalIgnoreCase)

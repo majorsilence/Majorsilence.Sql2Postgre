@@ -31,6 +31,8 @@ public class SqlServer2025BothEnginesTests
             (3, '[1, 2, {"a": null}]', '[-1, 2.5, 3]', N'array'),
             (4, NULL, NULL, N'empty');
         GO
+        CREATE JSON INDEX IX_Doc_Body ON dbo.Doc (Body) FOR ('$.name', '$.stock.kg');
+        GO
         CREATE PROCEDURE dbo.Put @id int, @body json, @v vector(3), @title nvarchar(40) AS
         BEGIN
             DECLARE @copy json = @body;
@@ -102,6 +104,13 @@ public class SqlServer2025BothEnginesTests
     }
 
     [Test]
+    public void TheJsonIndexIsAGinIndex()
+    {
+        var index = _db.Tables.Single(t => t.Name.Name == "Doc").Indexes.Single(i => i.Name == "IX_Doc_Body");
+        Assert.That((index.Type, index.Keys.Single().Name), Is.EqualTo(("json", "Body")));
+    }
+
+    [Test]
     public void TheCatalogReadsBothTypes()
     {
         var columns = _db.Tables.Single(t => t.Name.Name == "Doc").Columns.ToDictionary(c => c.Name, c => c.Type.ToString());
@@ -128,14 +137,21 @@ public class SqlServer2025BothEnginesTests
     // regular expressions
     [TestCase("SELECT REGEXP_COUNT('a1b22c333', '[0-9]') AS n, REGEXP_COUNT('a1b22c333', '[0-9]', 4) AS from4, REGEXP_SUBSTR('a1b22c333', '[0-9]+') AS first, REGEXP_SUBSTR('a1b22c333', '[0-9]+', 1, 2) AS second, REGEXP_SUBSTR('abc', 'z') AS none")]
     [TestCase("SELECT REGEXP_INSTR('a1b22c333', '[0-9]+', 1, 2) AS at, REGEXP_INSTR('a1b22c333', '[0-9]+', 1, 2, 1) AS after, REGEXP_INSTR('abc', 'z') AS none, REGEXP_SUBSTR('key=val', '(\\w+)=(\\w+)', 1, 1, '', 2) AS grp")]
-    [TestCase("SELECT REGEXP_REPLACE('a1b2c3', '[0-9]', 'X') AS all_, REGEXP_REPLACE('a1b2c3', '[0-9]', '&') AS amp, REGEXP_REPLACE('a1b2c3', '([0-9])', '<\\1\\0>') AS refs, REGEXP_REPLACE('a1b2c3', '[0-9]', 'X', 3) AS from3, REGEXP_REPLACE('a1b2c3', '[0-9]', 'X', 1, 2) AS second, REGEXP_REPLACE('abc', 'x*', '-') AS empty")]
+    [TestCase("SELECT REGEXP_REPLACE('a1b2c3', '[0-9]', 'X') AS all_, REGEXP_REPLACE('a1b2c3', '[0-9]', '&') AS amp, REGEXP_REPLACE('a1b2c3', '([0-9])', '<\\1\\0>') AS refs, REGEXP_REPLACE('a1b2c3', '[0-9]', 'X', 1, 1) AS first, REGEXP_REPLACE('abc', 'x*', '-') AS empty")]
     [TestCase("SELECT REGEXP_REPLACE('the cat scattered', '\\bcat\\b', 'dog') AS word, REGEXP_REPLACE('Hello', 'h', 'J', 1, 0, 'i') AS ci, REGEXP_COUNT('a' + CHAR(10) + 'b', 'a.b') AS dot, REGEXP_COUNT('a' + CHAR(10) + 'b', 'a.b', 1, 's') AS dotall, REGEXP_COUNT('a' + CHAR(10) + 'b', '[^x]') AS negated")]
     [TestCase("SELECT Id FROM dbo.Doc WHERE REGEXP_LIKE(Title, '^[a-p]') AND NOT REGEXP_LIKE(Title, 'R', 'c') ORDER BY Id")]
     [TestCase("SELECT CASE WHEN REGEXP_LIKE('a' + CHAR(10) + 'b', '^b$', 'm') THEN 1 ELSE 0 END AS m, CASE WHEN REGEXP_LIKE('a' + CHAR(10) + 'b', '^b$') THEN 1 ELSE 0 END AS plain, CASE WHEN REGEXP_LIKE('ABC', '(?i)abc') THEN 1 ELSE 0 END AS inline, CASE WHEN REGEXP_LIKE('x9', '[[:alpha:]][[:digit:]]\\z') THEN 1 ELSE 0 END AS posix")]
+    [TestCase("SELECT value, ordinal FROM REGEXP_SPLIT_TO_TABLE('a,b,,c', ',') AS t ORDER BY ordinal")]
+    [TestCase("SELECT value, ordinal FROM REGEXP_SPLIT_TO_TABLE(',a,', ',') AS t ORDER BY ordinal")]
+    [TestCase("SELECT value, ordinal FROM REGEXP_SPLIT_TO_TABLE('abc', '') AS t ORDER BY ordinal")]
+    [TestCase("SELECT * FROM REGEXP_MATCHES('a1b22', '([a-z])([0-9]+)') AS m ORDER BY match_id")]
+    [TestCase("SELECT * FROM REGEXP_MATCHES('a1b22', '[0-9]+') AS m ORDER BY match_id")]
+    [TestCase("SELECT * FROM REGEXP_MATCHES('ab', '(x)?b') AS m ORDER BY match_id")]
+    [TestCase("SELECT d.Id, m.match_id, m.match_value FROM dbo.Doc AS d CROSS APPLY REGEXP_MATCHES(d.Title, '[aeiou]', 'i') AS m ORDER BY d.Id, m.match_id")]
     // JSON constructors
     [TestCase("SELECT JSON_OBJECT('a': 1, 'b': NULL, 'c': N'x', 'd': CAST(1.50 AS decimal(5, 2))) AS keeps_null, JSON_OBJECT('a': 1, 'b': NULL ABSENT ON NULL) AS absent, JSON_OBJECT() AS empty_object, JSON_ARRAY(1, NULL, 'x') AS absent_default, JSON_ARRAY(1, NULL NULL ON NULL) AS keeps, JSON_ARRAY() AS empty_array")]
     [TestCase("SELECT JSON_OBJECT('inner': JSON_OBJECT('x': 1), 'arr': JSON_ARRAY(1, 2), 'q': JSON_QUERY('{\"y\":[1,2]}', '$.y')) AS nested, JSON_QUERY('{\"a\":[{\"b\":1},{\"b\":2}]}', '$.a[*].b' WITH ARRAY WRAPPER) AS wrapped")]
-    [TestCase("SELECT g, JSON_OBJECTAGG(k : v) AS obj, JSON_OBJECTAGG(k : v ABSENT ON NULL) AS obj_absent, JSON_ARRAYAGG(v ORDER BY k DESC) AS arr, JSON_ARRAYAGG(v NULL ON NULL) AS arr_nulls FROM (VALUES (1, 'a', 1), (1, 'b', NULL), (2, 'c', 3)) AS t (g, k, v) GROUP BY g ORDER BY g")]
+    [TestCase("SELECT g, JSON_OBJECTAGG(k : v) AS obj, JSON_OBJECTAGG(k : v ABSENT ON NULL) AS obj_absent, JSON_ARRAYAGG(v ORDER BY k DESC) AS arr, JSON_ARRAYAGG(v ORDER BY k DESC NULL ON NULL) AS arr_nulls FROM (VALUES (1, 'a', 1), (1, 'b', NULL), (2, 'c', 3)) AS t (g, k, v) GROUP BY g ORDER BY g")]
     [TestCase("SELECT JSON_ARRAYAGG(Title ORDER BY Id) AS titles, JSON_OBJECTAGG(Title : Id) AS ids FROM dbo.Doc")]
     // fuzzy matching (SQL Server refuses SQL_ collations, the test server's default)
     [TestCase("SELECT EDIT_DISTANCE(N'kitten' COLLATE Latin1_General_CS_AS, N'sitting') AS k, EDIT_DISTANCE(N'ab' COLLATE Latin1_General_CS_AS, N'ba') AS swap, EDIT_DISTANCE(N'ca' COLLATE Latin1_General_CS_AS, N'abc') AS osa, EDIT_DISTANCE(N'' COLLATE Latin1_General_CS_AS, N'abc') AS empty, EDIT_DISTANCE(N'AB' COLLATE Latin1_General_CS_AS, N'ab') AS cs, EDIT_DISTANCE(N'AB' COLLATE Latin1_General_CI_AS, N'ab') AS ci")]
@@ -157,6 +173,23 @@ public class SqlServer2025BothEnginesTests
             for (int col = 0; col < expected.Rows[r].Count; col++)
                 Assert.That(Same(actual.Rows[r][col], expected.Rows[r][col]), Is.True,
                     $"row {r}, column {expected.Columns[col]}: PostgreSQL {actual.Rows[r][col]}, SQL Server {expected.Rows[r][col]}\n{translation.Sql}");
+    }
+
+    /// <summary>REGEXP_REPLACE with a start or an occurrence other than all or the first: PostgreSQL 16's regexp_replace, reported before 16.</summary>
+    [Test]
+    public async Task RegexpReplaceFromAPositionOrOneOccurrence()
+    {
+        const string tsql = "SELECT REGEXP_REPLACE('a1b2c3', '[0-9]', 'X', 3) AS from3, REGEXP_REPLACE('a1b2c3', '[0-9]', 'X', 1, 2) AS second, REGEXP_REPLACE('a1b2c3', '[0-9]', 'X', 2, 1) AS first_from2";
+        var translation = ScriptTranslator.Translate(tsql, _model, Options);
+        if (Engines.TargetVersion < 16)
+        {
+            Assert.That(translation.Diagnostics.Select(d => d.Code), Does.Contain(DiagnosticCodes.RegexDialect), translation.Sql);
+            return;
+        }
+        Assert.That(translation.Diagnostics.Where(d => d.Severity == Severity.Error), Is.Empty, translation.Sql);
+        var expected = await BothEngines.RunSqlServerAsync(tsql, connectionString: _source.ConnectionString);
+        var actual = await BothEngines.RunPostgresAsync(translation.Sql, connectionString: _target.ConnectionString);
+        Assert.That(actual.Rows, Is.EqualTo(expected.Rows), translation.Sql);
     }
 
     /// <summary>The same value, the same JSON document, or two numbers within 1e-6 relative.</summary>

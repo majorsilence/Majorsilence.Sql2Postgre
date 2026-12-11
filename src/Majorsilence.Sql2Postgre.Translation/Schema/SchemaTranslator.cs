@@ -731,8 +731,20 @@ public sealed partial class SchemaTranslator
             {
                 "rowstore" => null,
                 "spatial" when _options.AllowsExtension(PermittedExtensions.PostGis) => "gist",
+                "json" => "gin",
                 _ => "unsupported",
             };
+            if (ix.Type == "vector")
+            {
+                string metricHint = _options.AllowsExtension(PermittedExtensions.Vector)
+                    ? $"pgvector's nearest is an hnsw index (CREATE INDEX … USING hnsw ({string.Join(", ", ix.Keys.Select(k => k.Name))} vector_cosine_ops), or vector_l2_ops / vector_ip_ops for the euclidean and dot metrics)"
+                    : "pgvector, which is disabled, has hnsw indexes";
+                yield return new TranslatedObject(source, ObjectKind.Index, $"{table.Schema}.{ix.Name}", Phase.Indexes, [],
+                    [new Diagnostic(DiagnosticCodes.IndexTypeUnsupported, Severity.Warning, t.Name,
+                        $"vector index {ix.Name} on {t.Name} (a SQL Server 2025 preview feature) is not created: {metricHint}; create it by hand with the metric VECTOR_SEARCH used.")], [t.Name])
+                { Skipped = true };
+                continue;
+            }
             if (method == "unsupported")
             {
                 yield return new TranslatedObject(source, ObjectKind.Index, $"{table.Schema}.{ix.Name}", Phase.Indexes, [],
@@ -754,6 +766,9 @@ public sealed partial class SchemaTranslator
             var extensions = new List<string>();
             if (method == "gist")
                 extensions.Add(PermittedExtensions.PostGis);
+            if (ix.Type == "json")
+                diagnostics.Add(new Diagnostic(DiagnosticCodes.JsonIndex, Severity.Info, t.Name,
+                    $"JSON index {ix.Name} on {t.Name} becomes a GIN index on the jsonb column, which serves jsonb's containment and path operators (@>, ?, @?); its paths are not kept. The translated JSON_VALUE reads a path with #>>: index that expression for a lookup on one path."));
             if (ix.IsClustered)
                 diagnostics.Add(new Diagnostic(DiagnosticCodes.ClusteredIgnored, Severity.Info, t.Name,
                     $"{ix.Name} is the clustered index of {t.Name}; PostgreSQL does not keep rows in index order (CLUSTER can reorder them once)."));

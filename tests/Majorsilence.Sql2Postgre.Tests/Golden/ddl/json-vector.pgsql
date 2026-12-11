@@ -29,7 +29,7 @@ BEGIN
     v_j := put.body;
     INSERT INTO public.doc (id, body, embedding)
     VALUES (put.id, v_j, put.v);
-    RETURN QUERY SELECT CAST(CAST(body AS json) #>> '{a}' AS varchar) AS a, CAST(CAST(body AS text) AS text) AS txt, CAST(embedding <=> put.v AS double precision) AS d
+    RETURN QUERY SELECT CAST(body #>> '{a}' AS varchar) AS a, CAST(CAST(body AS text) AS text) AS txt, CAST(embedding <=> put.v AS double precision) AS d
         FROM public.doc
         WHERE id = put.id;
 END;

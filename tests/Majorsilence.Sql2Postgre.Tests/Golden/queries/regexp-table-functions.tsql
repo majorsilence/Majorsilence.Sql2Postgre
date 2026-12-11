@@ -1,0 +1,5 @@
+SELECT value, ordinal FROM REGEXP_SPLIT_TO_TABLE('a,b,,c', ',') AS t;
+GO
+SELECT * FROM REGEXP_MATCHES('a1b22', '([a-z])([0-9]+)') AS m;
+GO
+SELECT c.name, m.match_value FROM shop.customer AS c CROSS APPLY REGEXP_MATCHES(c.email, '[a-z]+', 'i') AS m;

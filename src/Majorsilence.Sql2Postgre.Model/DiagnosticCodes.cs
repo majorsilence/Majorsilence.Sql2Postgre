@@ -164,6 +164,9 @@ public static class DiagnosticCodes
     /// <summary>A temporal table's HISTORY_RETENTION_PERIOD: PostgreSQL keeps the history rows.</summary>
     public const string HistoryRetention = "S2P2028";
 
+    /// <summary>A SQL Server 2025 JSON index becomes a GIN index on the jsonb column (WP 4.37).</summary>
+    public const string JsonIndex = "S2P2029";
+
     /// <summary>An expression uses T-SQL the translator does not handle yet; it is kept as a comment.</summary>
     public const string UnsupportedExpression = "S2P3001";
 
@@ -295,6 +298,12 @@ public static class DiagnosticCodes
 
     /// <summary>EDIT_DISTANCE or JARO_WINKLER under an accent-insensitive collation: PostgreSQL's helper tells accents apart (WP 4.37).</summary>
     public const string FuzzyMatchAccents = "S2P3058";
+
+    /// <summary>SQL Server 2025's AI functions and external models call a model endpoint; PostgreSQL has nothing that does (WP 4.37).</summary>
+    public const string AiModel = "S2P3059";
+
+    /// <summary>VECTOR_SEARCH (a SQL Server 2025 preview feature) is not translated: ORDER BY the distance with LIMIT is the PostgreSQL form (WP 4.37).</summary>
+    public const string VectorSearch = "S2P3060";
 
     /// <summary>TOP … PERCENT counts the rows first: the query runs twice.</summary>
     public const string TopPercent = "S2P4001";

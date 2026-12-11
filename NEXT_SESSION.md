@@ -1,7 +1,7 @@
 # Handoff: start here
 
 Instructions for a new session. Point it at this file ("read NEXT_SESSION.md and carry on") or
-paste it. Written 2026-12-10, after the 0.1.0 release.
+paste it. Written 2026-12-11, during WP 4.37 (SQL Server 2025 as a source).
 
 ## State
 
@@ -10,13 +10,12 @@ paste it. Written 2026-12-10, after the 0.1.0 release.
 - **0.1.0 is released** (2026-12-09): tag `v0.1.0`, a published GitHub release, and all eight
   packages with symbols on nuget.org (`dotnet tool install -g Majorsilence.Sql2Postgre.Cli`).
   `main` is now 0.1.1 (`Directory.Build.props`); see "Making a release".
-- **Nothing is in flight.** The working tree is clean and everything is pushed to `main`.
-- **Nothing in the plan is open.** `docs/IMPLEMENTATION_PLAN.md` WPs 4.1–4.36 and A.1–A.16 are all
-  done.
-- **Your job:** the suggested list of 2026-12-07 (WPs 4.34, 4.35 and A.16) is finished, and the
-  maintainer chose graph paths from what was left (WP 4.36, 2026-12-08). What is left under "What
-  could come next" is niche: ask the maintainer what they want before starting any of it. A new WP
-  goes into the plan first.
+- **In flight: WP 4.37, SQL Server 2025 as a source** (the maintainer chose it, 2026-12-10), then
+  **WP A.17** (SqlClient's json and vector types in application code), both in the plan. WP 4.37's
+  parser switch, types, catalog reader, data copy, built-ins and indexes are pushed; what is left
+  is in the plan's WP 4.37 section (only `JSON_CONTAINS` is still reported for want of clear
+  rules). Finish it when CI and the corpus scan are green on 15–19, then do A.17.
+- WPs 4.1–4.36 and A.1–A.16 are done.
 
 ## Read first
 
@@ -148,6 +147,14 @@ CI on `main` for the 0.1.0 release and the commit after it (2026-12-09), on net1
   log in the job output: the next step is a separate container for each backup or a larger
   `MSSQL_MEMORY_LIMIT_MB`.
 - `MigratesWithPgAudit` read timeouts under load (below).
+- *"[ValidFrom] must be updated when simulating data loads"* (once, on 17, a job that started at
+  23:59:53 UTC): every DataLoadSimulation test failed in setup. See BACKLOG's notes for the
+  suspected cause (the translated `UPDATE(ValidFrom)` compares values).
+
+**SQL Server 2025 tests.** `SqlServer2025BothEnginesTests` runs against a second SQL Server
+container on `mssql/server:2025-latest` (`Engines.SqlServer2025Async`, 2 GB) and a PostgreSQL
+with pgvector built from `Infrastructure/postgres-pgvector` (`Engines.PgVectorAsync`); 2022
+stays the default source everywhere else.
 
 ## What could come next
 

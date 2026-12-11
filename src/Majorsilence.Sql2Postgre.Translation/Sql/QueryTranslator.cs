@@ -281,10 +281,24 @@ public sealed partial class QueryTranslator
                     + $"on {(predict.DataSource is not null ? ExpressionTranslator.Text(predict.DataSource) : "the rows given")} inside SQL Server{(predict.RunTime is not null ? $" ({ExpressionTranslator.Text(predict.RunTime)} runtime)" : "")}, "
                     + $"returning {predict.SchemaDeclarationItems.Count} column(s); PostgreSQL has no model scoring: score the rows in the application, or with an extension the maintainer approves)",
                     DiagnosticCodes.PredictUnsupported);
+            case AIGenerateChunksTableReference chunks:
+                throw ExpressionTranslator.AiModel(chunks);
+            case VectorSearchTableReference search:
+                throw new UntranslatableException(DiagnosticCodes.VectorSearch,
+                    $"VECTOR_SEARCH (a SQL Server 2025 preview feature, an approximate search on a vector index) is not translated: with pgvector, select from {ExpressionTranslator.Text(search.Table)} "
+                    + $"ORDER BY {ExpressionTranslator.Text(search.Column)} {VectorOperator(search.Metric?.Value)} {ExpressionTranslator.Text(search.SimilarTo)} LIMIT {ExpressionTranslator.Text(search.TopN)} is the exact search, and an hnsw index makes it approximate: {ExpressionTranslator.Text(search)}");
             default:
                 throw ExpressionTranslator.Untranslatable(r, "this FROM item");
         }
     }
+
+    /// <summary>pgvector's distance operator for a SQL Server metric: &lt;=&gt; cosine, &lt;-&gt; euclidean, &lt;#&gt; dot.</summary>
+    private static string VectorOperator(string? metric) => metric?.ToLowerInvariant() switch
+    {
+        "euclidean" => "<->",
+        "dot" => "<#>",
+        _ => "<=>",
+    };
 
     private static PgFromItem Lateral(PgFromItem item) => item switch
     {
@@ -447,6 +461,7 @@ public sealed partial class QueryTranslator
                     ExpressionTranslator.RegexEscaped(g.Parameters[1], args[1]), PgLiteral.String("i")], alias, ["value"]),
             "STRING_SPLIT" when g.Parameters.Count == 2 => new PgFunctionRef("string_to_table", [_x.Text(g.Parameters[0], c), args[1]], alias, ["value"]),
             "GENERATE_SERIES" => new PgFunctionRef("generate_series", args, alias, ["value"]),
+            "REGEXP_SPLIT_TO_TABLE" or "REGEXP_MATCHES" => _x.RegexTableFunction(g, alias, c)!,
             _ => throw ExpressionTranslator.Untranslatable(g, $"the table function {g.Name.Value}"),
         };
     }
