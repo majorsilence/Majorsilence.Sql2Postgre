@@ -12,6 +12,10 @@
 ' - GetSqlValue picks the type from the PostgreSQL column: a converted tinyint (smallint) gives
 '   SqlInt16, a converted money (numeric(19,4)) SqlDecimal; timestamp(3) and timestamp(0), the
 '   converted datetime and smalldatetime, give SqlDateTime, other timestamps DateTime.
+' - SqlJson and SqlVector(Of T) (Microsoft.Data.SqlTypes) became PostgresSqlJson and
+'   PostgresSqlVector(Of T), below, with the same members. A json column is jsonb in PostgreSQL,
+'   whose text has its own spacing and key order. A vector is written as a real[] (pgvector converts
+'   it on INSERT and UPDATE); Npgsql cannot read a vector column without a pgvector type plugin.
 Option Strict On
 Imports System
 Imports System.Data
@@ -20,6 +24,7 @@ Imports System.Data.SqlTypes
 Imports System.Globalization
 Imports System.IO
 Imports System.Runtime.CompilerServices
+Imports System.Text.Json
 Imports System.Xml
 
 Public Module PostgresSqlTypes
@@ -103,6 +108,11 @@ Public Module PostgresSqlTypes
         Return If(record.IsDBNull(i), SqlXml.Null, XmlValue(record.GetString(i)))
     End Function
 
+    <Extension>
+    Public Function GetSqlJson(record As IDataRecord, i As Integer) As PostgresSqlJson
+        Return If(record.IsDBNull(i), PostgresSqlJson.Null, New PostgresSqlJson(record.GetString(i)))
+    End Function
+
     ''' <summary>The column's value as a SqlTypes value, or as the plain value where SqlClient gives one (date, time, timestamptz).</summary>
     <Extension>
     Public Function GetSqlValue(record As IDataRecord, i As Integer) As Object
@@ -111,6 +121,7 @@ Public Module PostgresSqlTypes
         Dim isNull As Boolean = record.IsDBNull(i)
         If type Is GetType(String) Then
             If name = "xml" Then Return If(isNull, SqlXml.Null, XmlValue(record.GetString(i)))
+            If name = "jsonb" OrElse name = "json" Then Return record.GetSqlJson(i)
             Return record.GetSqlString(i)
         End If
         If type Is GetType(Char) Then Return If(isNull, SqlString.Null, New SqlString(record.GetValue(i).ToString()))
@@ -178,6 +189,9 @@ Public Module PostgresSqlTypes
         If TypeOf x Is SqlBytes Then Return DirectCast(x, SqlBytes).Value
         If TypeOf x Is SqlChars Then Return New String(DirectCast(x, SqlChars).Value)
         If TypeOf x Is SqlXml Then Return DirectCast(x, SqlXml).Value
+        ' Npgsql writes a JsonDocument as jsonb, and a Single() as real[], which pgvector assigns to a vector.
+        If TypeOf x Is PostgresSqlJson Then Return JsonDocument.Parse(DirectCast(x, PostgresSqlJson).Value)
+        If TypeOf x Is IPostgresSqlVector Then Return DirectCast(x, IPostgresSqlVector).Values()
         Return x
     End Function
 
@@ -242,3 +256,116 @@ Public Module PostgresSqlTypes
         Return New SqlXml(XmlReader.Create(New StringReader(text), New XmlReaderSettings With {.ConformanceLevel = ConformanceLevel.Fragment}))
     End Function
 End Module
+
+''' <summary>SqlClient's SqlJson: a JSON document's text, or Nothing.</summary>
+Public NotInheritable Class PostgresSqlJson
+    Implements INullable
+
+    Private ReadOnly _value As String
+
+    ''' <summary>A null JSON value.</summary>
+    Public Sub New()
+    End Sub
+
+    ''' <summary>A JSON document's text, checked by parsing it (JsonException when it is not JSON); Nothing is a null value.</summary>
+    Public Sub New(json As String)
+        If json IsNot Nothing Then
+            Using JsonDocument.Parse(json)
+            End Using
+        End If
+        _value = json
+    End Sub
+
+    ''' <summary>The document's text; Nothing is a null value.</summary>
+    Public Sub New(document As JsonDocument)
+        If document IsNot Nothing Then _value = document.RootElement.GetRawText()
+    End Sub
+
+    Public Shared ReadOnly Property Null As PostgresSqlJson
+        Get
+            Return New PostgresSqlJson()
+        End Get
+    End Property
+
+    Public ReadOnly Property IsNull As Boolean Implements INullable.IsNull
+        Get
+            Return _value Is Nothing
+        End Get
+    End Property
+
+    ''' <summary>The JSON text (SqlNullValueException for a null value).</summary>
+    Public ReadOnly Property Value As String
+        Get
+            If _value Is Nothing Then Throw New SqlNullValueException()
+            Return _value
+        End Get
+    End Property
+
+    Public Overrides Function ToString() As String
+        Return _value
+    End Function
+End Class
+
+''' <summary>A PostgresSqlVector of any element type, for PostgresSqlTypes.Value.</summary>
+Public Interface IPostgresSqlVector
+    Inherits INullable
+
+    ''' <summary>The elements as an array (Nothing for a null vector).</summary>
+    Function Values() As Array
+End Interface
+
+''' <summary>SqlClient's SqlVector(Of T): a vector's elements, or a null vector of a given length.</summary>
+Public NotInheritable Class PostgresSqlVector(Of T As Structure)
+    Implements IPostgresSqlVector
+
+    Private ReadOnly _isNull As Boolean
+    Private ReadOnly _length As Integer
+    Private ReadOnly _memory As ReadOnlyMemory(Of T)
+
+    Public Sub New(memory As ReadOnlyMemory(Of T))
+        _memory = memory
+        _length = memory.Length
+    End Sub
+
+    Private Sub New(length As Integer, isNull As Boolean)
+        _isNull = isNull
+        _length = length
+    End Sub
+
+    ''' <summary>A null vector of the given length (SQL Server needs the length even for NULL).</summary>
+    Public Shared Function CreateNull(length As Integer) As PostgresSqlVector(Of T)
+        If length < 0 Then Throw New ArgumentOutOfRangeException(NameOf(length))
+        Return New PostgresSqlVector(Of T)(length, True)
+    End Function
+
+    ''' <summary>As SqlVector(Of T).Null: no instance.</summary>
+    Public Shared ReadOnly Property Null As PostgresSqlVector(Of T)
+        Get
+            Return Nothing
+        End Get
+    End Property
+
+    Public ReadOnly Property IsNull As Boolean Implements INullable.IsNull
+        Get
+            Return _isNull
+        End Get
+    End Property
+
+    Public ReadOnly Property Length As Integer
+        Get
+            Return _length
+        End Get
+    End Property
+
+    ''' <summary>The elements (empty for a null vector).</summary>
+    Public ReadOnly Property Memory As ReadOnlyMemory(Of T)
+        Get
+            Return _memory
+        End Get
+    End Property
+
+    Private Function Values() As Array Implements IPostgresSqlVector.Values
+        If _isNull Then Return Nothing
+        Return _memory.ToArray()
+    End Function
+End Class

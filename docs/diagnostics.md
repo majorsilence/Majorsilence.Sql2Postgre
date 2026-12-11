@@ -2239,8 +2239,20 @@ to the project (C# or VB):
   `SqlInt32`, `string` → `SqlString`, `DateTime` → `SqlDateTime` where it fits), a NULL typed from the
   parameter's `DbType`. A converted `money` gives `SqlDecimal` (SqlClient: `SqlMoney`), a `tinyint`
   `SqlInt16`.
-- **Error:** getters of newer SqlClient types (`GetSqlJson`, `GetSqlVector`), which have no
-  counterpart, and `SqlValue` read through `?.` or in a `With` block.
+- **Warning:** SqlClient's own SqlTypes, `SqlJson` and `SqlVector<T>` (`Microsoft.Data.SqlTypes`),
+  become `PostgresSqlJson` and `PostgresSqlVector<T>`, classes of the same shape in the same file
+  (their constructors, `Null`, `IsNull`, `Value`, `CreateNull`, `Length`, `Memory`), and
+  `GetSqlJson` is served like the other getters (`GetSqlValue` gives a `PostgresSqlJson` for a
+  `jsonb` column). What differs:
+  - a json column is `jsonb` (S2P1109), so `Value` has PostgreSQL's spacing and key order;
+  - `SqlDbType.Vector` (or `SqlDbTypeExtensions.Vector`) becomes `NpgsqlDbType.Array |
+    NpgsqlDbType.Real`, and a vector value is sent as a `real[]`: pgvector assigns it to a vector
+    column on `INSERT` and `UPDATE`, but does not compare it with a vector, so a parameter used in a
+    distance needs `CAST(@p AS vector(n))` in the SQL.
+- **Error:** getters of newer SqlClient types with no counterpart: `GetSqlVector`, since Npgsql reads
+  a pgvector column only through a type plugin (select it as `CAST(col AS real[])` and read
+  `GetFieldValue<float[]>`, or register a pgvector plugin with Npgsql); also `SqlValue` read through
+  `?.` or in a `With` block.
 
 ### S2P8008 SqlClientOnly (Error)
 

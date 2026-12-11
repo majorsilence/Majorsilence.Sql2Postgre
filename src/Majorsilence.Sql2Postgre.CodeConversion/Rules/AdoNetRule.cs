@@ -111,6 +111,20 @@ public sealed class AdoNetRule : ICodeRule
                         + "with the same members over Npgsql's binary COPY. Unlike SqlBulkCopy, COPY checks constraints and fires triggers whatever the options say, "
                         + "and writes NULL as NULL where SqlBulkCopy without KeepNulls writes the column's default.");
             }
+            else if (AdoNetMap.SqlTypesTypes.TryGetValue(name, out var sqlType))
+            {
+                C.Edit(identifier, sqlType, $"{name} → {sqlType}");
+                SqlTypesRenamed = true;
+                if (!_sqlTypesTypesReported)
+                {
+                    _sqlTypesTypesReported = true;
+                    C.Helpers.Add(CodeHelpers.SqlTypes);
+                    C.Report(DiagnosticCodes.SqlTypes, Severity.Warning, identifier,
+                        $"SqlJson and SqlVector become PostgresSqlJson and PostgresSqlVector, classes the converter adds to the project ({CodeHelpers.FileName(CodeHelpers.SqlTypes, C.Language.Name)}) "
+                        + "with the same members. A json column is jsonb, whose text has its own spacing and key order; a vector parameter is sent as real[], "
+                        + "which pgvector assigns to a vector column on INSERT and UPDATE but does not compare with a vector (cast the parameter to vector in the SQL).");
+                }
+            }
             else if (AdoNetMap.RecordTypes.TryGetValue(name, out var record))
             {
                 C.Edit(identifier, record, $"{name} → {record}");
@@ -171,11 +185,14 @@ public sealed class AdoNetRule : ICodeRule
         };
 
         protected bool SqlValueSet;
+        protected bool SqlTypesRenamed;
+        private bool _sqlTypesTypesReported;
         private bool _gettersReported;
         private bool _valuesReported;
 
         /// <summary>The file uses System.Data.SqlTypes: imports or names it, calls a GetSql… getter, or sets SqlValue.</summary>
-        protected bool UsesSqlTypes => _gettersReported || SqlValueSet || C.Imports.Contains("System.Data.SqlTypes")
+        protected bool UsesSqlTypes => _gettersReported || SqlValueSet || SqlTypesRenamed
+                                        || C.Imports.Contains("System.Data.SqlTypes") || C.Imports.Contains("Microsoft.Data.SqlTypes")
                                         || C.Text.ToString().Contains("SqlTypes.", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
@@ -202,6 +219,13 @@ public sealed class AdoNetRule : ICodeRule
                         + "a SqlDecimal the value's precision and scale, not the column's; GetSqlValue picks the type from the PostgreSQL column "
                         + "(a converted tinyint gives SqlInt16, a converted money SqlDecimal).");
                 }
+                return true;
+            }
+            if (name.Equals("GetSqlVector", comparison))
+            {
+                C.Report(DiagnosticCodes.SqlTypes, Severity.Error, identifier,
+                    "GetSqlVector has no counterpart: Npgsql reads a pgvector vector column only through a type plugin. "
+                    + "Select the column as CAST(col AS real[]) and read it with GetFieldValue<float[]>, or register a pgvector type plugin with Npgsql.");
                 return true;
             }
             if (!Imported || !char.IsUpper(name[6]))
@@ -240,7 +264,12 @@ public sealed class AdoNetRule : ICodeRule
         protected void DbTypeMember(SyntaxNode access, string member)
         {
             UsesDbType = true;
-            if (AdoNetMap.DbTypes.TryGetValue(member, out var npgsql) && npgsql is not null)
+            if (member == "Vector")
+            {
+                string or = C.Language.Name == "VB" ? "Or" : "|";
+                Consume(access, $"(NpgsqlDbType.Array {or} NpgsqlDbType.Real)", "SqlDbType.Vector → real[], which pgvector assigns to a vector");
+            }
+            else if (AdoNetMap.DbTypes.TryGetValue(member, out var npgsql) && npgsql is not null)
                 Consume(access, $"NpgsqlDbType.{npgsql}", $"SqlDbType.{member} → NpgsqlDbType.{npgsql}");
             else if (member == "Structured")
                 Structured(access, StructuredSite(access));
@@ -375,8 +404,13 @@ public sealed class AdoNetRule : ICodeRule
             {
                 if (u.Alias is null && u.StaticKeyword.IsKind(CS.SyntaxKind.None) && AdoNetMap.IsServer(u.Name?.ToString()))
                 {
-                    // SqlDataRecord's namespace: PostgresDataRecord is in the project's global namespace.
-                    RemoveLine(u, "SqlClient.Server import removed");
+                    // SqlDataRecord's and SqlJson's namespaces: the converter's classes are in the project's global namespace.
+                    RemoveLine(u, $"{u.Name} import removed");
+                    continue;
+                }
+                if (Imported && u.Alias is null && u.StaticKeyword.IsKind(CS.SyntaxKind.None) && u.Name?.ToString() == AdoNetMap.DataNamespace)
+                {
+                    RemoveLine(u, "Microsoft.Data import (SqlDbTypeExtensions) removed");
                     continue;
                 }
                 if (u.Alias is not null || !u.StaticKeyword.IsKind(CS.SyntaxKind.None) || !AdoNetMap.IsSqlClient(u.Name?.ToString()))
@@ -461,10 +495,21 @@ public sealed class AdoNetRule : ICodeRule
                 if (member || initializerTarget)
                     MemberName(id.Identifier, initializerTarget
                         || id.Parent is CSS.MemberAccessExpressionSyntax { Parent: CSS.AssignmentExpressionSyntax set } target && set.Left == target);
-                else if (id.Identifier.ValueText == "SqlDbType" && id.Parent is CSS.MemberAccessExpressionSyntax dbType && dbType.Expression == id)
+                else if (id.Identifier.ValueText is "SqlDbType" or "SqlDbTypeExtensions" && id.Parent is CSS.MemberAccessExpressionSyntax dbType && dbType.Expression == id)
                     DbTypeMember(dbType, dbType.Name.Identifier.ValueText);
                 else
                     TypeName(id.Identifier);
+            }
+            // Generic names: GetSqlVector<float>(i) and SqlVector<float>.
+            foreach (var g in root.DescendantNodes().OfType<CSS.GenericNameSyntax>())
+            {
+                if (IsConsumed(g.Span) || g.Ancestors().Any(a => a is CSS.UsingDirectiveSyntax))
+                    continue;
+                bool member = g.Parent is CSS.MemberAccessExpressionSyntax ma && ma.Name == g || g.Parent is CSS.MemberBindingExpressionSyntax;
+                if (member && (Imported || C.Imports.Contains("System.Data.SqlTypes")) && SqlTypesGetter(g.Identifier))
+                    continue;
+                if (Imported && !member && !(g.Parent is CSS.QualifiedNameSyntax q && q.Right == g))
+                    TypeName(g.Identifier);
             }
             if (C.Imports.Contains("Dapper"))
                 DapperTableValuedParameters(DapperTableValues.CSharp(root));
@@ -511,7 +556,13 @@ public sealed class AdoNetRule : ICodeRule
                 {
                     if (clause.Alias is null && AdoNetMap.IsServer(clause.Name.ToString()) && statement.ImportsClauses.Count == 1)
                     {
-                        RemoveLine(statement, "SqlClient.Server import removed");
+                        RemoveLine(statement, $"{clause.Name} import removed");
+                        continue;
+                    }
+                    if (Imported && clause.Alias is null && clause.Name.ToString().Equals(AdoNetMap.DataNamespace, StringComparison.OrdinalIgnoreCase)
+                        && statement.ImportsClauses.Count == 1)
+                    {
+                        RemoveLine(statement, "Microsoft.Data import (SqlDbTypeExtensions) removed");
                         continue;
                     }
                     if (clause.Alias is not null || !AdoNetMap.IsSqlClient(clause.Name.ToString()))
@@ -596,11 +647,23 @@ public sealed class AdoNetRule : ICodeRule
                 if (member || initializerTarget)
                     MemberName(id.Identifier, initializerTarget
                         || id.Parent is VBS.MemberAccessExpressionSyntax { Parent: VBS.AssignmentStatementSyntax set } target && set.Left == target);
-                else if (id.Identifier.ValueText.Equals("SqlDbType", StringComparison.OrdinalIgnoreCase)
+                else if ((id.Identifier.ValueText.Equals("SqlDbType", StringComparison.OrdinalIgnoreCase)
+                          || id.Identifier.ValueText.Equals("SqlDbTypeExtensions", StringComparison.OrdinalIgnoreCase))
                          && id.Parent is VBS.MemberAccessExpressionSyntax dbType && dbType.Expression == id)
                     DbTypeMember(dbType, Pascal(dbType.Name.Identifier.ValueText));
                 else
                     TypeName(id.Identifier);
+            }
+            // Generic names: GetSqlVector(Of Single)(i) and SqlVector(Of Single).
+            foreach (var g in root.DescendantNodes().OfType<VBS.GenericNameSyntax>())
+            {
+                if (IsConsumed(g.Span) || g.Ancestors().Any(a => a is VBS.ImportsStatementSyntax))
+                    continue;
+                bool member = g.Parent is VBS.MemberAccessExpressionSyntax ma && ma.Name == g;
+                if (member && (Imported || C.Imports.Contains("System.Data.SqlTypes")) && SqlTypesGetter(g.Identifier))
+                    continue;
+                if (Imported && !member && !(g.Parent is VBS.QualifiedNameSyntax q && q.Right == g))
+                    TypeName(g.Identifier);
             }
             if (C.Imports.Contains("Dapper"))
                 DapperTableValuedParameters(DapperTableValues.VisualBasic(root));

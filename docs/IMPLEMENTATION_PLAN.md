@@ -2318,11 +2318,19 @@ function's page) and the 2025 engine itself (`mcr.microsoft.com/mssql/server:202
   (`Engines.SqlServer2025Async`; 2022 stays the default source) for the types, the copy and each
   built-in; the corpus scan on 15–19 unchanged.
 
-#### WP A.17 — SqlClient's json and vector types in application code (S)
+#### WP A.17 — SqlClient's json and vector types in application code (S) — done
 
 `GetSqlJson` and `GetSqlVector` (S2P8007), and `SqlDbType.Json` / `SqlDbType.Vector` parameters,
 follow WP 4.37: the values are read as Npgsql reads `jsonb` (a string) and pgvector's `vector`
 through `PostgresSqlTypes`. Tests: golden files; a C#/VB program run on 2025 and on PostgreSQL.
+
+Done: `SqlJson` and `SqlVector<T>` become `PostgresSqlJson` and `PostgresSqlVector<T>` in
+`PostgresSqlTypes`' file; `GetSqlJson` is served; vectors are sent as `real[]`. Departure:
+`GetSqlVector` stays reported. Npgsql 10 cannot read a `vector` column without a type plugin
+(`GetString`, `GetFieldValue<byte[]>`, `GetValue` and even `GetFieldType` throw; only
+`UnknownResultTypeList`, set on the command before it runs, gives the text), so serving it needs
+either a pgvector plugin package in the converted project or a converter written against Npgsql's
+experimental type API. Both are a dependency decision for the maintainer.
 
 #### Waiting for the maintainer
 

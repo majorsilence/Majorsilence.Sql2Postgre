@@ -27,6 +27,13 @@
   - Reported: the AI functions and `CREATE EXTERNAL MODEL` (S2P3059, Error), `VECTOR_SEARCH`
     (S2P3060, Error), and `JSON_CONTAINS` (S2P3001) whose matching rules the probes did not pin
     down.
+- **SqlClient's json and vector types in application code** (WP A.17): `SqlJson` and
+  `SqlVector<T>` become `PostgresSqlJson` and `PostgresSqlVector<T>`, classes of the same shape
+  that `sql2pg code` adds with `PostgresSqlTypes`; `GetSqlJson` is served like the other `GetSql…`
+  getters; `SqlDbType.Json`, `SqlDbType.Vector` and `SqlDbTypeExtensions` map to Npgsql types (a
+  vector is sent as `real[]`); the `Microsoft.Data` and `Microsoft.Data.SqlTypes` imports are
+  removed. `GetSqlVector` stays reported (S2P8007): Npgsql reads a pgvector column only through a
+  type plugin. Generic calls such as `GetSqlVector<float>(i)` were not seen by the converter before.
 - **SQL Server 2025's indexes** (WP 4.37): a JSON index becomes a GIN index on the jsonb column
   (S2P2029, Info); a vector index is not created and the message gives the pgvector hnsw index to
   create instead (S2P2003). The catalog reader read both as ordinary indexes (JSON's column has

@@ -1,0 +1,28 @@
+using System;
+using System.Data;
+using Npgsql;
+using NpgsqlTypes;
+
+public static class Documents
+{
+    public static void Save(NpgsqlConnection connection, int id, string body, float[] embedding)
+    {
+        using var insert = new NpgsqlCommand("INSERT INTO public.doc (id, body, embedding) VALUES (@Id, @Body, @Embedding)", connection);
+        insert.Parameters.AddWithValue("@Id", PostgresSqlTypes.Value(id));
+        insert.Parameters.Add(new NpgsqlParameter("@Body", NpgsqlDbType.Jsonb) { Value = PostgresSqlTypes.Value(new PostgresSqlJson(body)) });
+        insert.Parameters.Add(new NpgsqlParameter("@Embedding", (NpgsqlDbType.Array | NpgsqlDbType.Real)) { Value = PostgresSqlTypes.Value(embedding.Length == 0 ? PostgresSqlVector<float>.CreateNull(3) : new PostgresSqlVector<float>(embedding)) });
+        insert.ExecuteNonQuery();
+    }
+
+    public static string Read(NpgsqlConnection connection, int id)
+    {
+        using var select = new NpgsqlCommand("SELECT body, embedding FROM public.doc WHERE id = @Id", connection);
+        select.Parameters.Add("@Id", NpgsqlDbType.Integer).Value = PostgresSqlTypes.Value(id);
+        using NpgsqlDataReader reader = select.ExecuteReader();
+        if (!reader.Read())
+            return "";
+        PostgresSqlJson body = reader.GetSqlJson(0);
+        PostgresSqlVector<float> embedding = reader.GetSqlVector<float>(1);
+        return (body.IsNull ? "null" : body.Value) + " " + embedding.Length;
+    }
+}

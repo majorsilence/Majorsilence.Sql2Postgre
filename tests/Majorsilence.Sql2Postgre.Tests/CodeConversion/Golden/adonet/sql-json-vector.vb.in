@@ -1,0 +1,26 @@
+Imports System
+Imports System.Data
+Imports Microsoft.Data
+Imports Microsoft.Data.SqlClient
+Imports Microsoft.Data.SqlTypes
+
+Public Module Documents
+    Public Sub Save(connection As SqlConnection, id As Integer, body As String, embedding As Single())
+        Using insert As New SqlCommand("INSERT INTO dbo.Doc (Id, Body, Embedding) VALUES (@Id, @Body, @Embedding)", connection)
+            insert.Parameters.AddWithValue("@Id", id)
+            insert.Parameters.Add(New SqlParameter("@Body", SqlDbTypeExtensions.Json) With {.Value = New SqlJson(body)})
+            insert.Parameters.Add(New SqlParameter("@Embedding", SqlDbType.Vector) With {.Value = New SqlVector(Of Single)(embedding)})
+            insert.Parameters.AddWithValue("@Empty", SqlVector(Of Single).CreateNull(3))
+            insert.ExecuteNonQuery()
+        End Using
+    End Sub
+
+    Public Function Read(connection As SqlConnection, id As Integer) As String
+        Using reader As SqlDataReader = New SqlCommand("SELECT Body FROM dbo.Doc", connection).ExecuteReader()
+            If Not reader.Read() Then Return ""
+            Dim body As SqlJson = reader.GetSqlJson(0)
+            Dim embedding = reader.GetSqlVector(Of Single)(1)
+            Return If(body.IsNull, "null", body.Value)
+        End Using
+    End Function
+End Module

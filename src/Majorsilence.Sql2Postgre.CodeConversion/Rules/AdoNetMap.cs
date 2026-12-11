@@ -9,8 +9,24 @@ internal static class AdoNetMap
 
     public static bool IsSqlClient(string? ns) => ns is not null && SqlClientNamespaces.Contains(ns, StringComparer.Ordinal);
 
-    /// <summary>The namespaces of SqlDataRecord and SqlMetaData: the converter's own classes replace them (WP A.13).</summary>
-    public static readonly string[] ServerNamespaces = ["Microsoft.Data.SqlClient.Server", "Microsoft.SqlServer.Server"];
+    /// <summary>
+    /// Namespaces whose types the converter's own classes replace, so their imports go: SqlDataRecord
+    /// and SqlMetaData's (WP A.13), and SqlJson and SqlVector's (WP A.17).
+    /// </summary>
+    public static readonly string[] ServerNamespaces = ["Microsoft.Data.SqlClient.Server", "Microsoft.SqlServer.Server", "Microsoft.Data.SqlTypes"];
+
+    /// <summary>SqlDbTypeExtensions' namespace (its Json and Vector): removed from files that use SqlClient.</summary>
+    public const string DataNamespace = "Microsoft.Data";
+
+    /// <summary>
+    /// SqlClient's own SqlTypes (Microsoft.Data.SqlTypes): classes of the same shape the converter
+    /// adds to the project (<see cref="CodeHelpers.SqlTypes"/>, WP A.17).
+    /// </summary>
+    public static readonly Dictionary<string, string> SqlTypesTypes = new(StringComparer.Ordinal)
+    {
+        ["SqlJson"] = "PostgresSqlJson",
+        ["SqlVector"] = "PostgresSqlVector",
+    };
 
     public static bool IsServer(string? ns) => ns is not null && ServerNamespaces.Contains(ns, StringComparer.OrdinalIgnoreCase);
 
@@ -114,6 +130,8 @@ internal static class AdoNetMap
         ["Variant"] = "Text",
         ["Xml"] = "Xml",
         ["Json"] = "Jsonb",
+        // A vector is sent as real[], which pgvector assigns to a vector column (DbTypeMember).
+        ["Vector"] = null,
         ["Structured"] = null,
         ["Udt"] = null,
     };
@@ -139,6 +157,7 @@ internal static class AdoNetMap
     [
         "GetSqlString", "GetSqlInt16", "GetSqlInt32", "GetSqlInt64", "GetSqlByte", "GetSqlBoolean", "GetSqlDecimal", "GetSqlDouble", "GetSqlSingle",
         "GetSqlMoney", "GetSqlDateTime", "GetSqlGuid", "GetSqlBinary", "GetSqlBytes", "GetSqlChars", "GetSqlXml", "GetSqlValue", "GetSqlValues",
+        "GetSqlJson",
     ];
 
     /// <summary>The SqlException members other than Message, and why each has no direct counterpart.</summary>

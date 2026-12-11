@@ -111,8 +111,11 @@ types in full:
     reader's `GetSql…` getters stay too, served by `PostgresSqlTypes` (extension methods on any
     data reader); parameter values in a file that uses SqlTypes go through
     `PostgresSqlTypes.Value(…)`, since Npgsql writes no SqlTypes value; reading `parameter.SqlValue`
-    becomes `PostgresSqlTypes.SqlValue(parameter)`.
-- **Reported:** SqlClient-only features (S2P8008), `GetSqlJson` / `GetSqlVector`, and an
+    becomes `PostgresSqlTypes.SqlValue(parameter)`. SqlClient's `SqlJson` and `SqlVector<T>` become
+    `PostgresSqlJson` and `PostgresSqlVector<T>` in the same file, `GetSqlJson` is served, and
+    `SqlDbType.Vector` sends a `real[]` (WP A.17).
+- **Reported:** SqlClient-only features (S2P8008), `GetSqlVector` (Npgsql reads a pgvector column
+  only through a type plugin), and an
   `AsTableValuedParameter` call with no receiver (S2P8003, Error).
 
 ## SQL in code

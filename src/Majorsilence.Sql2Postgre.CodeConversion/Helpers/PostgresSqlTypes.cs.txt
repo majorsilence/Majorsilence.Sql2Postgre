@@ -12,6 +12,10 @@
 // - GetSqlValue picks the type from the PostgreSQL column: a converted tinyint (smallint) gives
 //   SqlInt16, a converted money (numeric(19,4)) SqlDecimal; timestamp(3) and timestamp(0), the
 //   converted datetime and smalldatetime, give SqlDateTime, other timestamps DateTime.
+// - SqlJson and SqlVector<T> (Microsoft.Data.SqlTypes) became PostgresSqlJson and
+//   PostgresSqlVector<T>, below, with the same members. A json column is jsonb in PostgreSQL, whose
+//   text has its own spacing and key order. A vector is written as a real[] (pgvector converts it
+//   on INSERT and UPDATE); Npgsql cannot read a vector column without a pgvector type plugin.
 #nullable enable
 using System;
 using System.Data;
@@ -20,6 +24,7 @@ using System.Data.SqlTypes;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
+using System.Text.Json;
 using System.Xml;
 
 public static class PostgresSqlTypes
@@ -40,6 +45,7 @@ public static class PostgresSqlTypes
     public static SqlBytes GetSqlBytes(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlBytes.Null : new SqlBytes((byte[])record.GetValue(i));
     public static SqlChars GetSqlChars(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlChars.Null : new SqlChars(record.GetString(i).ToCharArray());
     public static SqlXml GetSqlXml(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlXml.Null : Xml(record.GetString(i));
+    public static PostgresSqlJson GetSqlJson(this IDataRecord record, int i) => record.IsDBNull(i) ? PostgresSqlJson.Null : new PostgresSqlJson(record.GetString(i));
 
     /// <summary>The column's value as a SqlTypes value, or as the plain value where SqlClient gives one (date, time, timestamptz).</summary>
     public static object GetSqlValue(this IDataRecord record, int i)
@@ -48,7 +54,12 @@ public static class PostgresSqlTypes
         string name = record.GetDataTypeName(i);
         bool isNull = record.IsDBNull(i);
         if (type == typeof(string))
-            return name == "xml" ? isNull ? SqlXml.Null : Xml(record.GetString(i)) : record.GetSqlString(i);
+            return name switch
+            {
+                "xml" => isNull ? SqlXml.Null : Xml(record.GetString(i)),
+                "jsonb" or "json" => record.GetSqlJson(i),
+                _ => record.GetSqlString(i),
+            };
         if (type == typeof(char))
             return isNull ? SqlString.Null : new SqlString(record.GetValue(i).ToString());
         if (type == typeof(short)) return record.GetSqlInt16(i);
@@ -113,6 +124,9 @@ public static class PostgresSqlTypes
         SqlBytes x => x.Value,
         SqlChars x => new string(x.Value),
         SqlXml x => x.Value,
+        // Npgsql writes a JsonDocument as jsonb, and a float[] as real[], which pgvector assigns to a vector.
+        PostgresSqlJson x => JsonDocument.Parse(x.Value),
+        IPostgresSqlVector x => x.Values(),
         _ => value,
     };
 
@@ -161,4 +175,74 @@ public static class PostgresSqlTypes
 
     private static SqlXml Xml(string text) =>
         new SqlXml(XmlReader.Create(new StringReader(text), new XmlReaderSettings { ConformanceLevel = ConformanceLevel.Fragment }));
+}
+
+/// <summary>SqlClient's SqlJson: a JSON document's text, or null.</summary>
+public sealed class PostgresSqlJson : INullable
+{
+    private readonly string? _value;
+
+    /// <summary>A null JSON value.</summary>
+    public PostgresSqlJson() { }
+
+    /// <summary>A JSON document's text, checked by parsing it (JsonException when it is not JSON); null is a null value.</summary>
+    public PostgresSqlJson(string? json)
+    {
+        if (json is not null)
+            using (JsonDocument.Parse(json)) { }
+        _value = json;
+    }
+
+    /// <summary>The document's text; null is a null value.</summary>
+    public PostgresSqlJson(JsonDocument? document) => _value = document?.RootElement.GetRawText();
+
+    public static PostgresSqlJson Null => new();
+
+    public bool IsNull => _value is null;
+
+    /// <summary>The JSON text (SqlNullValueException for a null value).</summary>
+    public string Value => _value ?? throw new SqlNullValueException();
+
+    public override string? ToString() => _value;
+}
+
+/// <summary>A PostgresSqlVector of any element type, for PostgresSqlTypes.Value.</summary>
+public interface IPostgresSqlVector : INullable
+{
+    /// <summary>The elements as an array (null for a null vector).</summary>
+    Array? Values();
+}
+
+/// <summary>SqlClient's SqlVector&lt;T&gt;: a vector's elements, or a null vector of a given length.</summary>
+public sealed class PostgresSqlVector<T> : IPostgresSqlVector where T : unmanaged
+{
+    private readonly bool _isNull;
+
+    public PostgresSqlVector(ReadOnlyMemory<T> memory)
+    {
+        Memory = memory;
+        Length = memory.Length;
+    }
+
+    private PostgresSqlVector(int length)
+    {
+        _isNull = true;
+        Length = length;
+    }
+
+    /// <summary>A null vector of the given length (SQL Server needs the length even for NULL).</summary>
+    public static PostgresSqlVector<T> CreateNull(int length) =>
+        length < 0 ? throw new ArgumentOutOfRangeException(nameof(length)) : new PostgresSqlVector<T>(length);
+
+    /// <summary>As SqlVector&lt;T&gt;.Null: no instance.</summary>
+    public static PostgresSqlVector<T>? Null => null;
+
+    public bool IsNull => _isNull;
+
+    public int Length { get; }
+
+    /// <summary>The elements (empty for a null vector).</summary>
+    public ReadOnlyMemory<T> Memory { get; }
+
+    Array? IPostgresSqlVector.Values() => _isNull ? null : Memory.ToArray();
 }

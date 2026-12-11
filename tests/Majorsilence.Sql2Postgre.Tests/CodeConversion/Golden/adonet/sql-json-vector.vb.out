@@ -1,0 +1,25 @@
+Imports System
+Imports System.Data
+Imports Npgsql
+Imports NpgsqlTypes
+
+Public Module Documents
+    Public Sub Save(connection As NpgsqlConnection, id As Integer, body As String, embedding As Single())
+        Using insert As New NpgsqlCommand("INSERT INTO public.doc (id, body, embedding) VALUES (@Id, @Body, @Embedding)", connection)
+            insert.Parameters.AddWithValue("@Id", PostgresSqlTypes.Value(id))
+            insert.Parameters.Add(New NpgsqlParameter("@Body", NpgsqlDbType.Jsonb) With {.Value = PostgresSqlTypes.Value(New PostgresSqlJson(body))})
+            insert.Parameters.Add(New NpgsqlParameter("@Embedding", (NpgsqlDbType.Array Or NpgsqlDbType.Real)) With {.Value = PostgresSqlTypes.Value(New PostgresSqlVector(Of Single)(embedding))})
+            insert.Parameters.AddWithValue("@Empty", PostgresSqlTypes.Value(PostgresSqlVector(Of Single).CreateNull(3)))
+            insert.ExecuteNonQuery()
+        End Using
+    End Sub
+
+    Public Function Read(connection As NpgsqlConnection, id As Integer) As String
+        Using reader As NpgsqlDataReader = New NpgsqlCommand("SELECT body FROM public.doc", connection).ExecuteReader()
+            If Not reader.Read() Then Return ""
+            Dim body As PostgresSqlJson = reader.GetSqlJson(0)
+            Dim embedding = reader.GetSqlVector(Of Single)(1)
+            Return If(body.IsNull, "null", body.Value)
+        End Using
+    End Function
+End Module

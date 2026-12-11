@@ -10,10 +10,11 @@ paste it. Written 2026-12-11, during WP 4.37 (SQL Server 2025 as a source).
 - **0.1.0 is released** (2026-12-09): tag `v0.1.0`, a published GitHub release, and all eight
   packages with symbols on nuget.org (`dotnet tool install -g Majorsilence.Sql2Postgre.Cli`).
   `main` is now 0.1.1 (`Directory.Build.props`); see "Making a release".
-- **Next: WP A.17** (SqlClient's json and vector types in application code), in the plan. Note
-  that `GetSqlJson` returns `Microsoft.Data.SqlTypes.SqlJson`, a SqlClient type, not .NET's, so
-  A.9's approach (keep the call, add an extension) does not carry over as it is.
-- WPs 4.1–4.37 and A.1–A.16 are done. WP 4.37 (SQL Server 2025 as a source, chosen by the
+- **Nothing in the plan is open.** WPs 4.1–4.37 and A.1–A.17 are done.
+- **A question for the maintainer** (WP A.17): `GetSqlVector` stays reported because Npgsql reads a
+  pgvector column only through a type plugin. Serving it means adding a pgvector plugin package to
+  converted projects (registered on the data source or Npgsql's global type mapper), or writing a
+  converter against Npgsql's experimental type API. Ask before doing either. WP 4.37 (SQL Server 2025 as a source, chosen by the
   maintainer 2026-12-10) left `JSON_CONTAINS` reported: the probes did not show its rules.
 
 ## Read first
@@ -122,6 +123,7 @@ paste it. Written 2026-12-11, during WP 4.37 (SQL Server 2025 as a source).
 | A.16 | EF Core's full-text Contains and FreeText | 3b1c8e6 |
 | 4.36 | Graph paths (SHORTEST_PATH) | fc18309 |
 | 4.37 | SQL Server 2025 as a source | b025d24 |
+| A.17 | SqlClient's json and vector types in application code | (this commit) |
 
 Stages 0–3 and Stage A's WPs A.1–A.6 (the C#/VB code converter) were already done.
 
@@ -162,7 +164,7 @@ None of these is in the plan, and none stands out: say so to the maintainer rath
 work.
 
 - **Application code still reported:**
-  - `GetSqlJson` / `GetSqlVector` (S2P8007): SqlClient's newer types have no counterpart;
+  - `GetSqlVector` (S2P8007): Npgsql reads pgvector only through a plugin (see the question above);
   - `EF.Functions` full-text `Contains` and `FreeText` where no configuration can be known
     (S2P8042): without `--source` and a language, or columns that disagree;
   - EF migrations made for SQL Server (S2P8043): regenerate them rather than convert them;

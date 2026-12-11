@@ -1,0 +1,29 @@
+using System;
+using System.Data;
+using Microsoft.Data;
+using Microsoft.Data.SqlClient;
+using Microsoft.Data.SqlTypes;
+
+public static class Documents
+{
+    public static void Save(SqlConnection connection, int id, string body, float[] embedding)
+    {
+        using var insert = new SqlCommand("INSERT INTO dbo.Doc (Id, Body, Embedding) VALUES (@Id, @Body, @Embedding)", connection);
+        insert.Parameters.AddWithValue("@Id", id);
+        insert.Parameters.Add(new SqlParameter("@Body", SqlDbTypeExtensions.Json) { Value = new SqlJson(body) });
+        insert.Parameters.Add(new SqlParameter("@Embedding", SqlDbType.Vector) { Value = embedding.Length == 0 ? SqlVector<float>.CreateNull(3) : new SqlVector<float>(embedding) });
+        insert.ExecuteNonQuery();
+    }
+
+    public static string Read(SqlConnection connection, int id)
+    {
+        using var select = new SqlCommand("SELECT Body, Embedding FROM dbo.Doc WHERE Id = @Id", connection);
+        select.Parameters.Add("@Id", SqlDbType.Int).Value = id;
+        using SqlDataReader reader = select.ExecuteReader();
+        if (!reader.Read())
+            return "";
+        SqlJson body = reader.GetSqlJson(0);
+        SqlVector<float> embedding = reader.GetSqlVector<float>(1);
+        return (body.IsNull ? "null" : body.Value) + " " + embedding.Length;
+    }
+}
