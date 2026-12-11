@@ -13,7 +13,8 @@ namespace Majorsilence.Sql2Postgre.CodeConversion;
 /// <param name="Schema">The options the database was converted with.</param>
 /// <param name="Model">The source database, for rewrites that depend on the converted schema.</param>
 /// <param name="RegisterEfFunctions">Another file of the project uses PostgresEfFunctions: register it in this file's DbContexts (WP A.11).</param>
-public sealed record CodeConversionOptions(ConversionOptions Schema, DatabaseModel? Model = null, bool RegisterEfFunctions = false);
+/// <param name="AddPgvector">The project's code uses vectors: a project file gets the Pgvector package (WP A.18).</param>
+public sealed record CodeConversionOptions(ConversionOptions Schema, DatabaseModel? Model = null, bool RegisterEfFunctions = false, bool AddPgvector = false);
 
 /// <summary>One file being converted: its tree, and the edits and diagnostics the rules add.</summary>
 public sealed class CodeContext(string path, ICodeLanguage language, SyntaxTree tree, CodeConversionOptions options)
@@ -76,7 +77,7 @@ public sealed class CodeConverter(CodeConversionOptions options, IReadOnlyList<I
     public CodeFileResult ConvertFile(string relativePath, string text)
     {
         if (ProjectFiles.Is(relativePath))
-            return ProjectFiles.Convert(relativePath, text);
+            return ProjectFiles.Convert(relativePath, text, options.AddPgvector);
         if (ConfigFiles.Is(relativePath))
             return ConfigFiles.Convert(relativePath, text);
         var language = CodeLanguages.For(relativePath)

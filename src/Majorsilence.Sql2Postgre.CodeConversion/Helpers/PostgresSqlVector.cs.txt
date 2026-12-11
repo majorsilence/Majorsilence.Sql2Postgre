@@ -1,0 +1,120 @@
+// Added by sql2pg code: SqlClient's vectors with Npgsql, through pgvector's Npgsql plugin (the
+// Pgvector package, which sql2pg code added to the project file). This is the part of
+// PostgresSqlTypes (PostgresSqlTypes.cs) that needs the package.
+// - Npgsql reads and writes a pgvector vector only through the plugin. PostgresSqlTypes.UseVector()
+//   registers it on Npgsql's global type mapper, which a connection made from a connection string
+//   uses, and a module initializer calls it when this assembly loads. Npgsql keeps one data source
+//   per connection string, made when the first connection gets the string (its constructor): one
+//   made before the registration (from another assembly) never reads vectors. Code that builds
+//   its own NpgsqlDataSourceBuilder can call builder.UseVector() as well.
+// - GetSqlVector<T> reads a vector column as a PostgresSqlVector<T> (float elements). A NULL gives a
+//   null vector of Length 0: PostgreSQL does not send the column's dimension, where SqlClient gives
+//   the column's.
+// - GetSqlValue gives a PostgresSqlVector<float> for a vector column. GetValue gives pgvector's
+//   Vector, where SqlClient gives a SqlVector<float>.
+// - A PostgresSqlVector parameter value is sent as pgvector's Vector, which compares with a vector
+//   column without a cast.
+#nullable enable
+using System;
+using System.Data;
+using System.Data.Common;
+using System.Data.SqlTypes;
+using System.Runtime.CompilerServices;
+using Npgsql;
+using Pgvector;
+
+public static partial class PostgresSqlTypes
+{
+    /// <summary>
+    /// Registers pgvector's plugin with Npgsql for every data source built afterwards (each
+    /// connection string's first connection); calling it again is harmless.
+    /// </summary>
+    public static void UseVector()
+    {
+        // GlobalTypeMapper is obsolete in favour of NpgsqlDataSourceBuilder.UseVector(), which a
+        // connection made from a connection string has no way to reach.
+#pragma warning disable CS0618
+        NpgsqlConnection.GlobalTypeMapper.UseVector();
+#pragma warning restore CS0618
+    }
+
+    // Application code, not a library: the registration has to run before the first connection is made.
+#pragma warning disable CA2255
+    [ModuleInitializer]
+    internal static void RegisterVector() => UseVector();
+#pragma warning restore CA2255
+
+    /// <summary>SqlDataReader.GetSqlVector: the vector column's value (a null vector of Length 0 for NULL).</summary>
+    public static PostgresSqlVector<T> GetSqlVector<T>(this IDataRecord record, int i) where T : unmanaged
+    {
+        if (record.IsDBNull(i))
+            return PostgresSqlVector<T>.CreateNull(0);
+        Vector vector = record is DbDataReader reader ? reader.GetFieldValue<Vector>(i) : (Vector)record.GetValue(i);
+        return PostgresSqlVector<T>.From(vector);
+    }
+
+    static partial void PluginSqlValue(IDataRecord record, int i, Type type, ref object? value)
+    {
+        if (type == typeof(Vector))
+            value = record.GetSqlVector<float>(i);
+    }
+
+    static partial void PluginParameterValue(object value, ref object result)
+    {
+        if (value is IPostgresSqlVector vector)
+            result = vector.ToVector();
+    }
+}
+
+/// <summary>A PostgresSqlVector of any element type, for PostgresSqlTypes.Value.</summary>
+internal interface IPostgresSqlVector
+{
+    /// <summary>The elements as pgvector's Vector.</summary>
+    Vector ToVector();
+}
+
+/// <summary>SqlClient's SqlVector&lt;T&gt;: a vector's elements, or a null vector of a given length.</summary>
+public sealed class PostgresSqlVector<T> : INullable, IPostgresSqlVector where T : unmanaged
+{
+    private readonly bool _isNull;
+
+    public PostgresSqlVector(ReadOnlyMemory<T> memory)
+    {
+        Check();
+        Memory = memory;
+        Length = memory.Length;
+    }
+
+    private PostgresSqlVector(int length)
+    {
+        Check();
+        _isNull = true;
+        Length = length;
+    }
+
+    /// <summary>A null vector of the given length (SQL Server needs the length even for NULL).</summary>
+    public static PostgresSqlVector<T> CreateNull(int length) =>
+        length < 0 ? throw new ArgumentOutOfRangeException(nameof(length)) : new PostgresSqlVector<T>(length);
+
+    /// <summary>As SqlVector&lt;T&gt;.Null: no instance.</summary>
+    public static PostgresSqlVector<T>? Null => null;
+
+    public bool IsNull => _isNull;
+
+    public int Length { get; }
+
+    /// <summary>The elements (empty for a null vector).</summary>
+    public ReadOnlyMemory<T> Memory { get; }
+
+    /// <summary>A vector read through pgvector's plugin.</summary>
+    internal static PostgresSqlVector<T> From(Vector vector) => new((ReadOnlyMemory<T>)(object)vector.Memory);
+
+    Vector IPostgresSqlVector.ToVector() => new((ReadOnlyMemory<float>)(object)Memory);
+
+    // pgvector's vector holds float (Single) elements, as SQL Server's vector does.
+    private static void Check()
+    {
+        if (typeof(T) != typeof(float))
+            throw new NotSupportedException($"A vector's elements are float (Single), not {typeof(T).Name}.");
+    }
+}

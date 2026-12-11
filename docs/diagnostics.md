@@ -2240,19 +2240,39 @@ to the project (C# or VB):
   parameter's `DbType`. A converted `money` gives `SqlDecimal` (SqlClient: `SqlMoney`), a `tinyint`
   `SqlInt16`.
 - **Warning:** SqlClient's own SqlTypes, `SqlJson` and `SqlVector<T>` (`Microsoft.Data.SqlTypes`),
-  become `PostgresSqlJson` and `PostgresSqlVector<T>`, classes of the same shape in the same file
-  (their constructors, `Null`, `IsNull`, `Value`, `CreateNull`, `Length`, `Memory`), and
-  `GetSqlJson` is served like the other getters (`GetSqlValue` gives a `PostgresSqlJson` for a
-  `jsonb` column). What differs:
-  - a json column is `jsonb` (S2P1109), so `Value` has PostgreSQL's spacing and key order;
-  - `SqlDbType.Vector` (or `SqlDbTypeExtensions.Vector`) becomes `NpgsqlDbType.Array |
-    NpgsqlDbType.Real`, and a vector value is sent as a `real[]`: pgvector assigns it to a vector
-    column on `INSERT` and `UPDATE`, but does not compare it with a vector, so a parameter used in a
-    distance needs `CAST(@p AS vector(n))` in the SQL.
-- **Error:** getters of newer SqlClient types with no counterpart: `GetSqlVector`, since Npgsql reads
-  a pgvector column only through a type plugin (select it as `CAST(col AS real[])` and read
-  `GetFieldValue<float[]>`, or register a pgvector plugin with Npgsql); also `SqlValue` read through
-  `?.` or in a `With` block.
+  become `PostgresSqlJson` and `PostgresSqlVector<T>`, classes of the same shape (their
+  constructors, `Null`, `IsNull`, `Value`, `CreateNull`, `Length`, `Memory`), and `GetSqlJson` is
+  served like the other getters (`GetSqlValue` gives a `PostgresSqlJson` for a `jsonb` column). A
+  json column is `jsonb` (S2P1109), so `Value` has PostgreSQL's spacing and key order.
+- **Warning:** vectors (`SqlVector<T>`, `GetSqlVector`, `SqlDbType.Vector` or
+  `SqlDbTypeExtensions.Vector`), WP A.18. Npgsql reads and writes pgvector's `vector` only through a
+  type plugin, the `Pgvector` package (pgvector-dotnet, MIT, approved 2026-12-11). The file gets
+  the part of `PostgresSqlTypes` that uses it (`PostgresSqlVector.cs` / `.vb`), and `sql2pg code`
+  adds `Pgvector` 0.3.2 to the project file (S2P8044); add it by hand where the project file is not
+  converted. Then:
+  - `GetSqlVector<T>` gives a `PostgresSqlVector<T>` (float elements), and `GetSqlValue` a
+    `PostgresSqlVector<float>` for a vector column. A NULL vector has `Length` 0, where SqlClient
+    gives the column's dimension: PostgreSQL does not send it. `GetValue` gives pgvector's
+    `Vector`, where SqlClient gives a `SqlVector<float>`.
+  - A vector value is sent as pgvector's `Vector`, which compares with a vector column without a
+    cast. `SqlDbType.Vector` becomes `DbType.Object`, so Npgsql takes the type from the value (no
+    `NpgsqlDbType` writes a `Vector`): `Parameters.Add(name, SqlDbType.Vector)` becomes
+    `Parameters.Add(new NpgsqlParameter(name, DbType.Object))`, and `p.SqlDbType =
+    SqlDbType.Vector` becomes `p.DbType = DbType.Object`.
+  - The plugin is registered on Npgsql's global type mapper by `PostgresSqlTypes.UseVector()`,
+    since a connection made from a connection string has no data source builder. Npgsql 10 marks
+    the global mapper obsolete; the helper suppresses that warning. Npgsql makes one data source
+    per connection string when the first connection gets the string (its constructor, not
+    `Open`), and one made before the registration never reads vectors, so the call must come
+    first. In C# a module initializer makes it when the assembly loads. VB has no module
+    initializers: the converter calls `PostgresSqlTypes.UseVector()` before each statement in the
+    file that makes a connection (`New SqlConnection(…)`), and if a connection is made elsewhere
+    first, call it once at startup (`Sub Main`). Code that builds its own `NpgsqlDataSourceBuilder` can call
+    `builder.UseVector()`.
+- **Error:** vectors when the database is converted without the `vector` extension: its vector
+  columns are `real[]`, which the plugin does not read or write (use `GetFieldValue<float[]>` and
+  send a `float[]`, or convert with the extension). Also getters of newer SqlClient types with no
+  counterpart, and `SqlValue` read through `?.` or in a `With` block.
 
 ### S2P8008 SqlClientOnly (Error)
 
@@ -2417,16 +2437,22 @@ An EF Core migration made for SQL Server (`SqlServer:` annotations, SQL Server c
 not convert migrations: regenerate them against PostgreSQL from the converted model
 (`dotnet ef migrations add`). The database itself comes from `sql2pg migrate`.
 
-### S2P8044 PackageReplaced (Info)
+### S2P8044 PackageReplaced (Info or Warning)
 
 A package reference changed in a project file or `Directory.Packages.props`:
 
 - `Microsoft.EntityFrameworkCore.SqlServer` → `Npgsql.EntityFrameworkCore.PostgreSQL`, at the
   release for the same EF Core major (8 → 8.0.11, 9 → 9.0.4, 10 → 10.0.3);
 - the `.NetTopologySuite` plugin the same way;
-- `Microsoft.Data.SqlClient` and `System.Data.SqlClient` → `Npgsql`.
+- `Microsoft.Data.SqlClient` and `System.Data.SqlClient` → `Npgsql`;
+- `Pgvector` 0.3.2 added (WP A.18) when the project's code uses vectors (S2P8007): a
+  `PackageReference` next to the Npgsql one (without a version under central package management),
+  and a `PackageVersion` in a `Directory.Packages.props` above the project. It needs Npgsql 8.0.5
+  or later.
 
-It is a Warning when the matching version is not known (EF Core 7 and earlier): set it by hand.
+It is a Warning when the matching version is not known (EF Core 7 and earlier): set it by hand. It
+is a Warning too when a project whose code uses vectors has no Npgsql or SqlClient package to put
+`Pgvector` next to: add it by hand.
 
 ### S2P8051 DatabaseProjectSkipped (Info)
 

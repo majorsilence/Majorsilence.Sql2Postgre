@@ -120,10 +120,11 @@ public sealed class AdoNetRule : ICodeRule
                     _sqlTypesTypesReported = true;
                     C.Helpers.Add(CodeHelpers.SqlTypes);
                     C.Report(DiagnosticCodes.SqlTypes, Severity.Warning, identifier,
-                        $"SqlJson and SqlVector become PostgresSqlJson and PostgresSqlVector, classes the converter adds to the project ({CodeHelpers.FileName(CodeHelpers.SqlTypes, C.Language.Name)}) "
-                        + "with the same members. A json column is jsonb, whose text has its own spacing and key order; a vector parameter is sent as real[], "
-                        + "which pgvector assigns to a vector column on INSERT and UPDATE but does not compare with a vector (cast the parameter to vector in the SQL).");
+                        $"SqlJson and SqlVector become PostgresSqlJson and PostgresSqlVector, classes the converter adds to the project ({CodeHelpers.FileName(CodeHelpers.SqlTypes, C.Language.Name)}, "
+                        + $"and {CodeHelpers.FileName(CodeHelpers.SqlVector, C.Language.Name)} for vectors) with the same members. A json column is jsonb, whose text has its own spacing and key order.");
                 }
+                if (name == "SqlVector")
+                    Vectors(identifier);
             }
             else if (AdoNetMap.RecordTypes.TryGetValue(name, out var record))
             {
@@ -144,7 +145,9 @@ public sealed class AdoNetRule : ICodeRule
         protected void MemberName(SyntaxToken identifier, bool assigned)
         {
             string name = identifier.ValueText;
-            if (name == "SqlDbType")
+            if (name.Equals("SqlDbType", C.Language.Name == "VB" ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) && assigned && IsVectorDbType(AssignedValue(identifier)))
+                C.Edit(identifier, "DbType", "SqlParameter.SqlDbType = SqlDbType.Vector → NpgsqlParameter.DbType = DbType.Object");
+            else if (name == "SqlDbType")
             {
                 C.Edit(identifier, "NpgsqlDbType", "SqlParameter.SqlDbType → NpgsqlParameter.NpgsqlDbType");
                 UsesDbType = true;
@@ -223,9 +226,7 @@ public sealed class AdoNetRule : ICodeRule
             }
             if (name.Equals("GetSqlVector", comparison))
             {
-                C.Report(DiagnosticCodes.SqlTypes, Severity.Error, identifier,
-                    "GetSqlVector has no counterpart: Npgsql reads a pgvector vector column only through a type plugin. "
-                    + "Select the column as CAST(col AS real[]) and read it with GetFieldValue<float[]>, or register a pgvector type plugin with Npgsql.");
+                Vectors(identifier);
                 return true;
             }
             if (!Imported || !char.IsUpper(name[6]))
@@ -263,13 +264,13 @@ public sealed class AdoNetRule : ICodeRule
         /// <summary><c>SqlDbType.X</c>: the whole member access becomes <c>NpgsqlDbType.Y</c>.</summary>
         protected void DbTypeMember(SyntaxNode access, string member)
         {
-            UsesDbType = true;
             if (member == "Vector")
             {
-                string or = C.Language.Name == "VB" ? "Or" : "|";
-                Consume(access, $"(NpgsqlDbType.Array {or} NpgsqlDbType.Real)", "SqlDbType.Vector → real[], which pgvector assigns to a vector");
+                VectorDbType(access);
+                return;
             }
-            else if (AdoNetMap.DbTypes.TryGetValue(member, out var npgsql) && npgsql is not null)
+            UsesDbType = true;
+            if (AdoNetMap.DbTypes.TryGetValue(member, out var npgsql) && npgsql is not null)
                 Consume(access, $"NpgsqlDbType.{npgsql}", $"SqlDbType.{member} → NpgsqlDbType.{npgsql}");
             else if (member == "Structured")
                 Structured(access, StructuredSite(access));
@@ -278,6 +279,83 @@ public sealed class AdoNetRule : ICodeRule
                 C.Report(DiagnosticCodes.SqlClientOnly, Severity.Error, access, $"SqlDbType.{member} has no NpgsqlDbType counterpart.");
                 Consumed.Add(access.Span);
             }
+        }
+
+        /// <summary>
+        /// <c>SqlDbType.Vector</c> (WP A.18): <c>DbType.Object</c>, so Npgsql takes the type from the
+        /// value, pgvector's Vector (no NpgsqlDbType writes one). NpgsqlParameterCollection.Add takes
+        /// no DbType, so <c>Parameters.Add(name, SqlDbType.Vector)</c> adds a new NpgsqlParameter; a
+        /// <c>SqlDbType</c> property set to it becomes <c>DbType</c> (<see cref="MemberName"/>).
+        /// </summary>
+        private void VectorDbType(SyntaxNode access)
+        {
+            Vectors(access);
+            Consume(access, (C.Imports.Contains("System.Data") ? "" : "System.Data.") + "DbType.Object", "SqlDbType.Vector → DbType.Object (the type from the value, pgvector's Vector)");
+            if (ParametersAdd(access) is not var (first, last))
+                return;
+            C.Edit(new TextSpan(first.SpanStart, 0), (C.Language.Name == "VB" ? "New" : "new") + " NpgsqlParameter(", "Parameters.Add(name, SqlDbType.Vector) → Parameters.Add(new NpgsqlParameter(name, DbType.Object))");
+            C.Edit(new TextSpan(last.Span.End, 0), ")", "Parameters.Add(name, SqlDbType.Vector) → Parameters.Add(new NpgsqlParameter(name, DbType.Object))");
+        }
+
+        /// <summary>The first and last arguments of <c>x.Add(name, SqlDbType.Vector, …)</c> when the type is an argument after the first, else null.</summary>
+        private static (SyntaxNode First, SyntaxNode Last)? ParametersAdd(SyntaxNode access) => access.Parent switch
+        {
+            CSS.ArgumentSyntax { Parent: CSS.ArgumentListSyntax { Parent: CSS.InvocationExpressionSyntax { Expression: CSS.MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Add" } } } list } argument
+                when list.Arguments.IndexOf(argument) > 0 => (list.Arguments[0], list.Arguments[^1]),
+            VBS.SimpleArgumentSyntax { Parent: VBS.ArgumentListSyntax { Parent: VBS.InvocationExpressionSyntax { Expression: VBS.MemberAccessExpressionSyntax { Name.Identifier.ValueText: var name } } } list } argument
+                when name.Equals("Add", StringComparison.OrdinalIgnoreCase) && list.Arguments.IndexOf(argument) > 0 => (list.Arguments[0], list.Arguments[^1]),
+            _ => null,
+        };
+
+        /// <summary><c>SqlDbType.Vector</c> or <c>SqlDbTypeExtensions.Vector</c>, perhaps with its namespace.</summary>
+        protected bool IsVectorDbType(SyntaxNode? value) =>
+            value is not null && System.Text.RegularExpressions.Regex.IsMatch(value.ToString().Trim(), @"^(?:(?:Microsoft|System)\.Data\.)?SqlDbType(?:Extensions)?\.Vector$",
+                C.Language.Name == "VB" ? System.Text.RegularExpressions.RegexOptions.IgnoreCase : System.Text.RegularExpressions.RegexOptions.None);
+
+        /// <summary>The value a member is set to (<c>x.Name = value</c>, or in an initializer), or null.</summary>
+        private static SyntaxNode? AssignedValue(SyntaxToken identifier) => identifier.Parent switch
+        {
+            CSS.IdentifierNameSyntax { Parent: CSS.AssignmentExpressionSyntax a } id when a.Left == id => a.Right,
+            CSS.IdentifierNameSyntax { Parent: CSS.MemberAccessExpressionSyntax { Parent: CSS.AssignmentExpressionSyntax a } m } when a.Left == m => a.Right,
+            VBS.IdentifierNameSyntax { Parent: VBS.NamedFieldInitializerSyntax f } => f.Expression,
+            VBS.IdentifierNameSyntax { Parent: VBS.MemberAccessExpressionSyntax { Parent: VBS.AssignmentStatementSyntax a } m } when a.Left == m => a.Right,
+            _ => null,
+        };
+
+        private bool _vectorsReported;
+
+        /// <summary>The file uses SqlClient's vectors (WP A.18).</summary>
+        protected bool UsesVectors => C.Helpers.Contains(CodeHelpers.SqlVector);
+
+        /// <summary>
+        /// Vectors (SqlVector, GetSqlVector, SqlDbType.Vector), WP A.18: Npgsql reads and writes
+        /// pgvector's vector only through the Pgvector package's plugin, so the file gets
+        /// PostgresSqlTypes' part that uses it (<see cref="CodeHelpers.SqlVector"/>), and
+        /// <c>sql2pg code</c> adds the package to the project file.
+        /// </summary>
+        protected void Vectors(SyntaxNodeOrToken at)
+        {
+            C.Helpers.Add(CodeHelpers.SqlTypes);
+            C.Helpers.Add(CodeHelpers.SqlVector);
+            if (_vectorsReported)
+                return;
+            _vectorsReported = true;
+            if (!C.Options.Schema.AllowsExtension(PermittedExtensions.Vector))
+            {
+                C.Report(DiagnosticCodes.SqlTypes, Severity.Error, at,
+                    "The database is converted without the vector (pgvector) extension, so its vector columns are real[], which pgvector's Npgsql plugin does not read or write: "
+                    + "read them with GetFieldValue<float[]> and send a float[] (NpgsqlDbType.Array | NpgsqlDbType.Real), or convert the database with the vector extension.");
+                return;
+            }
+            string registration = C.Language.Name == "VB"
+                ? "PostgresSqlTypes.UseVector() registers the plugin, and must run before the first connection to the database is made (Npgsql binds a connection to its connection string's data source when it is made, and one made earlier never reads vectors). "
+                  + "Visual Basic has no module initializers, so the converter calls it before each statement in this file that makes a connection: if one is made elsewhere first, call it once at startup (Sub Main)."
+                : "A module initializer in it registers the plugin when the assembly loads, before the first connection is made (Npgsql binds a connection to its connection string's data source when it is made, and one made earlier never reads vectors).";
+            C.Report(DiagnosticCodes.SqlTypes, Severity.Warning, at,
+                $"Vectors are read and written through pgvector's Npgsql plugin: the {ProjectFiles.Pgvector} package, which sql2pg code adds to the project file (add it by hand where it does not convert one), "
+                + $"and the part of PostgresSqlTypes that uses it, which the converter adds to the project ({CodeHelpers.FileName(CodeHelpers.SqlVector, C.Language.Name)}). {registration} "
+                + "GetSqlVector and GetSqlValue give a PostgresSqlVector, but a NULL vector has Length 0 (PostgreSQL does not send the column's dimension); GetValue gives pgvector's Vector, not a SqlVector<float>. "
+                + "SqlDbType.Vector becomes DbType.Object, so Npgsql takes the type from the value.");
         }
 
         /// <summary>
@@ -480,6 +558,14 @@ public sealed class AdoNetRule : ICodeRule
                               || id.Parent is CSS.MemberBindingExpressionSyntax
                               || id.Parent is CSS.QualifiedNameSyntax q && q.Right == id;
                 bool initializerTarget = id.Parent is CSS.AssignmentExpressionSyntax a && a.Left == id && a.Parent is CSS.InitializerExpressionSyntax;
+                // System.Data.SqlDbType.X and Microsoft.Data.SqlDbTypeExtensions.X: the whole name.
+                if (Imported && id.Identifier.ValueText is "SqlDbType" or "SqlDbTypeExtensions"
+                    && id.Parent is CSS.MemberAccessExpressionSyntax { Expression: var ns } qualified && qualified.Name == id && ns.ToString() is "System.Data" or "Microsoft.Data"
+                    && qualified.Parent is CSS.MemberAccessExpressionSyntax full && full.Expression == qualified)
+                {
+                    DbTypeMember(full, full.Name.Identifier.ValueText);
+                    continue;
+                }
                 if (member && id.Parent is CSS.MemberAccessExpressionSyntax { Expression: CSS.IdentifierNameSyntax receiver }
                     && exceptionVariables.Contains(receiver.Identifier.ValueText))
                 {
@@ -632,6 +718,15 @@ public sealed class AdoNetRule : ICodeRule
                 bool member = id.Parent is VBS.MemberAccessExpressionSyntax ma && ma.Name == id
                               || id.Parent is VBS.QualifiedNameSyntax q && q.Right == id;
                 bool initializerTarget = id.Parent is VBS.NamedFieldInitializerSyntax f && f.Name == id;
+                // System.Data.SqlDbType.X and Microsoft.Data.SqlDbTypeExtensions.X: the whole name.
+                if (Imported && (id.Identifier.ValueText.Equals("SqlDbType", StringComparison.OrdinalIgnoreCase) || id.Identifier.ValueText.Equals("SqlDbTypeExtensions", StringComparison.OrdinalIgnoreCase))
+                    && id.Parent is VBS.MemberAccessExpressionSyntax { Expression: { } ns } qualified && qualified.Name == id
+                    && (ns.ToString().Equals("System.Data", StringComparison.OrdinalIgnoreCase) || ns.ToString().Equals("Microsoft.Data", StringComparison.OrdinalIgnoreCase))
+                    && qualified.Parent is VBS.MemberAccessExpressionSyntax full && full.Expression == qualified)
+                {
+                    DbTypeMember(full, Pascal(full.Name.Identifier.ValueText));
+                    continue;
+                }
                 if (member && id.Parent is VBS.MemberAccessExpressionSyntax { Expression: VBS.IdentifierNameSyntax receiver }
                     && exceptionVariables.Contains(receiver.Identifier.ValueText))
                 {
@@ -669,6 +764,36 @@ public sealed class AdoNetRule : ICodeRule
                 DapperTableValuedParameters(DapperTableValues.VisualBasic(root));
             SqlTypesParameterValues(SqlTypesValues.VisualBasic(root));
             NpgsqlTypesImport(npgsqlImport, "Imports NpgsqlTypes", C.Imports.Contains("NpgsqlTypes"));
+            if (UsesVectors)
+                UseVectorBeforeConnections(root);
+        }
+
+        /// <summary>
+        /// WP A.18: VB has no module initializers, so a file that uses vectors registers pgvector's
+        /// plugin before each statement that makes a connection (<c>New SqlConnection(…)</c>).
+        /// Npgsql binds a connection to its connection string's data source when it gets the string,
+        /// with the type mappings registered by then.
+        /// </summary>
+        private void UseVectorBeforeConnections(VBS.CompilationUnitSyntax root)
+        {
+            var done = new HashSet<int>();
+            foreach (var creation in root.DescendantNodes().OfType<VBS.ObjectCreationExpressionSyntax>())
+            {
+                string type = creation.Type.ToString();
+                type = type[(type.LastIndexOf('.') + 1)..];
+                if (!type.Equals("SqlConnection", StringComparison.OrdinalIgnoreCase) && !type.Equals("NpgsqlConnection", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var statement = creation.FirstAncestorOrSelf<VBS.StatementSyntax>();
+                if (statement is not (VBS.LocalDeclarationStatementSyntax or VBS.UsingStatementSyntax or VBS.AssignmentStatementSyntax or VBS.ExpressionStatementSyntax
+                        or VBS.CallStatementSyntax or VBS.ReturnStatementSyntax)
+                    || IsConsumed(statement.Span) || !done.Add(statement.SpanStart))
+                    continue;
+                var line = C.Text.Lines.GetLineFromPosition(statement.SpanStart);
+                string indent = C.Text.ToString(TextSpan.FromBounds(line.Start, statement.SpanStart));
+                string call = CodeHelpers.SqlTypes + ".UseVector()";
+                C.Edit(new TextSpan(statement.SpanStart, 0), indent.Trim().Length == 0 ? call + NewLine(C) + indent : call + " : ",
+                    "register pgvector's Npgsql plugin before the connection is made");
+            }
         }
 
         /// <summary>VB names are case-insensitive: the member as the map spells it.</summary>

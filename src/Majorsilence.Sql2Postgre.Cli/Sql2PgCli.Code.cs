@@ -57,6 +57,27 @@ public sealed partial class Sql2PgCli
                     results[i] = registering.ConvertFile(files[i].RelativePath, texts[i].Text);
         }
 
+        // Code that uses vectors reads and writes them through pgvector's Npgsql plugin: its project
+        // files (and a Directory.Packages.props above them) are converted again with the Pgvector package.
+        var vectorProjects = results.Where(r => r.Helpers.Contains(CodeHelpers.SqlVector)).Select(r => CodeHelpers.ProjectFolder(root, r.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (vectorProjects.Count > 0)
+        {
+            var withPgvector = new CodeConverter(new CodeConversionOptions(options, model, AddPgvector: true));
+            var covered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < files.Count; i++)
+            {
+                if (!ProjectFiles.Is(files[i].RelativePath) || !ProjectFiles.Covers(files[i].RelativePath, vectorProjects))
+                    continue;
+                results[i] = withPgvector.ConvertFile(files[i].RelativePath, texts[i].Text);
+                if (Path.GetExtension(files[i].RelativePath).EndsWith("proj", StringComparison.OrdinalIgnoreCase))
+                    covered.Add(Path.GetDirectoryName(files[i].RelativePath) ?? "");
+                if (results[i].Edits.Any(e => e.Replacement.Contains(ProjectFiles.Pgvector, StringComparison.Ordinal)))
+                    await output.WriteLineAsync($"Added the {ProjectFiles.Pgvector} package to {files[i].RelativePath}: pgvector's Npgsql plugin, which the converted code uses for vectors.");
+            }
+            foreach (var folder in vectorProjects.Where(f => !covered.Contains(f)).Order(StringComparer.Ordinal))
+                await output.WriteLineAsync($"The code in {(folder.Length == 0 ? "the input" : folder)} uses vectors: add the {ProjectFiles.Pgvector} package ({ProjectFiles.PgvectorVersion}, pgvector's Npgsql plugin) to its project.");
+        }
+
         for (int i = 0; i < files.Count; i++)
         {
             string target = inPlace ? files[i].FullPath : Path.Combine(outDir!.FullName, files[i].RelativePath);

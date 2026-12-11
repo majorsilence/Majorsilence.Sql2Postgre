@@ -12,10 +12,10 @@
 ' - GetSqlValue picks the type from the PostgreSQL column: a converted tinyint (smallint) gives
 '   SqlInt16, a converted money (numeric(19,4)) SqlDecimal; timestamp(3) and timestamp(0), the
 '   converted datetime and smalldatetime, give SqlDateTime, other timestamps DateTime.
-' - SqlJson and SqlVector(Of T) (Microsoft.Data.SqlTypes) became PostgresSqlJson and
-'   PostgresSqlVector(Of T), below, with the same members. A json column is jsonb in PostgreSQL,
-'   whose text has its own spacing and key order. A vector is written as a real[] (pgvector converts
-'   it on INSERT and UPDATE); Npgsql cannot read a vector column without a pgvector type plugin.
+' - SqlJson (Microsoft.Data.SqlTypes) became PostgresSqlJson, below, with the same members. A json
+'   column is jsonb in PostgreSQL, whose text has its own spacing and key order.
+' - SqlVector(Of T) became PostgresSqlVector(Of T), in PostgresSqlVector.vb: the part of this module
+'   that reads and writes pgvector's vectors, added when the code uses them.
 Option Strict On
 Imports System
 Imports System.Data
@@ -27,7 +27,14 @@ Imports System.Runtime.CompilerServices
 Imports System.Text.Json
 Imports System.Xml
 
-Public Module PostgresSqlTypes
+Partial Public Module PostgresSqlTypes
+    ' Implemented in PostgresSqlVector.vb when the project uses vectors; without it, the calls go.
+    Partial Private Sub PluginSqlValue(record As IDataRecord, i As Integer, type As Type, ByRef value As Object)
+    End Sub
+
+    Partial Private Sub PluginParameterValue(value As Object, ByRef result As Object)
+    End Sub
+
     <Extension>
     Public Function GetSqlString(record As IDataRecord, i As Integer) As SqlString
         Return If(record.IsDBNull(i), SqlString.Null, New SqlString(record.GetString(i)))
@@ -117,6 +124,9 @@ Public Module PostgresSqlTypes
     <Extension>
     Public Function GetSqlValue(record As IDataRecord, i As Integer) As Object
         Dim type As Type = record.GetFieldType(i)
+        Dim plugin As Object = Nothing
+        PluginSqlValue(record, i, type, plugin)
+        If plugin IsNot Nothing Then Return plugin
         Dim name As String = record.GetDataTypeName(i)
         Dim isNull As Boolean = record.IsDBNull(i)
         If type Is GetType(String) Then
@@ -171,7 +181,7 @@ Public Module PostgresSqlTypes
     ''' </summary>
     Public Function Value(x As Object) As Object
         Dim n = TryCast(x, INullable)
-        If n Is Nothing Then Return x
+        If n Is Nothing Then Return PluginValue(x)
         If n.IsNull Then Return DBNull.Value
         If TypeOf x Is SqlString Then Return DirectCast(x, SqlString).Value
         If TypeOf x Is SqlInt16 Then Return DirectCast(x, SqlInt16).Value
@@ -189,10 +199,16 @@ Public Module PostgresSqlTypes
         If TypeOf x Is SqlBytes Then Return DirectCast(x, SqlBytes).Value
         If TypeOf x Is SqlChars Then Return New String(DirectCast(x, SqlChars).Value)
         If TypeOf x Is SqlXml Then Return DirectCast(x, SqlXml).Value
-        ' Npgsql writes a JsonDocument as jsonb, and a Single() as real[], which pgvector assigns to a vector.
+        ' Npgsql writes a JsonDocument as jsonb.
         If TypeOf x Is PostgresSqlJson Then Return JsonDocument.Parse(DirectCast(x, PostgresSqlJson).Value)
-        If TypeOf x Is IPostgresSqlVector Then Return DirectCast(x, IPostgresSqlVector).Values()
-        Return x
+        Return PluginValue(x)
+    End Function
+
+    ''' <summary>A value Npgsql writes through a type plugin (a PostgresSqlVector as pgvector's Vector), else the value.</summary>
+    Private Function PluginValue(x As Object) As Object
+        Dim result As Object = x
+        If x IsNot Nothing Then PluginParameterValue(x, result)
+        Return result
     End Function
 
     ''' <summary>
@@ -303,69 +319,5 @@ Public NotInheritable Class PostgresSqlJson
 
     Public Overrides Function ToString() As String
         Return _value
-    End Function
-End Class
-
-''' <summary>A PostgresSqlVector of any element type, for PostgresSqlTypes.Value.</summary>
-Public Interface IPostgresSqlVector
-    Inherits INullable
-
-    ''' <summary>The elements as an array (Nothing for a null vector).</summary>
-    Function Values() As Array
-End Interface
-
-''' <summary>SqlClient's SqlVector(Of T): a vector's elements, or a null vector of a given length.</summary>
-Public NotInheritable Class PostgresSqlVector(Of T As Structure)
-    Implements IPostgresSqlVector
-
-    Private ReadOnly _isNull As Boolean
-    Private ReadOnly _length As Integer
-    Private ReadOnly _memory As ReadOnlyMemory(Of T)
-
-    Public Sub New(memory As ReadOnlyMemory(Of T))
-        _memory = memory
-        _length = memory.Length
-    End Sub
-
-    Private Sub New(length As Integer, isNull As Boolean)
-        _isNull = isNull
-        _length = length
-    End Sub
-
-    ''' <summary>A null vector of the given length (SQL Server needs the length even for NULL).</summary>
-    Public Shared Function CreateNull(length As Integer) As PostgresSqlVector(Of T)
-        If length < 0 Then Throw New ArgumentOutOfRangeException(NameOf(length))
-        Return New PostgresSqlVector(Of T)(length, True)
-    End Function
-
-    ''' <summary>As SqlVector(Of T).Null: no instance.</summary>
-    Public Shared ReadOnly Property Null As PostgresSqlVector(Of T)
-        Get
-            Return Nothing
-        End Get
-    End Property
-
-    Public ReadOnly Property IsNull As Boolean Implements INullable.IsNull
-        Get
-            Return _isNull
-        End Get
-    End Property
-
-    Public ReadOnly Property Length As Integer
-        Get
-            Return _length
-        End Get
-    End Property
-
-    ''' <summary>The elements (empty for a null vector).</summary>
-    Public ReadOnly Property Memory As ReadOnlyMemory(Of T)
-        Get
-            Return _memory
-        End Get
-    End Property
-
-    Private Function Values() As Array Implements IPostgresSqlVector.Values
-        If _isNull Then Return Nothing
-        Return _memory.ToArray()
     End Function
 End Class

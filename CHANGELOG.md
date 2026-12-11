@@ -34,6 +34,19 @@
   vector is sent as `real[]`); the `Microsoft.Data` and `Microsoft.Data.SqlTypes` imports are
   removed. `GetSqlVector` stays reported (S2P8007): Npgsql reads a pgvector column only through a
   type plugin. Generic calls such as `GetSqlVector<float>(i)` were not seen by the converter before.
+- **Vectors in application code through the Pgvector package** (WP A.18): `GetSqlVector<T>` is
+  served, and `GetSqlValue` gives a `PostgresSqlVector<float>` for a vector column, read through
+  pgvector's Npgsql plugin (the `Pgvector` NuGet package, MIT, approved by the maintainer on
+  2026-12-11). A vector parameter is sent as pgvector's `Vector`, so it compares with a vector
+  column without a cast; `SqlDbType.Vector` becomes `DbType.Object`. `sql2pg code` adds `Pgvector`
+  0.3.2 to the project file (and `Directory.Packages.props`) of code that uses vectors, and the
+  part of `PostgresSqlTypes` that uses it (`PostgresSqlVector.cs` / `.vb`), which registers the
+  plugin before the first connection is made: a module initializer in C#, a
+  `PostgresSqlTypes.UseVector()` call before each `New SqlConnection(…)` in VB (S2P8007,
+  Warning). Before,
+  `GetSqlVector` was reported (S2P8007, Error) and a vector parameter was sent as `real[]`, which
+  needed a cast to compare with a vector. A fully qualified `System.Data.SqlDbType.X` now becomes
+  `NpgsqlDbType.Y`; before it became `System.Data.NpgsqlDbType.Y`, which does not compile.
 - **SQL Server 2025's indexes** (WP 4.37): a JSON index becomes a GIN index on the jsonb column
   (S2P2029, Info); a vector index is not created and the message gives the pgvector hnsw index to
   create instead (S2P2003). The catalog reader read both as ordinary indexes (JSON's column has

@@ -12,10 +12,10 @@
 // - GetSqlValue picks the type from the PostgreSQL column: a converted tinyint (smallint) gives
 //   SqlInt16, a converted money (numeric(19,4)) SqlDecimal; timestamp(3) and timestamp(0), the
 //   converted datetime and smalldatetime, give SqlDateTime, other timestamps DateTime.
-// - SqlJson and SqlVector<T> (Microsoft.Data.SqlTypes) became PostgresSqlJson and
-//   PostgresSqlVector<T>, below, with the same members. A json column is jsonb in PostgreSQL, whose
-//   text has its own spacing and key order. A vector is written as a real[] (pgvector converts it
-//   on INSERT and UPDATE); Npgsql cannot read a vector column without a pgvector type plugin.
+// - SqlJson (Microsoft.Data.SqlTypes) became PostgresSqlJson, below, with the same members. A json
+//   column is jsonb in PostgreSQL, whose text has its own spacing and key order.
+// - SqlVector<T> became PostgresSqlVector<T>, in PostgresSqlVector.cs: the part of this class that
+//   reads and writes pgvector's vectors, added when the code uses them.
 #nullable enable
 using System;
 using System.Data;
@@ -27,8 +27,12 @@ using System.IO;
 using System.Text.Json;
 using System.Xml;
 
-public static class PostgresSqlTypes
+public static partial class PostgresSqlTypes
 {
+    // Implemented in PostgresSqlVector.cs when the project uses vectors; without it, the calls go.
+    static partial void PluginSqlValue(IDataRecord record, int i, Type type, ref object? value);
+    static partial void PluginParameterValue(object value, ref object result);
+
     public static SqlString GetSqlString(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlString.Null : new SqlString(record.GetString(i));
     public static SqlInt16 GetSqlInt16(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlInt16.Null : new SqlInt16(Convert.ToInt16(record.GetValue(i), CultureInfo.InvariantCulture));
     public static SqlInt32 GetSqlInt32(this IDataRecord record, int i) => record.IsDBNull(i) ? SqlInt32.Null : new SqlInt32(Convert.ToInt32(record.GetValue(i), CultureInfo.InvariantCulture));
@@ -51,6 +55,10 @@ public static class PostgresSqlTypes
     public static object GetSqlValue(this IDataRecord record, int i)
     {
         Type type = record.GetFieldType(i);
+        object? plugin = null;
+        PluginSqlValue(record, i, type, ref plugin);
+        if (plugin is not null)
+            return plugin;
         string name = record.GetDataTypeName(i);
         bool isNull = record.IsDBNull(i);
         if (type == typeof(string))
@@ -124,11 +132,19 @@ public static class PostgresSqlTypes
         SqlBytes x => x.Value,
         SqlChars x => new string(x.Value),
         SqlXml x => x.Value,
-        // Npgsql writes a JsonDocument as jsonb, and a float[] as real[], which pgvector assigns to a vector.
+        // Npgsql writes a JsonDocument as jsonb.
         PostgresSqlJson x => JsonDocument.Parse(x.Value),
-        IPostgresSqlVector x => x.Values(),
-        _ => value,
+        null => null,
+        _ => PluginValue(value),
     };
+
+    /// <summary>A value Npgsql writes through a type plugin (a PostgresSqlVector as pgvector's Vector), else the value.</summary>
+    private static object PluginValue(object value)
+    {
+        object result = value;
+        PluginParameterValue(value, ref result);
+        return result;
+    }
 
     /// <summary>
     /// A parameter's value as the SqlTypes value SqlParameter.SqlValue gives: from the value's type
@@ -204,45 +220,4 @@ public sealed class PostgresSqlJson : INullable
     public string Value => _value ?? throw new SqlNullValueException();
 
     public override string? ToString() => _value;
-}
-
-/// <summary>A PostgresSqlVector of any element type, for PostgresSqlTypes.Value.</summary>
-public interface IPostgresSqlVector : INullable
-{
-    /// <summary>The elements as an array (null for a null vector).</summary>
-    Array? Values();
-}
-
-/// <summary>SqlClient's SqlVector&lt;T&gt;: a vector's elements, or a null vector of a given length.</summary>
-public sealed class PostgresSqlVector<T> : IPostgresSqlVector where T : unmanaged
-{
-    private readonly bool _isNull;
-
-    public PostgresSqlVector(ReadOnlyMemory<T> memory)
-    {
-        Memory = memory;
-        Length = memory.Length;
-    }
-
-    private PostgresSqlVector(int length)
-    {
-        _isNull = true;
-        Length = length;
-    }
-
-    /// <summary>A null vector of the given length (SQL Server needs the length even for NULL).</summary>
-    public static PostgresSqlVector<T> CreateNull(int length) =>
-        length < 0 ? throw new ArgumentOutOfRangeException(nameof(length)) : new PostgresSqlVector<T>(length);
-
-    /// <summary>As SqlVector&lt;T&gt;.Null: no instance.</summary>
-    public static PostgresSqlVector<T>? Null => null;
-
-    public bool IsNull => _isNull;
-
-    public int Length { get; }
-
-    /// <summary>The elements (empty for a null vector).</summary>
-    public ReadOnlyMemory<T> Memory { get; }
-
-    Array? IPostgresSqlVector.Values() => _isNull ? null : Memory.ToArray();
 }

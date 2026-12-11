@@ -1,0 +1,131 @@
+' Added by sql2pg code: SqlClient's vectors with Npgsql, through pgvector's Npgsql plugin (the
+' Pgvector package, which sql2pg code added to the project file). This is the part of
+' PostgresSqlTypes (PostgresSqlTypes.vb) that needs the package.
+' - Npgsql reads and writes a pgvector vector only through the plugin. PostgresSqlTypes.UseVector()
+'   registers it on Npgsql's global type mapper, which a connection made from a connection string
+'   uses. Npgsql keeps one data source per connection string, made when the first connection gets
+'   the string (New NpgsqlConnection(connectionString)), and one made before the registration never
+'   reads vectors: call UseVector() before the first connection is made. Visual Basic has no module
+'   initializers, so sql2pg code calls it before each statement that makes a connection in the
+'   files that use vectors; call it once at startup (Sub Main) if connections are made elsewhere
+'   first. Code that builds its own NpgsqlDataSourceBuilder can call builder.UseVector() as well.
+' - GetSqlVector(Of T) reads a vector column as a PostgresSqlVector(Of T) (Single elements). A NULL
+'   gives a null vector of Length 0: PostgreSQL does not send the column's dimension, where SqlClient
+'   gives the column's.
+' - GetSqlValue gives a PostgresSqlVector(Of Single) for a vector column. GetValue gives pgvector's
+'   Vector, where SqlClient gives a SqlVector(Of Single).
+' - A PostgresSqlVector parameter value is sent as pgvector's Vector, which compares with a vector
+'   column without a cast.
+Option Strict On
+Imports System
+Imports System.Data
+Imports System.Data.Common
+Imports System.Data.SqlTypes
+Imports System.Runtime.CompilerServices
+Imports Npgsql
+Imports Pgvector
+
+Partial Public Module PostgresSqlTypes
+    ''' <summary>
+    ''' Registers pgvector's plugin with Npgsql for every data source built afterwards (each
+    ''' connection string's first connection); calling it again is harmless.
+    ''' </summary>
+    Public Sub UseVector()
+        ' GlobalTypeMapper is obsolete in favour of NpgsqlDataSourceBuilder.UseVector(), which a
+        ' connection made from a connection string has no way to reach.
+#Disable Warning BC40000
+        NpgsqlConnection.GlobalTypeMapper.UseVector()
+#Enable Warning BC40000
+    End Sub
+
+    ''' <summary>SqlDataReader.GetSqlVector: the vector column's value (a null vector of Length 0 for NULL).</summary>
+    <Extension>
+    Public Function GetSqlVector(Of T As Structure)(record As IDataRecord, i As Integer) As PostgresSqlVector(Of T)
+        If record.IsDBNull(i) Then Return PostgresSqlVector(Of T).CreateNull(0)
+        Dim reader = TryCast(record, DbDataReader)
+        Dim vector As Vector = If(reader IsNot Nothing, reader.GetFieldValue(Of Vector)(i), DirectCast(record.GetValue(i), Vector))
+        Return PostgresSqlVector(Of T).From(vector)
+    End Function
+
+    Private Sub PluginSqlValue(record As IDataRecord, i As Integer, type As Type, ByRef value As Object)
+        If type Is GetType(Vector) Then value = record.GetSqlVector(Of Single)(i)
+    End Sub
+
+    Private Sub PluginParameterValue(value As Object, ByRef result As Object)
+        Dim vector = TryCast(value, IPostgresSqlVector)
+        If vector IsNot Nothing Then result = vector.ToVector()
+    End Sub
+End Module
+
+''' <summary>A PostgresSqlVector of any element type, for PostgresSqlTypes.Value.</summary>
+Friend Interface IPostgresSqlVector
+    ''' <summary>The elements as pgvector's Vector.</summary>
+    Function ToVector() As Vector
+End Interface
+
+''' <summary>SqlClient's SqlVector(Of T): a vector's elements, or a null vector of a given length.</summary>
+Public NotInheritable Class PostgresSqlVector(Of T As Structure)
+    Implements INullable, IPostgresSqlVector
+
+    Private ReadOnly _isNull As Boolean
+    Private ReadOnly _length As Integer
+    Private ReadOnly _memory As ReadOnlyMemory(Of T)
+
+    Public Sub New(memory As ReadOnlyMemory(Of T))
+        Check()
+        _memory = memory
+        _length = memory.Length
+    End Sub
+
+    Private Sub New(length As Integer, isNull As Boolean)
+        Check()
+        _isNull = isNull
+        _length = length
+    End Sub
+
+    ''' <summary>A null vector of the given length (SQL Server needs the length even for NULL).</summary>
+    Public Shared Function CreateNull(length As Integer) As PostgresSqlVector(Of T)
+        If length < 0 Then Throw New ArgumentOutOfRangeException(NameOf(length))
+        Return New PostgresSqlVector(Of T)(length, True)
+    End Function
+
+    ''' <summary>As SqlVector(Of T).Null: no instance.</summary>
+    Public Shared ReadOnly Property Null As PostgresSqlVector(Of T)
+        Get
+            Return Nothing
+        End Get
+    End Property
+
+    Public ReadOnly Property IsNull As Boolean Implements INullable.IsNull
+        Get
+            Return _isNull
+        End Get
+    End Property
+
+    Public ReadOnly Property Length As Integer
+        Get
+            Return _length
+        End Get
+    End Property
+
+    ''' <summary>The elements (empty for a null vector).</summary>
+    Public ReadOnly Property Memory As ReadOnlyMemory(Of T)
+        Get
+            Return _memory
+        End Get
+    End Property
+
+    ''' <summary>A vector read through pgvector's plugin.</summary>
+    Friend Shared Function From(vector As Vector) As PostgresSqlVector(Of T)
+        Return New PostgresSqlVector(Of T)(DirectCast(CObj(vector.Memory), ReadOnlyMemory(Of T)))
+    End Function
+
+    Private Function ToVector() As Vector Implements IPostgresSqlVector.ToVector
+        Return New Vector(DirectCast(CObj(_memory), ReadOnlyMemory(Of Single)))
+    End Function
+
+    ' pgvector's vector holds Single elements, as SQL Server's vector does.
+    Private Shared Sub Check()
+        If GetType(T) IsNot GetType(Single) Then Throw New NotSupportedException($"A vector's elements are Single, not {GetType(T).Name}.")
+    End Sub
+End Class

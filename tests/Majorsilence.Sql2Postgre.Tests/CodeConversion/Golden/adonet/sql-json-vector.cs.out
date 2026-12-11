@@ -10,7 +10,7 @@ public static class Documents
         using var insert = new NpgsqlCommand("INSERT INTO public.doc (id, body, embedding) VALUES (@Id, @Body, @Embedding)", connection);
         insert.Parameters.AddWithValue("@Id", PostgresSqlTypes.Value(id));
         insert.Parameters.Add(new NpgsqlParameter("@Body", NpgsqlDbType.Jsonb) { Value = PostgresSqlTypes.Value(new PostgresSqlJson(body)) });
-        insert.Parameters.Add(new NpgsqlParameter("@Embedding", (NpgsqlDbType.Array | NpgsqlDbType.Real)) { Value = PostgresSqlTypes.Value(embedding.Length == 0 ? PostgresSqlVector<float>.CreateNull(3) : new PostgresSqlVector<float>(embedding)) });
+        insert.Parameters.Add(new NpgsqlParameter("@Embedding", DbType.Object) { Value = PostgresSqlTypes.Value(embedding.Length == 0 ? PostgresSqlVector<float>.CreateNull(3) : new PostgresSqlVector<float>(embedding)) });
         insert.ExecuteNonQuery();
     }
 
@@ -23,6 +23,17 @@ public static class Documents
             return "";
         PostgresSqlJson body = reader.GetSqlJson(0);
         PostgresSqlVector<float> embedding = reader.GetSqlVector<float>(1);
-        return (body.IsNull ? "null" : body.Value) + " " + embedding.Length;
+        return (body.IsNull ? "null" : body.Value) + " " + embedding.Length + " " + ((PostgresSqlVector<float>)reader.GetSqlValue(1)).IsNull;
+    }
+
+    public static int Near(NpgsqlConnection connection, float[] query)
+    {
+        using var near = new NpgsqlCommand("SELECT CAST(count(*) AS integer) FROM public.doc WHERE embedding <-> @Query < 1", connection);
+        near.Parameters.Add(new NpgsqlParameter("@Query", DbType.Object)).Value = PostgresSqlTypes.Value(new PostgresSqlVector<float>(query));
+        var other = new NpgsqlParameter { ParameterName = "@Other", DbType = DbType.Object };
+        other.DbType = DbType.Object;
+        other.NpgsqlDbType = NpgsqlDbType.Integer;
+        other.Value = PostgresSqlTypes.Value(PostgresSqlVector<float>.CreateNull(3));
+        return (int)near.ExecuteScalar();
     }
 }

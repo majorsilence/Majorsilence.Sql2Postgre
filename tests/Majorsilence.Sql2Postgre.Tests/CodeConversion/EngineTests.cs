@@ -347,9 +347,82 @@ public class EngineTests
             Assert.That(getter.NewText, Is.EqualTo(Getter));
             Assert.That(typesOnly.Helpers, Is.Empty);
             Assert.That(typesOnly.Diagnostics, Is.Empty);
-            Assert.That(CodeHelpers.Source(CodeHelpers.SqlTypes, "C#"), Does.Contain("public static class PostgresSqlTypes"));
-            Assert.That(CodeHelpers.Source(CodeHelpers.SqlTypes, "VB"), Does.Contain("Public Module PostgresSqlTypes"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.SqlTypes, "C#"), Does.Contain("public static partial class PostgresSqlTypes").And.Not.Contain("Pgvector"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.SqlTypes, "VB"), Does.Contain("Partial Public Module PostgresSqlTypes").And.Not.Contain("Pgvector"));
         });
+    }
+
+    /// <summary>
+    /// WP A.18: vectors (a SqlVector, GetSqlVector, SqlDbType.Vector) add PostgresSqlTypes and its
+    /// Pgvector part; json alone adds only PostgresSqlTypes.
+    /// </summary>
+    [TestCase("SqlVector<float> V(float[] x) => new SqlVector<float>(x);", true)]
+    [TestCase("object V(SqlDataReader r) => r.GetSqlVector<float>(0);", true)]
+    [TestCase("SqlParameter V() => new SqlParameter(\"@v\", SqlDbType.Vector);", true)]
+    [TestCase("SqlJson V(string x) => new SqlJson(x);", false)]
+    public void VectorsAddThePgvectorPart(string member, bool vectors)
+    {
+        string code = "using System.Data;\nusing Microsoft.Data.SqlClient;\nusing Microsoft.Data.SqlTypes;\nclass Vectors\n{\n    " + member + "\n}\n";
+        var result = new CodeConverter(new CodeConversionOptions(new ConversionOptions())).ConvertFile("Vectors.cs", code);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Helpers, Is.EqualTo(vectors ? new[] { CodeHelpers.SqlTypes, CodeHelpers.SqlVector } : new[] { CodeHelpers.SqlTypes }));
+            Assert.That(result.Diagnostics.Where(d => d.Severity == Severity.Error), Is.Empty);
+            Assert.That(CodeHelpers.Source(CodeHelpers.SqlVector, "C#"), Does.Contain("[ModuleInitializer]").And.Contain("public static partial class PostgresSqlTypes"));
+            Assert.That(CodeHelpers.Source(CodeHelpers.SqlVector, "VB"), Does.Contain("Partial Public Module PostgresSqlTypes").And.Contain("Public Sub UseVector()"));
+        });
+    }
+
+    /// <summary>WP A.18: without the vector extension the columns are real[], which the plugin does not read: reported.</summary>
+    [Test]
+    public void VectorsWithoutTheVectorExtensionAreReported()
+    {
+        const string Code = "using Microsoft.Data.SqlClient;\nclass Reads { object V(SqlDataReader r) => r.GetSqlVector<float>(0); }\n";
+        var result = new CodeConverter(new CodeConversionOptions(new ConversionOptions { Extensions = new HashSet<string>() })).ConvertFile("Reads.cs", Code);
+        Assert.That(result.Diagnostics.Where(d => d.Severity == Severity.Error).Select(d => d.Code), Is.EqualTo(new[] { DiagnosticCodes.SqlTypes }));
+    }
+
+    /// <summary>
+    /// WP A.18: a project whose code uses vectors gets the Pgvector package in its project file and
+    /// in the Directory.Packages.props above it; another project in the input does not.
+    /// </summary>
+    [Test]
+    public async Task CodeVerbAddsPgvectorToTheProjectsThatUseVectors()
+    {
+        string dir = Path.Combine(TestContext.CurrentContext.WorkDirectory, $"codevec-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(dir, "in", "App", "Data"));
+        Directory.CreateDirectory(Path.Combine(dir, "in", "Other"));
+        Directory.CreateDirectory(Path.Combine(dir, "in", "Loose"));
+        const string Project = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup>\n    <PackageReference Include=\"Microsoft.Data.SqlClient\" />\n  </ItemGroup>\n</Project>\n";
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "Directory.Packages.props"),
+            "<Project>\n  <ItemGroup>\n    <PackageVersion Include=\"Microsoft.Data.SqlClient\" Version=\"7.1.2\" />\n  </ItemGroup>\n</Project>\n");
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "App.csproj"), Project);
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "Other", "Other.csproj"), Project);
+        const string Reads = "using Microsoft.Data.SqlClient;\nclass Reads { object V(SqlDataReader r) => r.GetSqlVector<float>(0); }\n";
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "App", "Data", "Reads.cs"), Reads);
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "Other", "Plain.cs"), "using Microsoft.Data.SqlClient;\nclass Plain { SqlConnection C() => new SqlConnection(); }\n");
+        await File.WriteAllTextAsync(Path.Combine(dir, "in", "Loose", "Reads.cs"), Reads);
+        var output = new StringWriter();
+        int code = await new Sql2PgCli(output, new StringWriter()).InvokeAsync(["code", Path.Combine(dir, "in"), "--out", Path.Combine(dir, "out")]);
+        try
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(code, Is.EqualTo(ExitCodes.Success), output.ToString());
+                Assert.That(File.ReadAllText(Path.Combine(dir, "out", "App", "App.csproj")), Does.Contain("<PackageReference Include=\"Pgvector\" />"));
+                Assert.That(File.ReadAllText(Path.Combine(dir, "out", "Other", "Other.csproj")), Does.Not.Contain("Pgvector"));
+                Assert.That(File.ReadAllText(Path.Combine(dir, "out", "Directory.Packages.props")), Does.Contain("<PackageVersion Include=\"Pgvector\" Version=\"0.3.2\" />"));
+                Assert.That(File.Exists(Path.Combine(dir, "out", "App", "PostgresSqlVector.cs")), Is.True);
+                Assert.That(File.Exists(Path.Combine(dir, "out", "App", "PostgresSqlTypes.cs")), Is.True);
+                Assert.That(File.Exists(Path.Combine(dir, "out", "Other", "PostgresSqlVector.cs")), Is.False);
+                Assert.That(output.ToString(), Does.Contain("Added the Pgvector package to " + Path.Combine("App", "App.csproj")));
+                Assert.That(output.ToString(), Does.Contain("The code in the input uses vectors: add the Pgvector package"));
+            });
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 
     /// <summary>WP A.16: the configuration EF.Functions.Contains searches with, from the source's full-text indexes.</summary>

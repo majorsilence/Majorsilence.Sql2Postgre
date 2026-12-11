@@ -32,7 +32,24 @@ public static partial class ProjectFiles
         ["System.Data.SqlClient"] = "Npgsql",
     };
 
-    public static CodeFileResult Convert(string relativePath, string text)
+    /// <summary>pgvector's Npgsql plugin (pgvector-dotnet, MIT), approved for converted projects on 2026-12-11 (WP A.18).</summary>
+    public const string Pgvector = "Pgvector";
+
+    /// <summary>The Pgvector version written; it needs Npgsql 8.0.5 or later, as every Npgsql version above is.</summary>
+    public const string PgvectorVersion = "0.3.2";
+
+    /// <summary>The project file, or <c>Directory.Packages.props</c>, of a folder: whether one of the code's project folders is that folder or below it.</summary>
+    public static bool Covers(string relativePath, IEnumerable<string> projectFolders)
+    {
+        string folder = Path.GetDirectoryName(relativePath) ?? "";
+        bool props = !Path.GetExtension(relativePath).EndsWith("proj", StringComparison.OrdinalIgnoreCase);
+        return projectFolders.Any(f => f.Equals(folder, StringComparison.OrdinalIgnoreCase)
+                                       || props && (folder.Length == 0 || f.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                                                    || f.StartsWith(folder + '/', StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <param name="pgvector">The project's code uses vectors (<see cref="CodeHelpers.SqlVector"/>): add the Pgvector package.</param>
+    public static CodeFileResult Convert(string relativePath, string text, bool pgvector = false)
     {
         var edits = new List<CodeEdit>();
         var diagnostics = new List<Diagnostic>();
@@ -72,6 +89,8 @@ public static partial class ProjectFiles
                     "The EF Core provider brings Npgsql with it; this reference can go if the code uses Npgsql only through EF Core.",
                     new Model.SourceSpan(position.Line + 1, position.Character + 1, element.Length)));
         }
+        if (pgvector)
+            AddPgvector(relativePath, text, lines, edits, diagnostics);
         string converted;
         try
         {
@@ -83,6 +102,52 @@ public static partial class ProjectFiles
             return new CodeFileResult(relativePath, "MSBuild", text, [], diagnostics);
         }
         return new CodeFileResult(relativePath, "MSBuild", converted, edits, diagnostics);
+    }
+
+    /// <summary>
+    /// The Pgvector package, after the element of the Npgsql (or SqlClient, or EF Core provider)
+    /// package: a PackageReference with a version where that one has one, without under central
+    /// package management, and a PackageVersion in <c>Directory.Packages.props</c>.
+    /// </summary>
+    private static void AddPgvector(string relativePath, string text, TextLineCollection lines, List<CodeEdit> edits, List<Diagnostic> diagnostics)
+    {
+        var elements = Elements().Matches(text);
+        if (elements.Any(m => Attribute(m.Value, "Include")?.Value.Equals(Pgvector, StringComparison.OrdinalIgnoreCase) == true))
+            return;
+        var anchor = elements.FirstOrDefault(m => Attribute(m.Value, "Include")?.Value is { } include
+                                                  && (Packages.ContainsKey(include) || include.Equals("Npgsql", StringComparison.OrdinalIgnoreCase)
+                                                      || include.StartsWith("Npgsql.EntityFrameworkCore.PostgreSQL", StringComparison.OrdinalIgnoreCase)));
+        bool props = Path.GetFileName(relativePath).Equals("Directory.Packages.props", StringComparison.OrdinalIgnoreCase);
+        string kind = props ? "PackageVersion" : "PackageReference";
+        if (anchor is null)
+        {
+            diagnostics.Add(new Diagnostic(DiagnosticCodes.PackageReplaced, Severity.Warning, new ObjectName("", relativePath),
+                $"The project's code uses vectors, which it reads and writes through pgvector's Npgsql plugin: add <{kind} Include=\"{Pgvector}\" Version=\"{PgvectorVersion}\" /> "
+                + "(the converter found no Npgsql or SqlClient package here to put it next to)."));
+            return;
+        }
+        string tag = anchor.Groups[1].Value;
+        int end = anchor.Index + anchor.Length;
+        bool versioned = Attribute(anchor.Value, "Version") is not null;
+        if (!anchor.Value.EndsWith("/>", StringComparison.Ordinal)
+            && text.IndexOf("</" + tag + ">", end, StringComparison.OrdinalIgnoreCase) is var close and >= 0)
+        {
+            // <PackageReference Include="…"><Version>…</Version></PackageReference>
+            versioned |= text[end..close].Contains("<Version>", StringComparison.OrdinalIgnoreCase);
+            end = close + tag.Length + 3;
+        }
+        var line = lines.GetLineFromPosition(anchor.Index);
+        string indent = text[line.Start..anchor.Index];
+        if (indent.Trim().Length > 0)
+            indent = "";
+        string version = props || versioned ? $" Version=\"{PgvectorVersion}\"" : "";
+        string newLine = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        edits.Add(new CodeEdit(new TextSpan(end, 0), $"{newLine}{indent}<{tag} Include=\"{Pgvector}\"{version} />", $"{Pgvector} added (pgvector's Npgsql plugin)"));
+        var position = lines.GetLinePosition(anchor.Index);
+        diagnostics.Add(new Diagnostic(DiagnosticCodes.PackageReplaced, Severity.Info, new ObjectName("", relativePath),
+            $"{Pgvector}{(version.Length > 0 ? " " + PgvectorVersion : "")} added: pgvector's Npgsql plugin (MIT), which the converted code uses to read and write vectors. It needs Npgsql 8.0.5 or later."
+            + (props || version.Length > 0 ? "" : $" Under central package management, Directory.Packages.props needs <PackageVersion Include=\"{Pgvector}\" Version=\"{PgvectorVersion}\" /> (added when sql2pg code converts that file too)."),
+            new Model.SourceSpan(position.Line + 1, position.Character + 1, anchor.Length)));
     }
 
     /// <summary>An attribute's value, with its position relative to the element.</summary>

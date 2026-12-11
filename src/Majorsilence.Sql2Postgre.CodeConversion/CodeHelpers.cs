@@ -7,7 +7,9 @@ namespace Majorsilence.Sql2Postgre.CodeConversion;
 /// <see cref="DapperTableValue"/> (PostgresDapperTableValue, for Dapper's table-valued parameters),
 /// <see cref="EfFunctions"/> (PostgresEfFunctions, for SQL Server's EF.Functions methods),
 /// <see cref="DataRecord"/> (PostgresDataRecord, for SqlDataRecord) and
-/// <see cref="SqlTypes"/> (PostgresSqlTypes, for SqlDataReader's SqlTypes getters). The
+/// <see cref="SqlTypes"/> (PostgresSqlTypes, for SqlDataReader's SqlTypes getters), and
+/// <see cref="SqlVector"/> (PostgresSqlTypes' part that reads and writes vectors through the Pgvector
+/// package). The
 /// source, in C# or VB, is written once into the project's folder (the folder of the
 /// .csproj/.vbproj above the file, else the input's root).
 /// </summary>
@@ -33,6 +35,13 @@ public static class CodeHelpers
 
     /// <summary>PostgresSqlTypes: SqlDataReader's GetSql… getters for any data reader, and SqlTypes parameter values (WP A.9).</summary>
     public const string SqlTypes = "PostgresSqlTypes";
+
+    /// <summary>
+    /// PostgresSqlVector: the part of PostgresSqlTypes (a partial class) that reads and writes
+    /// pgvector's vectors through the Pgvector package's Npgsql plugin, and registers the plugin
+    /// (WP A.18). Always added with <see cref="SqlTypes"/>; its project gets <see cref="ProjectFiles.Pgvector"/>.
+    /// </summary>
+    public const string SqlVector = "PostgresSqlVector";
 
     private const string Prefix = "Majorsilence.Sql2Postgre.CodeConversion.Helpers.";
 

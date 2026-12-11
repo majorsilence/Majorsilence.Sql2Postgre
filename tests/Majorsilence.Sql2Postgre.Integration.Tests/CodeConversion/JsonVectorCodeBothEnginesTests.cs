@@ -5,15 +5,17 @@ using Majorsilence.Sql2Postgre.Model;
 using Majorsilence.Sql2Postgre.Postgres;
 using Majorsilence.Sql2Postgre.SqlServer;
 using Majorsilence.Sql2Postgre.Translation.Semantics;
+using Npgsql;
 
 namespace Majorsilence.Sql2Postgre.Integration.Tests.CodeConversion;
 
 /// <summary>
-/// WP A.17: SqlClient's json and vector types in application code, in C# and VB.NET. The program
-/// writes SqlJson and SqlVector values (typed parameters, AddWithValue, their Nulls), reads the
-/// json back with GetSqlJson and GetSqlValue, and checks the vectors with VECTOR_DISTANCE and
-/// VECTORPROPERTY, including a vector parameter cast in the SQL. It runs before conversion on SQL
-/// Server 2025 and after it on PostgreSQL with pgvector, and prints the same.
+/// WP A.17 and A.18: SqlClient's json and vector types in application code, in C# and VB.NET. The
+/// program writes SqlJson and SqlVector values (typed parameters, AddWithValue, their Nulls), reads
+/// the json back with GetSqlJson and GetSqlValue and the vectors with GetSqlVector and GetSqlValue,
+/// and checks them with VECTOR_DISTANCE and VECTORPROPERTY, with a vector parameter cast in the
+/// SQL and without. It runs before conversion on SQL Server 2025 and after it on PostgreSQL with
+/// pgvector, where the converted code reads and writes vectors through the Pgvector package.
 /// </summary>
 [Category("Containers")]
 public class JsonVectorCodeBothEnginesTests
@@ -83,6 +85,35 @@ public class JsonVectorCodeBothEnginesTests
                     near.Parameters.Add(new SqlParameter("@Query", SqlDbType.Vector) { Value = new SqlVector<float>(new float[] { 4f, 6f, -3f }) });
                     output.Append("near ").Append(near.ExecuteScalar()).Append(';');
                 }
+                using (var near = new SqlCommand("SELECT Id FROM dbo.Doc WHERE VECTOR_DISTANCE('euclidean', Embedding, @Query) < 1 ORDER BY Id", connection))
+                {
+                    near.Parameters.Add("@Query", SqlDbTypeExtensions.Vector).Value = new SqlVector<float>(new float[] { 1f, 2f, -3f });
+                    output.Append("near without cast ").Append(near.ExecuteScalar()).Append(';');
+                }
+                using (var near = new SqlCommand("SELECT COUNT(*) FROM dbo.Doc WHERE VECTOR_DISTANCE('cosine', Embedding, @Query) < 0.01", connection))
+                {
+                    near.Parameters.AddWithValue("@Query", new SqlVector<float>(new float[] { 2f, 5f, -6f }));
+                    output.Append("parallel ").Append(near.ExecuteScalar()).Append(';');
+                }
+                using (var near = new SqlCommand("SELECT COUNT(*) FROM dbo.Doc WHERE VECTOR_DISTANCE('euclidean', Embedding, @Query) < 1", connection))
+                {
+                    var query = new SqlParameter { ParameterName = "@Query" };
+                    query.SqlDbType = SqlDbType.Vector;
+                    query.Value = new SqlVector<float>(new float[] { 4f, 6.5f, -2.5f });
+                    near.Parameters.Add(query);
+                    output.Append("set type ").Append(near.ExecuteScalar()).Append(';');
+                }
+
+                using (var select = new SqlCommand("SELECT Id, Embedding FROM dbo.Doc ORDER BY Id", connection))
+                using (var r = select.ExecuteReader())
+                    while (r.Read())
+                    {
+                        SqlVector<float> vector = r.GetSqlVector<float>(1);
+                        object value = r.GetSqlValue(1);
+                        output.Append('v').Append(r.GetInt32(0)).Append(' ')
+                            .Append(vector.IsNull ? "Null" : string.Join(",", vector.Memory.ToArray()) + " " + vector.Length).Append(' ')
+                            .Append(value is SqlVector<float> sqlValue ? (sqlValue.IsNull ? "Null" : string.Join(",", sqlValue.Memory.ToArray())) : value.GetType().Name).Append(';');
+                    }
 
                 var empty = SqlVector<float>.CreateNull(3);
                 output.Append("null vector ").Append(empty.IsNull).Append(' ').Append(empty.Length).Append(' ').Append(SqlVector<float>.Null is null).Append(';');
@@ -137,6 +168,18 @@ public class JsonVectorCodeBothEnginesTests
                             End While
                         End Using
                     End Using
+                    Using near As New SqlCommand("SELECT COUNT(*) FROM dbo.Doc WHERE VECTOR_DISTANCE('euclidean', Embedding, @Query) < 1", connection)
+                        near.Parameters.Add("@Query", SqlDbType.Vector).Value = New SqlVector(Of Single)(New Single() {1, 2, 2.5F})
+                        output.Append(near.ExecuteScalar()).Append(";")
+                    End Using
+                    Using read As New SqlCommand("SELECT Embedding FROM dbo.Doc", connection)
+                        Using reader = read.ExecuteReader()
+                            While reader.Read()
+                                Dim vector = reader.GetSqlVector(Of Single)(0)
+                                output.Append(String.Join(",", vector.Memory.ToArray())).Append("|").Append(vector.Length).Append(";")
+                            End While
+                        End Using
+                    End Using
                 End Using
                 Dim empty = SqlVector(Of Single).CreateNull(2)
                 output.Append(empty.IsNull).Append(" ").Append(empty.Length)
@@ -149,10 +192,12 @@ public class JsonVectorCodeBothEnginesTests
         "1|{\"a\":[1,2,{\"b\":null}]}|text|False|0|3;"
         + "2|[\"x\",1.5,true]|text|False|5|3;"
         + "3|Null|null|True|Null|Null;"
-        + "near 2;null vector True 3 True;bad json;null value;";
+        + "near 2;near without cast 1;parallel 1;set type 1;"
+        + "v1 1,2.5,-3 3 1,2.5,-3;v2 4,6.5,-3 3 4,6.5,-3;v3 Null Null;"
+        + "null vector True 3 True;bad json;null value;";
 
     [TestCase(CSharp, "Sample.cs", Expected)]
-    [TestCase(VisualBasic, "Sample.vb", "[1]|3;True 2")]
+    [TestCase(VisualBasic, "Sample.vb", "[1]|3;1;1,2,2|3;True 2")]
     public async Task SameOutputAfterConvertingDatabaseAndCode(string program, string file, string expected)
     {
         var options = new ConversionOptions { TargetVersion = Engines.TargetVersion, Extensions = new HashSet<string> { PermittedExtensions.Vector } };
@@ -166,11 +211,26 @@ public class JsonVectorCodeBothEnginesTests
         var converted = new CodeConverter(new CodeConversionOptions(options, SemanticModel.Build(db))).ConvertFile(file, program);
         Assert.That(converted.Diagnostics.Where(d => d.Severity == Severity.Error), Is.Empty, string.Join("\n", converted.Diagnostics));
         Assert.That(converted.NewText, Does.Not.Contain("SqlClient").And.Not.Contain("Microsoft.Data").And.Contain("PostgresSqlJson"), converted.NewText);
-        Assert.That(converted.Helpers, Does.Contain(CodeHelpers.SqlTypes));
+        Assert.That(converted.Helpers, Does.Contain(CodeHelpers.SqlTypes).And.Contain(CodeHelpers.SqlVector));
 
         string language = file.EndsWith(".vb", StringComparison.Ordinal) ? "VB" : "C#";
         string before = SampleProgram.Run(program, language, source.ConnectionString);
-        string afterRun = SampleProgram.Run([converted.NewText, .. converted.Helpers.Select(h => CodeHelpers.Source(h, language))], language, target.ConnectionString);
+        // Npgsql keeps a data source per connection string, made at its first Open with the type
+        // mappings registered by then: the schema was applied over target.ConnectionString before
+        // the converted program registered pgvector's plugin, as an application's own process would not.
+        string sample = new NpgsqlConnectionStringBuilder(target.ConnectionString) { ApplicationName = "sample_" + language }.ConnectionString;
+        string afterRun;
+        try
+        {
+            afterRun = SampleProgram.Run([converted.NewText, .. converted.Helpers.Select(h => CodeHelpers.Source(h, language))], language, sample, typeof(Pgvector.Vector).Assembly);
+        }
+        finally
+        {
+            // The registration is global to the process: take it away so that each language's program registers it itself.
+#pragma warning disable CS0618
+            NpgsqlConnection.GlobalTypeMapper.Reset();
+#pragma warning restore CS0618
+        }
         Assert.Multiple(() =>
         {
             Assert.That(before, Is.EqualTo(expected));

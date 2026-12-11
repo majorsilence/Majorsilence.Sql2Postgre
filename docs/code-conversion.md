@@ -112,11 +112,21 @@ types in full:
     data reader); parameter values in a file that uses SqlTypes go through
     `PostgresSqlTypes.Value(…)`, since Npgsql writes no SqlTypes value; reading `parameter.SqlValue`
     becomes `PostgresSqlTypes.SqlValue(parameter)`. SqlClient's `SqlJson` and `SqlVector<T>` become
-    `PostgresSqlJson` and `PostgresSqlVector<T>` in the same file, `GetSqlJson` is served, and
-    `SqlDbType.Vector` sends a `real[]` (WP A.17).
-- **Reported:** SqlClient-only features (S2P8008), `GetSqlVector` (Npgsql reads a pgvector column
-  only through a type plugin), and an
-  `AsTableValuedParameter` call with no receiver (S2P8003, Error).
+    `PostgresSqlJson` and `PostgresSqlVector<T>`, and `GetSqlJson` is served (WP A.17);
+  - vectors (S2P8007, WP A.18) go through pgvector's Npgsql plugin, the `Pgvector` package, which
+    `sql2pg code` adds to the project file: `GetSqlVector<T>` and `GetSqlValue` give a
+    `PostgresSqlVector<T>` (from `PostgresSqlVector.cs` / `.vb`, the part of `PostgresSqlTypes` that
+    uses the package), a vector parameter is sent as pgvector's `Vector` and compares with a vector
+    column without a cast, and `SqlDbType.Vector` becomes `DbType.Object`. The plugin is registered
+    on Npgsql's global type mapper before the first connection is made: by a module initializer
+    in C#, and in VB by a `PostgresSqlTypes.UseVector()` call the converter puts before each
+    statement that makes a connection.
+- **Reported:** SqlClient-only features (S2P8008), and an `AsTableValuedParameter` call with no
+  receiver (S2P8003, Error).
+- **Not converted yet:** EF Core entities with `SqlVector<float>` properties and
+  `EF.Functions.VectorDistance` (the type becomes `PostgresSqlVector<float>`, which EF Core cannot
+  map: use pgvector's `Vector` with `Pgvector.EntityFrameworkCore`), Dapper with vectors, and
+  `GetFieldValue<SqlVector<float>>` / `GetFieldValue<SqlJson>` (use `GetSqlVector` / `GetSqlJson`).
 
 ## SQL in code
 
@@ -229,4 +239,5 @@ In files that import `Microsoft.EntityFrameworkCore`:
 - **Project files.** `Microsoft.EntityFrameworkCore.SqlServer` becomes
   `Npgsql.EntityFrameworkCore.PostgreSQL` at the release for the same EF Core major, and
   `Microsoft.Data.SqlClient` becomes `Npgsql`. This applies in `.csproj`, `.vbproj` and
-  `Directory.Packages.props` (S2P8044).
+  `Directory.Packages.props` (S2P8044). A project whose code uses vectors gets the `Pgvector`
+  package next to Npgsql, and a `Directory.Packages.props` above it a `PackageVersion` for it.

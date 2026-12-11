@@ -10,12 +10,12 @@ paste it. Written 2026-12-11, during WP 4.37 (SQL Server 2025 as a source).
 - **0.1.0 is released** (2026-12-09): tag `v0.1.0`, a published GitHub release, and all eight
   packages with symbols on nuget.org (`dotnet tool install -g Majorsilence.Sql2Postgre.Cli`).
   `main` is now 0.1.1 (`Directory.Build.props`); see "Making a release".
-- **Nothing in the plan is open.** WPs 4.1–4.37 and A.1–A.17 are done.
-- **A question for the maintainer** (WP A.17): `GetSqlVector` stays reported because Npgsql reads a
-  pgvector column only through a type plugin. Serving it means adding a pgvector plugin package to
-  converted projects (registered on the data source or Npgsql's global type mapper), or writing a
-  converter against Npgsql's experimental type API. Ask before doing either. WP 4.37 (SQL Server 2025 as a source, chosen by the
-  maintainer 2026-12-10) left `JSON_CONTAINS` reported: the probes did not show its rules.
+- **Nothing in the plan is open.** WPs 4.1–4.37 and A.1–A.18 are done.
+- **The `Pgvector` NuGet package is approved** (maintainer, 2026-12-11) for converted projects:
+  the Pgvector packages only (pgvector-dotnet, MIT), as a dependency, never read or copied into
+  this repository. Any other new package still needs approval. WP A.18 uses it to serve
+  `GetSqlVector` and to send vector parameters that compare without a cast. WP 4.37 (SQL Server 2025 as a source, chosen by the maintainer 2026-12-10) left
+  `JSON_CONTAINS` reported: the probes did not show its rules.
 
 ## Read first
 
@@ -124,6 +124,7 @@ paste it. Written 2026-12-11, during WP 4.37 (SQL Server 2025 as a source).
 | 4.36 | Graph paths (SHORTEST_PATH) | fc18309 |
 | 4.37 | SQL Server 2025 as a source | b025d24 |
 | A.17 | SqlClient's json and vector types in application code | 2bfdd6a |
+| A.18 | Vectors in application code through the Pgvector package | (this commit) |
 
 Stages 0–3 and Stage A's WPs A.1–A.6 (the C#/VB code converter) were already done.
 
@@ -164,7 +165,10 @@ None of these is in the plan, and none stands out: say so to the maintainer rath
 work.
 
 - **Application code still reported:**
-  - `GetSqlVector` (S2P8007): Npgsql reads pgvector only through a plugin (see the question above);
+  - vectors in EF Core (entities with `SqlVector<float>` properties, `EF.Functions.VectorDistance`:
+    `Pgvector.EntityFrameworkCore`, approved with the other Pgvector packages) and in Dapper
+    (`Pgvector.Dapper` 0.3.1 depends on the deprecated `System.Data.SqlClient`: ask before using
+    it); `GetFieldValue<SqlVector<float>>` and `GetFieldValue<SqlJson>` (BACKLOG, Notes for later);
   - `EF.Functions` full-text `Contains` and `FreeText` where no configuration can be known
     (S2P8042): without `--source` and a language, or columns that disagree;
   - EF migrations made for SQL Server (S2P8043): regenerate them rather than convert them;
@@ -280,6 +284,11 @@ SQL2PG_PG_VERSION=18 dotnet test tests/Majorsilence.Sql2Postgre.Corpus.Tests
   `Engines.SqlServerBuilder`). Uncapped, a heavy workload filled Docker Desktop's VM, which then
   stopped with every container in it. Memory-optimized durable tables need
   `DELAYED_DURABILITY = FORCED` there to run at a usable speed.
+- **Npgsql type plugins in tests** (WP A.18): a converted program registers pgvector on Npgsql's
+  global type mapper, which is process-wide and applies only to data sources made afterwards (a
+  connection binds one when it gets its connection string). `JsonVectorCodeBothEnginesTests` runs
+  the converted program on its own connection string (`ApplicationName`) and calls
+  `GlobalTypeMapper.Reset()` afterwards, so each language's program must register it itself.
 - **Helper classes for converted code** (WP A.7) are embedded resources in
   `CodeConversion/Helpers/*.cs.txt` / `*.vb.txt`, read through `CodeHelpers`. The item needs
   `WithCulture="false"`: otherwise MSBuild reads `.cs` as the Czech culture and leaves the C# one out.

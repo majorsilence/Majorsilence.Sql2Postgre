@@ -1,5 +1,6 @@
 Imports System
 Imports System.Data
+Imports System.Threading.Tasks
 Imports Microsoft.Data
 Imports Microsoft.Data.SqlClient
 Imports Microsoft.Data.SqlTypes
@@ -15,7 +16,23 @@ Public Module Documents
         End Using
     End Sub
 
-    Public Function Read(connection As SqlConnection, id As Integer) As String
+    Public Async Function Count(connectionString As String, query As Single()) As Task(Of Integer)
+        Using connection As New SqlConnection(connectionString)
+            Await connection.OpenAsync()
+            Using near As New SqlCommand("SELECT COUNT(*) FROM dbo.Doc WHERE VECTOR_DISTANCE('euclidean', Embedding, @Query) < 1", connection)
+                near.Parameters.Add("@Query", SqlDbType.Vector).Value = New SqlVector(Of Single)(query)
+                Dim other As New SqlParameter With {.ParameterName = "@Other", .SqlDbType = SqlDbTypeExtensions.Vector}
+                other.SqlDbType = System.Data.SqlDbType.Vector
+                other.SqlDbType = System.Data.SqlDbType.Int
+                Return CInt(Await near.ExecuteScalarAsync())
+            End Using
+        End Using
+    End Function
+
+    Public Function Read(connectionString As String, id As Integer) As String
+        Dim connection As New SqlConnection(connectionString)
+        If id < 0 Then connection = New SqlConnection(connectionString & ";Pooling=false")
+        connection.Open()
         Using reader As SqlDataReader = New SqlCommand("SELECT Body FROM dbo.Doc", connection).ExecuteReader()
             If Not reader.Read() Then Return ""
             Dim body As SqlJson = reader.GetSqlJson(0)

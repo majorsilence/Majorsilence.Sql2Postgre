@@ -161,6 +161,7 @@ Use the latest **stable** (non-prerelease) version at implementation time. Versi
 | `System.IO.Hashing` | 11.x | Data (XxHash64 for verification) |
 | `NUnit`, `NUnit3TestAdapter`, `NUnit.Analyzers`, `Microsoft.NET.Test.Sdk`, `coverlet.collector` | latest stable | tests (if NUnit 5 gives adapter trouble, use the latest NUnit 4.x, as majorsilence.crystal does) |
 | `Testcontainers.MsSql`, `Testcontainers.PostgreSql` | 4.x | Integration, Corpus tests |
+| `Pgvector` (pgvector-dotnet, MIT) | 0.3.x | Integration tests (to compile converted samples); `sql2pg code` adds it to converted projects that use vectors (WP A.18). Approved by the maintainer 2026-12-11, for the Pgvector packages only |
 
 `.dacpac` support and `Microsoft.SqlServer.DacFx` are **out of scope** for this plan.
 
@@ -2330,7 +2331,59 @@ Done: `SqlJson` and `SqlVector<T>` become `PostgresSqlJson` and `PostgresSqlVect
 (`GetString`, `GetFieldValue<byte[]>`, `GetValue` and even `GetFieldType` throw; only
 `UnknownResultTypeList`, set on the command before it runs, gives the text), so serving it needs
 either a pgvector plugin package in the converted project or a converter written against Npgsql's
-experimental type API. Both are a dependency decision for the maintainer.
+experimental type API. Both are a dependency decision for the maintainer. (Decided 2026-12-11: the
+`Pgvector` package; WP A.18.)
+
+#### WP A.18 — Vectors in application code through the Pgvector package (S) — done
+
+The maintainer approved the `Pgvector` NuGet package (pgvector-dotnet, MIT) for converted projects
+on 2026-12-11: the Pgvector packages only, as a dependency of the converted project, never read
+or copied into this repository. Any other new package still needs approval.
+
+- **Package.** A converted C# or VB file that uses vectors (`SqlVector<T>`, `GetSqlVector`,
+  `SqlDbType.Vector`, `SqlDbTypeExtensions.Vector`) gets the Pgvector part of `PostgresSqlTypes`
+  (a second file of the partial class, `PostgresSqlVector.cs` / `.vb`), and `sql2pg code` adds
+  `<PackageReference Include="Pgvector" Version="0.3.2" />` to that project's `.csproj` /
+  `.vbproj`, next to the Npgsql reference (no version under central package management, and a
+  `PackageVersion` in `Directory.Packages.props`). Pgvector 0.3.2 needs Npgsql 8.0.5 or later,
+  which every Npgsql version the converter writes is.
+- **Registration.** Code that does `new NpgsqlConnection(cs)` has no data source builder to call
+  `UseVector()` on, so the plugin goes on Npgsql's global type mapper. Probed on Npgsql 10.0.3:
+  `NpgsqlConnection.GlobalTypeMapper` is `[Obsolete]` (CS0618) but works, for every data source
+  built after the call (`new NpgsqlConnection`, `NpgsqlDataSource.Create`, a builder without
+  `UseVector`); a data source built before it never reads vectors, even after `ClearAllPools` or
+  `ReloadTypes`; calling it again is harmless. A connection is bound to its data source when it
+  gets its connection string (the constructor), not at `Open`. So `PostgresSqlTypes.UseVector()`
+  registers it (the obsolete warning suppressed there). C#: a `[ModuleInitializer]` calls it
+  when the assembly loads. VB has no module initializers (BC42381, ignored), so the converter
+  calls it before each statement that makes a connection (`New SqlConnection(…)`) in a VB file
+  that uses vectors, and reports (Warning) that a connection made earlier elsewhere needs the call
+  at startup.
+- **Reads.** `GetSqlVector<T>(i)` is a `PostgresSqlTypes` extension that reads `Pgvector.Vector`
+  and returns `PostgresSqlVector<T>` (float; a NULL has Length 0: PostgreSQL does not send the
+  column's dimension). `GetSqlValue` gives a `PostgresSqlVector<float>` for a vector column.
+- **Writes.** `PostgresSqlTypes.Value` sends a `Pgvector.Vector`, which compares with a vector
+  column without a cast. `SqlDbType.Vector` becomes `DbType.Object` (Npgsql then takes the type
+  from the value; no `NpgsqlDbType` writes a `Vector`): in the parameter constructor;
+  `Parameters.Add(name, SqlDbType.Vector)` becomes `Parameters.Add(new NpgsqlParameter(name,
+  DbType.Object))`; `p.SqlDbType = SqlDbType.Vector` becomes `p.DbType = DbType.Object`.
+- **Not in this WP** (follow-ups): EF Core entities with `SqlVector<float>` properties and
+  `EF.Functions.VectorDistance` (`Pgvector.EntityFrameworkCore`, `UseVector()` in `UseNpgsql`,
+  and the distance functions: a WP of its own); Dapper (`Pgvector.Dapper`'s type handler; its
+  0.3.1 depends on the deprecated `System.Data.SqlClient`, which a converted project should not
+  get back); `GetFieldValue<SqlVector<float>>` and `GetFieldValue<SqlJson>`, which are renamed
+  but not served.
+- Diagnostics: S2P8007 for `GetSqlVector` becomes a Warning (served), plus the registration
+  report; `docs/diagnostics.md` and `docs/code-conversion.md`.
+- Tests: golden files (`adonet/sql-json-vector`, and project files converted for a project that
+  uses vectors in `Golden/pgvector/`); the both-engines program reads vectors with
+  `GetSqlVector<float>` and `GetSqlValue` and compares a vector parameter without a cast, on SQL
+  Server 2025 and, converted, on PostgreSQL 15 and 18 with pgvector.
+
+Done as planned, plus: with the `vector` extension disabled the columns are `real[]`, so vectors in
+code are reported (S2P8007, Error); a fully qualified `System.Data.SqlDbType.X` is rewritten whole.
+Departure: in VB the registration goes before each statement that makes a connection, not before
+`Open`: the probe showed Npgsql binds the data source when the connection gets its string.
 
 #### Waiting for the maintainer
 
