@@ -1,0 +1,2 @@
+SELECT N'a' || N'b' AS ab, 'n=' || 5 AS n, CAST('2024-01-02' AS date) || ' x' AS d, 0x0102 || 0x03 AS bytes, NULL || 'x' AS nul,
+       SUBSTRING('abcdef', 3) AS tail, SUBSTRING(0x010203, 2) AS btail;

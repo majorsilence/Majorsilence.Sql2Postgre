@@ -117,6 +117,10 @@ public sealed record TablePlan(Table Source, PgName Target, IReadOnlyList<Column
                 return new(c, target, pgType, NpgsqlDbType.Bytea, [src], (r, i, _) => r.IsDBNull(i) ? null : (byte[])r.GetValue(i));
             case "xml":
                 return new(c, target, pgType, NpgsqlDbType.Xml, [$"CAST({src} AS nvarchar(max))"], StringReader);
+            case "json" when baseType is "jsonb" or "json":
+                // SQL Server 2025's json, read as its text.
+                return new(c, target, pgType, baseType == "jsonb" ? NpgsqlDbType.Jsonb : NpgsqlDbType.Json,
+                    [$"CAST({src} AS nvarchar(max))"], StringReader);
             case "sql_variant" or "hierarchyid":
                 return new(c, target, pgType, NpgsqlDbType.Text, [$"CAST({src} AS nvarchar(4000))"], StringReader);
             case "geography" or "geometry" when baseType is "geography" or "geometry":

@@ -2279,13 +2279,22 @@ function's page) and the 2025 engine itself (`mcr.microsoft.com/mssql/server:202
   - `json` → `jsonb`, in columns, variables, parameters, `CAST`/`CONVERT` and function results
     (S2P1199 today); `json` values written as text.
   - `vector(n)` keeps its dimension (the DDL path loses it today); `vector(n, float16)` →
-    pgvector's `halfvec(n)`. Without the `vector` extension both stay `real[]` (S2P1107).
+    `vector(n)` (float32 holds every float16 value exactly; pgvector's `halfvec` would halve the
+    storage but needs its own copy and verify path, so it waits for a user who asks). Without
+    the `vector` extension both stay `real[]` (S2P1107). **Done** (types part).
   - The catalog reader reads both types (`sys.columns` vector dimensions and base type on 2025);
     the data copier copies them (JSON text into `jsonb`; vectors through their JSON array text).
+    **Done**; data verification compares json as the document and vectors as their elements.
   - `CREATE JSON INDEX` → a GIN index on the column (`jsonb_path_ops`) where its paths allow, else
     reported. Vector indexes and `VECTOR_SEARCH` are preview features in 2025: reported.
 - **Built-ins**, each translated to core PostgreSQL or pgvector (15–19), or a `mssql_compat` helper,
   after its behaviour is probed on 2025:
+  - **Done** (second part): `||` and `||=`, `SUBSTRING` without a length, `UNISTR`, `PRODUCT`,
+    `BASE64_*`, the five scalar `REGEXP_*` functions (S2P3057), `JSON_OBJECT`, `JSON_ARRAY`,
+    `JSON_OBJECTAGG`, `JSON_ARRAYAGG`, `JSON_QUERY … WITH ARRAY WRAPPER`, the three vector
+    functions, and the four fuzzy matching functions (they run on 2025 without preview features;
+    S2P3058 for accent-insensitive collations). Left: `REGEXP_MATCHES`, `REGEXP_SPLIT_TO_TABLE`,
+    `JSON_CONTAINS`, JSON indexes, and reporting the AI functions.
   - `||` and `||=` (string concatenation) → `||` with SQL Server's NULL and type rules;
   - `SUBSTRING` without a length; `UNISTR` → `unistr` (PostgreSQL 14+) with SQL Server's escapes;
     `PRODUCT` (an aggregate); `BASE64_ENCODE` / `BASE64_DECODE` (`encode`/`decode` without

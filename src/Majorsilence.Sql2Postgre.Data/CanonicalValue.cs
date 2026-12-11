@@ -35,9 +35,64 @@ public static class CanonicalValue
         TimeOnly t => FormatTime(t.ToTimeSpan()),
         TimeSpan ts => FormatTime(ts),
         Guid g => g.ToString("D"),
+        byte[] bytes when typeName?.StartsWith("vector", StringComparison.Ordinal) == true => FormatFloats(PgvectorFloats(bytes)),
         byte[] bytes => Convert.ToHexStringLower(bytes),
+        float[] floats => FormatFloats(floats),
         _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? Null,
     };
+
+    /// <summary>
+    /// A JSON document with no whitespace and each object's keys in ordinal order; numbers and
+    /// strings as written. SQL Server's json and PostgreSQL's jsonb write the same document with
+    /// different key order and spacing.
+    /// </summary>
+    public static string CanonicalJson(string json)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var buffer = new System.IO.MemoryStream();
+        using (var writer = new System.Text.Json.Utf8JsonWriter(buffer, new System.Text.Json.JsonWriterOptions
+               { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+            Write(doc.RootElement, writer);
+        return System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+
+        static void Write(System.Text.Json.JsonElement e, System.Text.Json.Utf8JsonWriter w)
+        {
+            switch (e.ValueKind)
+            {
+                case System.Text.Json.JsonValueKind.Object:
+                    w.WriteStartObject();
+                    foreach (var p in e.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal))
+                    {
+                        w.WritePropertyName(p.Name);
+                        Write(p.Value, w);
+                    }
+                    w.WriteEndObject();
+                    break;
+                case System.Text.Json.JsonValueKind.Array:
+                    w.WriteStartArray();
+                    foreach (var item in e.EnumerateArray())
+                        Write(item, w);
+                    w.WriteEndArray();
+                    break;
+                default:
+                    e.WriteTo(w);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>pgvector's binary form (int16 dimensions, int16 unused, big-endian float4 elements) as its elements.</summary>
+    private static float[] PgvectorFloats(byte[] bytes)
+    {
+        int n = System.Buffers.Binary.BinaryPrimitives.ReadInt16BigEndian(bytes);
+        var floats = new float[n];
+        for (int i = 0; i < n; i++)
+            floats[i] = System.Buffers.Binary.BinaryPrimitives.ReadSingleBigEndian(bytes.AsSpan(4 + 4 * i));
+        return floats;
+    }
+
+    private static string FormatFloats(float[] floats) =>
+        "[" + string.Join(",", floats.Select(f => f.ToString("R", CultureInfo.InvariantCulture))) + "]";
 
     /// <summary>Invariant, no trailing zeros after the point, and negative zero as <c>0</c>.</summary>
     private static string FormatDecimal(decimal d)

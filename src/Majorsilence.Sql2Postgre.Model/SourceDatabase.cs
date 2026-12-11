@@ -25,6 +25,8 @@ public sealed record SqlServerType(string Name, int? Length = null, int? Precisi
             return $"{Name}({p},{Scale ?? 0})";
         if (Scale is int s && Name is "datetime2" or "time" or "datetimeoffset")
             return $"{Name}({s})";
+        if (Length is int d && Name == "vector")
+            return Precision == 16 ? $"vector({d}, float16)" : $"vector({d})";
         return Name;
     }
 }

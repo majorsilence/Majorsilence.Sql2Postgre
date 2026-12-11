@@ -43,7 +43,14 @@ public static class SqlServerCatalogReader
             r => (r.GetString(0), r.GetString(1), (int)r.GetByte(2)), ct)).Single();
         var schemas = await QueryAsync(conn, CatalogQueries.Schemas, r => r.GetString(0), ct);
 
+        // SQL Server 2025's vector columns: the dimension count and element type, which max_length
+        // alone cannot tell apart (a float16 element takes 2 bytes, a float32 one 4).
+        var vectors = (await QueryAsync(conn, CatalogQueries.VectorColumns,
+                r => (Key: (r.GetInt32(0), r.GetInt32(1)), Dimensions: r.GetInt32(2), BaseType: r.GetString(3)), ct))
+            .ToDictionary(v => v.Key, v => v.BaseType.Equals("float16", StringComparison.OrdinalIgnoreCase)
+                ? new SqlServerType("vector", v.Dimensions, Precision: 16) : new SqlServerType("vector", v.Dimensions));
         var columns = (await QueryAsync(conn, CatalogQueries.Columns, r => (Id: r.GetInt32(0), Column: ReadColumn(r)), ct))
+            .Select(x => vectors.TryGetValue((x.Id, x.Column.Ordinal), out var vector) ? (x.Id, Column: x.Column with { Type = vector }) : x)
             .ToLookup(x => x.Id, x => x.Column);
         var indexColumns = (await QueryAsync(conn, CatalogQueries.IndexColumns, r => new
         {
@@ -206,6 +213,8 @@ public static class SqlServerCatalogReader
         {
             "char" or "varchar" or "binary" or "varbinary" => maxLength,
             "nchar" or "nvarchar" => maxLength == -1 ? -1 : maxLength / 2,
+            // An 8-byte header and 4 bytes a float32 element (VectorColumns corrects a float16 one).
+            "vector" when maxLength > 8 => (maxLength - 8) / 4,
             _ => null,
         };
         int? prec = name is "decimal" or "numeric" or "float" or "real" ? precision : null;

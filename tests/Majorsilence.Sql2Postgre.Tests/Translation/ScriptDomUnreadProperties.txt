@@ -62,10 +62,6 @@ BeginTransactionStatement.MarkDescription  WITH MARK: a log mark for restores
 WithCtesAndXmlNamespaces.ChangeTrackingContext  WITH CHANGE_TRACKING_CONTEXT tags change-tracking rows; PostgreSQL has no change tracking
 
 # Reached only in code the converter reports or does not convert.
-FunctionCall.AbsentOrNullOnNull  JSON_OBJECT / JSON_ARRAY, which are reported (S2P3001)
-FunctionCall.JsonOrderByClause  JSON_ARRAYAGG, which is reported (S2P3001)
-FunctionCall.JsonParameters  JSON_OBJECT, which is reported (S2P3001)
-FunctionCall.WithArrayWrapper  JSON_QUERY … WITH ARRAY WRAPPER (SQL Server 2025), which the TSql160 parser rejects
 FromClause.PredictTableReference  PREDICT, which is reported (S2P3053)
 AdHocDataSource.InitString  OPENDATASOURCE, which is reported (S2P3001)
 AdHocDataSource.ProviderName  OPENDATASOURCE, which is reported (S2P3001)

@@ -52,6 +52,8 @@ public sealed partial class ExpressionTranslator
 
         if (CatalogFunction(name, f, c) is { } catalog)
             return catalog;
+        if (RegexFunction(name, f, c) is { } regex)
+            return regex;
 
         switch (name)
         {
@@ -130,9 +132,13 @@ public sealed partial class ExpressionTranslator
                 return Compat("charindex", a.Count == 2 ? [needle, haystack] : [needle, haystack, Arg(2)], c, f);
             }
             case "SUBSTRING":
-                Arity(3);
+            {
+                // SQL Server 2025 makes the length optional: to the end, as substr's two-argument form.
+                Arity(2, 3);
                 // Of binary data, its bytes: as text it would be their hex digits.
-                return Call("substr", TypeRules.IsBinary(TypeOf(a[0], c)) ? Arg(0) : PaddedArg(0), Arg(1), Arg(2));
+                var value = TypeRules.IsBinary(TypeOf(a[0], c)) ? Arg(0) : PaddedArg(0);
+                return a.Count == 2 ? Call("substr", value, Arg(1)) : Call("substr", value, Arg(1), Arg(2));
+            }
             case "LEFT" or "RIGHT":
                 Arity(2);
                 return Call(name.ToLowerInvariant(), PaddedArg(0), Arg(1));
@@ -203,6 +209,49 @@ public sealed partial class ExpressionTranslator
                 Arity(2);
                 return CompatIn("graph", "graph_id_from_parts",
                     [PgLiteral.String(name.StartsWith("NODE", StringComparison.Ordinal) ? "node" : "edge"), new PgCast(Arg(0), "integer"), new PgCast(Arg(1), "bigint")], c, f);
+            // ---- SQL Server 2025 ----
+            case "BASE64_ENCODE":
+            {
+                Arity(1, 2);
+                // PostgreSQL breaks the text every 76 characters; SQL Server does not. URL-safe is
+                // - and _ for + and /, without the = padding.
+                var plain = Call("translate", Call("encode", Arg(0), PgLiteral.String("base64")), new PgLiteral("E'\\n'"), PgLiteral.String(""));
+                var urlSafe = Call("rtrim", Call("translate", Call("encode", Arg(0), PgLiteral.String("base64")), new PgLiteral("E'+/\\n'"), PgLiteral.String("-_")), PgLiteral.String("="));
+                return a.Count == 1 || a[1] is IntegerLiteral { Value: "0" } ? plain
+                    : a[1] is IntegerLiteral { Value: "1" } ? urlSafe
+                    : new PgCase(null, [new PgWhen(new PgBinary("=", new PgCast(Arg(1), "integer"), new PgLiteral("1")), urlSafe)], plain);
+            }
+            case "BASE64_DECODE":
+                Arity(1);
+                return Compat("base64_decode", [new PgCast(TextArg(0), "text")], c, f);
+            case "UNISTR":
+                Arity(1, 2);
+                return Unistr(f, c);
+            case "EDIT_DISTANCE":
+            {
+                Arity(2, 3);
+                var (x, y) = FuzzyArguments(f, c);
+                return CompatIn("fuzzy", "edit_distance", a.Count == 2 ? [x, y] : [x, y, new PgCast(Arg(2), "integer")], c, f);
+            }
+            case "EDIT_DISTANCE_SIMILARITY":
+            {
+                Arity(2);
+                var (x, y) = FuzzyArguments(f, c);
+                return CompatIn("fuzzy", "edit_distance_similarity", [x, y], c, f);
+            }
+            case "JARO_WINKLER_DISTANCE" or "JARO_WINKLER_SIMILARITY":
+            {
+                Arity(2);
+                var (x, y) = FuzzyArguments(f, c);
+                var similarity = CompatIn("fuzzy", "jaro_winkler", [x, y], c, f);
+                return name == "JARO_WINKLER_DISTANCE"
+                    ? new PgBinary("-", new PgLiteral("1"), similarity)
+                    : new PgCast(Call("round", new PgCast(new PgBinary("*", similarity, new PgLiteral("100")), "numeric")), "integer");
+            }
+            case "JSON_OBJECT":
+                return JsonObject(f, c);
+            case "JSON_ARRAY":
+                return JsonArray(f, c);
             case "COMPRESS":
                 Arity(1);
                 return Compressed(f, c);
@@ -323,6 +372,8 @@ public sealed partial class ExpressionTranslator
             case "JSON_VALUE":
                 Arity(2);
                 return new PgBinary("#>>", new PgCast(Arg(0), "json"), PgLiteral.String(JsonPath(a[1], f)));
+            case "JSON_QUERY" when f.WithArrayWrapper:
+                return JsonQueryWrapped(f, c);
             case "JSON_QUERY":
                 Arity(1, 2);
                 return new PgCast(a.Count == 1 ? new PgCast(Arg(0), "json") : new PgBinary("#>", new PgCast(Arg(0), "json"), PgLiteral.String(JsonPath(a[1], f))), "text");
@@ -345,6 +396,29 @@ public sealed partial class ExpressionTranslator
             case "VECTOR_DISTANCE":
                 Arity(3);
                 return VectorDistance(f, c);
+            case "VECTOR_NORM":
+                Arity(2);
+                return Extension(PermittedExtensions.Vector, VectorNorm(Arg(0), NormType(f, a[1]), f), f, c);
+            case "VECTOR_NORMALIZE":
+            {
+                Arity(2);
+                string norm = NormType(f, a[1]);
+                var v = Arg(0);
+                // l2_normalize for the Euclidean norm; the others divide each element by the norm.
+                PgExpr normalized = norm == "norm2"
+                    ? Call("l2_normalize", v)
+                    : new PgCast(new PgTemplate("ARRAY(SELECT x / {1} FROM unnest(CAST({0} AS real[])) WITH ORDINALITY AS e (x, i) ORDER BY i)", [v, VectorNorm(v, norm, f)]), "vector");
+                return Extension(PermittedExtensions.Vector, normalized, f, c);
+            }
+            case "VECTORPROPERTY":
+                Arity(2);
+                return (a[1] as StringLiteral)?.Value.ToLowerInvariant() switch
+                {
+                    "dimensions" => Extension(PermittedExtensions.Vector, Call("vector_dims", Arg(0)), f, c),
+                    // pgvector's vector holds float32, the type every SQL Server vector becomes.
+                    "basetype" => new PgCast(PgLiteral.String("float32"), "text"),
+                    _ => throw Untranslatable(f, "VECTORPROPERTY with a property other than 'Dimensions' or 'BaseType'"),
+                };
             default:
                 throw Untranslatable(f, $"the function {f.FunctionName.Value}");
         }
@@ -445,11 +519,42 @@ public sealed partial class ExpressionTranslator
         return call;
     }
 
+    /// <summary>
+    /// <c>UNISTR(s[, escape])</c>: PostgreSQL's <c>unistr</c> reads the same <c>\XXXX</c>,
+    /// <c>\+XXXXXX</c> and surrogate-pair escapes. PostgreSQL has no escape argument, so another
+    /// escape character is rewritten to <c>\</c> in a literal string; of any other string it is reported.
+    /// </summary>
+    private PgExpr Unistr(FunctionCall f, ExpressionContext c)
+    {
+        var a = f.Parameters;
+        if (a.Count == 1 || a[1] is StringLiteral { Value: "\\" })
+            return new PgFunctionCall("unistr", [new PgCast(Text(a[0], c), "text")]);
+        if (a[1] is not StringLiteral { Value: [var escape] } || a[0] is not StringLiteral { Value: var s })
+            throw Untranslatable(f, "UNISTR with an escape character other than \\, on a string that is not a literal");
+        var text = new System.Text.StringBuilder();
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (s[i] == escape && i + 1 < s.Length && s[i + 1] == escape)
+            {
+                text.Append(escape == '\\' ? "\\\\" : escape.ToString());
+                i++;
+            }
+            else if (s[i] == escape)
+                text.Append('\\');
+            else if (s[i] == '\\')
+                text.Append("\\\\");
+            else
+                text.Append(s[i]);
+        }
+        return new PgFunctionCall("unistr", [PgLiteral.String(text.ToString())]);
+    }
+
     // ---- aggregates and windows ----
 
     /// <summary>Whether a built-in function name (upper case) is an aggregate.</summary>
     public static bool IsAggregate(string name) => name is "COUNT" or "COUNT_BIG" or "SUM" or "AVG" or "MIN" or "MAX"
-        or "STDEV" or "STDEVP" or "VAR" or "VARP" or "STRING_AGG" or "GROUPING" or "CHECKSUM_AGG" or "APPROX_COUNT_DISTINCT";
+        or "STDEV" or "STDEVP" or "VAR" or "VARP" or "STRING_AGG" or "GROUPING" or "CHECKSUM_AGG" or "APPROX_COUNT_DISTINCT"
+        or "PRODUCT" or "JSON_OBJECTAGG" or "JSON_ARRAYAGG";
 
     /// <param name="values">The arguments already translated (a GRAPH PATH aggregate's), or null to translate f's.</param>
     private PgExpr Aggregate(FunctionCall f, string name, ExpressionContext c, IReadOnlyList<PgExpr>? values = null)
@@ -481,12 +586,34 @@ public sealed partial class ExpressionTranslator
             "VARP" => Agg("var_pop", args),
             "GROUPING" => Agg("GROUPING", args),
             "APPROX_COUNT_DISTINCT" => new PgFunctionCall("count", args) { Distinct = true },
+            "PRODUCT" => Product(f, args, distinct, c),
+            "JSON_OBJECTAGG" => JsonObjectAggregate(f, c),
+            "JSON_ARRAYAGG" => JsonArrayAggregate(f, c),
             "STRING_AGG" => new PgFunctionCall("string_agg", [PaddedText(f.Parameters[0], c), args[1]])
             {
                 OrderBy = f.WithinGroupClause?.OrderByClause?.OrderByElements.Select(o => SortKey(o, c)).ToList() ?? [],
             },
             _ => throw Untranslatable(f, $"the aggregate {name}"),
         };
+    }
+
+    /// <summary>
+    /// SQL Server 2025's <c>PRODUCT</c>, the mssql_compat aggregate of the argument's result type:
+    /// int for the smaller integers, bigint, decimal(38, 6) for decimal and money, float for float
+    /// and real (see product.sql).
+    /// </summary>
+    private PgExpr Product(FunctionCall f, IReadOnlyList<PgExpr> args, bool distinct, ExpressionContext c)
+    {
+        var type = TypeOf(f.Parameters[0], c);
+        string pgType = type?.Name switch
+        {
+            "tinyint" or "smallint" or "int" or "bit" => "integer",
+            "bigint" => "bigint",
+            "real" or "float" => "double precision",
+            _ => "numeric",
+        };
+        var call = (PgFunctionCall)Compat("product", [new PgCast(args[0], pgType)], c, f) with { Distinct = distinct };
+        return pgType == "numeric" ? new PgCast(call, types.Map(TypeRules.BuiltinReturnType("PRODUCT", [type])!).PgType) : call;
     }
 
     private PgExpr Windowed(FunctionCall f, string name, ExpressionContext c)
@@ -498,7 +625,10 @@ public sealed partial class ExpressionTranslator
                 PgFunctionCall call => call with { Over = over },
                 // AVG with its result truncated: trunc(avg(x)) or trunc(avg(x), scale), the window on avg.
                 PgCast { Operand: PgFunctionCall { Name: "trunc", Arguments: [PgFunctionCall avg, ..] } trunc } cast =>
-                    cast with { Operand = trunc with { Arguments = [avg with { Over = over }, .. trunc.Arguments.Skip(1)] } },                _ => throw Untranslatable(f, "this windowed aggregate"),
+                    cast with { Operand = trunc with { Arguments = [avg with { Over = over }, .. trunc.Arguments.Skip(1)] } },
+                // PRODUCT of decimal: CAST(product(x) AS numeric(38, 6)), the window on product.
+                PgCast { Operand: PgFunctionCall call } cast => cast with { Operand = call with { Over = over } },
+                _ => throw Untranslatable(f, "this windowed aggregate"),
             };
         string? pg = name switch
         {
@@ -793,6 +923,43 @@ public sealed partial class ExpressionTranslator
         return new PgFunctionCall("convert_to", [text, PgLiteral.String("UTF8")]);
     }
 
+    /// <summary>
+    /// The two strings of EDIT_DISTANCE or JARO_WINKLER, compared as the collation compares them:
+    /// lower-cased under a case-insensitive one (an explicit COLLATE first, then a column's, then
+    /// the database's). Accent-insensitivity is not reproduced (S2P3058).
+    /// </summary>
+    private (PgExpr A, PgExpr B) FuzzyArguments(FunctionCall f, ExpressionContext c)
+    {
+        var first = f.Parameters[0];
+        var second = f.Parameters[1];
+        string? collation = (first as PrimaryExpression)?.Collation?.Value ?? (second as PrimaryExpression)?.Collation?.Value
+            ?? TypeOf(first, c)?.Collation ?? TypeOf(second, c)?.Collation ?? model.Source?.DefaultCollation;
+        if (collation?.Contains("_AI", StringComparison.OrdinalIgnoreCase) == true)
+            c.Report(DiagnosticCodes.FuzzyMatchAccents, Severity.Warning,
+                $"The collation {collation} ignores accents; {f.FunctionName.Value} on PostgreSQL tells 'e' and 'é' apart: {Text(f)}");
+        bool caseInsensitive = collation?.Contains("_CI", StringComparison.OrdinalIgnoreCase) == true;
+        PgExpr Prepared(ScalarExpression e)
+        {
+            var text = new PgCast(Text(e, c), "text");
+            return caseInsensitive ? Lowered(text) : OnDefaultCollation(text);
+        }
+        return (Prepared(first), Prepared(second));
+    }
+
+    /// <summary>VECTOR_NORM's and VECTOR_NORMALIZE's norm: <c>norm1</c>, <c>norm2</c> or <c>norminf</c>.</summary>
+    private static string NormType(FunctionCall f, ScalarExpression type) =>
+        (type as StringLiteral)?.Value.ToLowerInvariant() is { } norm && norm is "norm1" or "norm2" or "norminf"
+            ? norm
+            : throw Untranslatable(f, $"{f.FunctionName.Value} with a norm other than 'norm1', 'norm2' or 'norminf' written out");
+
+    /// <summary>A vector's norm: pgvector's vector_norm (Euclidean), or the sum or largest of the elements' absolute values.</summary>
+    private static PgExpr VectorNorm(PgExpr v, string norm, FunctionCall f) => norm switch
+    {
+        "norm2" => new PgFunctionCall("vector_norm", [v]),
+        "norm1" => new PgTemplate("(SELECT sum(abs(y)) FROM unnest(CAST({0} AS real[])) AS norm_elements (y))::double precision", [v]),
+        _ => new PgTemplate("(SELECT max(abs(y)) FROM unnest(CAST({0} AS real[])) AS norm_elements (y))::double precision", [v]),
+    };
+
     private PgExpr VectorDistance(FunctionCall f, ExpressionContext c)
     {
         if (f.Parameters[0] is not StringLiteral { Value: var metric })
@@ -803,7 +970,8 @@ public sealed partial class ExpressionTranslator
         {
             "cosine" => new PgBinary("<=>", a, b),
             "euclidean" => new PgBinary("<->", a, b),
-            "dot" => new PgUnary("-", new PgBinary("<#>", a, b)),
+            // SQL Server's dot distance is the negative inner product, as pgvector's <#> is.
+            "dot" => new PgBinary("<#>", a, b),
             _ => throw Untranslatable(f, $"VECTOR_DISTANCE('{metric}')"),
         };
         return Extension(PermittedExtensions.Vector, distance, f, c);

@@ -13,6 +13,9 @@ public static class Engines
 {
     public const string SqlServerImage = "mcr.microsoft.com/mssql/server:2022-latest";
 
+    /// <summary>SQL Server 2025, for the tests of what it adds (WP 4.37); 2022 stays the default source.</summary>
+    public const string SqlServer2025Image = "mcr.microsoft.com/mssql/server:2025-latest";
+
     /// <summary>
     /// SQL Server sizes its memory from what the machine has, and memory-optimized tables grow
     /// with no limit. Unlimited, WideWorldImporters' data-load simulation filled Docker Desktop's
@@ -185,6 +188,67 @@ public static class Engines
         return Convert.ToHexString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(text.ToString())))[..16].ToLowerInvariant();
     }
 
+    private static readonly Lazy<Task<(MsSqlContainer? Container, string? Unavailable)>> SqlServer2025 =
+        new(StartSqlServer2025Async, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    /// <summary>
+    /// A second SQL Server, 2025 (<see cref="SqlServer2025Image"/>), started on first use, with a
+    /// 2 GB memory cap (the tests of 2025's types and functions need little, and CI runs two test
+    /// processes at once); ignores the test without Docker.
+    /// </summary>
+    public static async Task<string> SqlServer2025Async()
+    {
+        var (container, unavailable) = await SqlServer2025.Value;
+        if (unavailable is not null)
+            Assert.Ignore($"SQL Server 2025 is not available: {unavailable}");
+        return container!.GetConnectionString();
+    }
+
+    private static async Task<(MsSqlContainer?, string?)> StartSqlServer2025Async()
+    {
+        try
+        {
+            var container = new MsSqlBuilder(SqlServer2025Image).WithEnvironment("MSSQL_MEMORY_LIMIT_MB", "2048").Build();
+            await container.StartAsync();
+            return (container, null);
+        }
+        catch (DockerUnavailableException ex)
+        {
+            return (null, ex.Message);
+        }
+    }
+
+    private static readonly Lazy<Task<(PostgreSqlContainer? Container, string? Unavailable)>> PgVector =
+        new(StartPgVectorAsync, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    /// <summary>
+    /// A PostgreSQL with pgvector available (the stock image has none), built from
+    /// <c>Infrastructure/postgres-pgvector/Dockerfile</c> on first use; ignores the test without
+    /// Docker, or when the image cannot be built.
+    /// </summary>
+    public static async Task<string> PgVectorAsync()
+    {
+        var (container, unavailable) = await PgVector.Value;
+        if (unavailable is not null)
+            Assert.Ignore($"PostgreSQL with pgvector is not available: {unavailable}");
+        return container!.GetConnectionString();
+    }
+
+    private static async Task<(PostgreSqlContainer?, string?)> StartPgVectorAsync()
+    {
+        try
+        {
+            string image = await BuildAsync("postgres-pgvector", $"sql2pg-postgres-pgvector:{PostgresVersion}");
+            var container = new PostgreSqlBuilder(image).Build();
+            await container.StartAsync();
+            return (container, null);
+        }
+        catch (Exception ex) when (ex is DockerUnavailableException or DotNet.Testcontainers.Images.ImageBuildFailedException)
+        {
+            return (null, ex.Message);
+        }
+    }
+
     private static readonly Lazy<Task<(PostgreSqlContainer? Container, string? Unavailable)>> PgCron =
         new(StartPgCronAsync, LazyThreadSafetyMode.ExecutionAndPublication);
 
@@ -291,6 +355,10 @@ public static class Engines
             await pgCron.DisposeAsync();
         if (PgAudit.IsValueCreated && (await PgAudit.Value).Container is { } pgAudit)
             await pgAudit.DisposeAsync();
+        if (SqlServer2025.IsValueCreated && (await SqlServer2025.Value).Container is { } sql2025)
+            await sql2025.DisposeAsync();
+        if (PgVector.IsValueCreated && (await PgVector.Value).Container is { } pgVector)
+            await pgVector.DisposeAsync();
         if (!Started.IsValueCreated)
             return;
         var state = await Started.Value;

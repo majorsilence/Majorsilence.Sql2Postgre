@@ -1,0 +1,8 @@
+CREATE TABLE dbo.note (id int PRIMARY KEY, body nvarchar(100) NOT NULL);
+GO
+CREATE PROCEDURE dbo.append_mark @id int, @s varchar(20) AS
+BEGIN
+    SET @s ||= '+';
+    UPDATE dbo.note SET body ||= N'!' WHERE id = @id;
+    SELECT @s || body AS marked FROM dbo.note WHERE id = @id;
+END;

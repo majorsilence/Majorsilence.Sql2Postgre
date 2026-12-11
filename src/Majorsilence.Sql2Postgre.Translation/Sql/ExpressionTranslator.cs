@@ -86,6 +86,7 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
             new PgBetween(Compared(t.FirstExpression, t.SecondExpression, c), Compared(t.SecondExpression, t.FirstExpression, c),
                 Compared(t.ThirdExpression, t.FirstExpression, c), t.TernaryExpressionType == BooleanTernaryExpressionType.NotBetween),
         LikePredicate like => Like(like, c),
+        RegexpLikePredicate regex => RegexpLike(regex, c),
         FullTextPredicate ft => FullTextPredicate(ft, c),
         GraphMatchPredicate match => GraphMatch(match.Expression, c),
         GraphMatchRecursivePredicate or GraphMatchLastNodePredicate =>
@@ -209,6 +210,8 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
     {
         var lt = TypeOf(b.FirstExpression, c);
         var rt = TypeOf(b.SecondExpression, c);
+        if (b.BinaryExpressionType == BinaryExpressionType.Concat)
+            return Concat(b, lt, rt, c);
         if (b.BinaryExpressionType == BinaryExpressionType.Add)
         {
             bool ls = TypeRules.IsString(lt), rs = TypeRules.IsString(rt);
@@ -244,6 +247,32 @@ public sealed partial class ExpressionTranslator(ConversionOptions options, Name
             _ => throw Untranslatable(b, "this operator"),
         };
         return new PgBinary(op, AsRealIfOtherIs(Scalar(b.FirstExpression, c), lt, rt), AsRealIfOtherIs(Scalar(b.SecondExpression, c), rt, lt));
+    }
+
+    /// <summary>
+    /// SQL Server 2025's <c>||</c>: two binary values give their bytes one after the other;
+    /// otherwise both sides are strings, a value of another type converted as
+    /// <c>CAST(x AS varchar(max))</c> converts it. NULL on either side gives NULL, as PostgreSQL's
+    /// <c>||</c> on text does (unlike <c>CONCAT</c>).
+    /// </summary>
+    private PgExpr Concat(BinaryExpression b, SqlServerType? lt, SqlServerType? rt, ExpressionContext c)
+    {
+        if (TypeRules.IsBinary(lt) && TypeRules.IsBinary(rt))
+            return new PgBinary("||", Scalar(b.FirstExpression, c), Scalar(b.SecondExpression, c));
+        PgExpr Side(ScalarExpression e, SqlServerType? t)
+        {
+            if (TypeRules.IsString(t) || e is NullLiteral)
+                return Padded(e, Scalar(e, c), c);
+            if (t is null)
+                return new PgCast(Scalar(e, c), "text");
+            var asString = new CastCall
+            {
+                Parameter = e,
+                DataType = new SqlDataTypeReference { SqlDataTypeOption = SqlDataTypeOption.VarChar, Parameters = { new MaxLiteral() } },
+            };
+            return Scalar(asString, c);
+        }
+        return new PgBinary("||", Side(b.FirstExpression, lt), Side(b.SecondExpression, rt));
     }
 
     /// <summary>

@@ -1,0 +1,12 @@
+SELECT UNISTR(N'caf\00E9 \+01F600') AS u, UNISTR(N'x$0041$$', N'$') AS custom,
+       BASE64_ENCODE(0xFBFF) AS b64, BASE64_ENCODE(0xFBFF, 1) AS url, BASE64_DECODE('-_8') AS raw;
+GO
+SELECT PRODUCT(x) AS p, PRODUCT(DISTINCT x) AS pd, PRODUCT(CAST(x AS decimal(5, 2))) AS pdec, PRODUCT(CAST(x AS float)) AS pf
+FROM (VALUES (2), (3), (3)) AS t (x);
+GO
+SELECT x, PRODUCT(x) OVER (ORDER BY x ROWS UNBOUNDED PRECEDING) AS running FROM (VALUES (1), (2), (3)) AS t (x);
+GO
+SELECT REGEXP_COUNT('a1b22', '[0-9]') AS n, REGEXP_SUBSTR('a1b22c333', '[0-9]+', 1, 2) AS second,
+       REGEXP_INSTR('a1b22c333', '[0-9]+', 1, 2, 1) AS after_second, REGEXP_REPLACE('a.b c', '\bc|\.', '_') AS replaced,
+       REGEXP_REPLACE('a1b2', '([0-9])', '<\1>', 1, 2, 'i') AS second_only, REGEXP_SUBSTR('x' + CHAR(10) + 'y', 'x.y', 1, 1, 's') AS dotall
+WHERE REGEXP_LIKE('Hello', '^h.*o$', 'i') AND NOT REGEXP_LIKE('ab', '[[:digit:]]', 'm');

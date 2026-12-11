@@ -1,0 +1,10 @@
+CREATE TABLE dbo.doc (id int PRIMARY KEY, body json NOT NULL, embedding vector(3), half vector(2, float16));
+GO
+CREATE PROCEDURE dbo.put @id int, @body json, @v vector(3)
+AS
+BEGIN
+    DECLARE @j json = @body;
+    INSERT dbo.doc (id, body, embedding) VALUES (@id, @j, @v);
+    SELECT JSON_VALUE(body, '$.a') AS a, CAST(body AS nvarchar(max)) AS txt, VECTOR_DISTANCE('cosine', embedding, @v) AS d
+    FROM dbo.doc WHERE id = @id;
+END;

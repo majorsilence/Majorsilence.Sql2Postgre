@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- **SQL Server 2025's built-in functions** (WP 4.37):
+  - `||` and `||=` (for variables and `UPDATE … SET`): NULL on either side gives NULL, a value
+    of another type is converted as `CAST(x AS varchar(max))` converts it, and two binary values
+    give their bytes. `SUBSTRING(x, start)` without a length reads to the end.
+  - `UNISTR` becomes `unistr` (a custom escape character is rewritten in a literal string),
+    `BASE64_ENCODE` is `encode(…, 'base64')` without PostgreSQL's line breaks (the URL-safe form
+    too), `BASE64_DECODE` a helper that takes the URL-safe alphabet and missing padding.
+  - `PRODUCT` is an mssql_compat aggregate (int, bigint, decimal(38, 6) or float, as in SQL
+    Server; `DISTINCT` and `OVER` too).
+  - `REGEXP_LIKE`, `REGEXP_COUNT`, `REGEXP_INSTR`, `REGEXP_SUBSTR` and `REGEXP_REPLACE` become
+    PostgreSQL's functions of the same names, a literal pattern rewritten from RE2 to ARE; a
+    pattern that is not a literal is passed as it is (S2P3057, Warning). `REGEXP_REPLACE` with a
+    start or an occurrence needs PostgreSQL 16.
+  - `JSON_OBJECT`, `JSON_ARRAY`, `JSON_OBJECTAGG` and `JSON_ARRAYAGG`, with SQL Server's NULL
+    defaults, and `JSON_QUERY … WITH ARRAY WRAPPER` (`jsonb_path_query_array`).
+  - `VECTOR_NORM`, `VECTOR_NORMALIZE` (all three norms) and `VECTORPROPERTY` with pgvector.
+  - `EDIT_DISTANCE`, `EDIT_DISTANCE_SIMILARITY`, `JARO_WINKLER_DISTANCE` and
+    `JARO_WINKLER_SIMILARITY` as mssql_compat helpers; case-insensitive under a `_CI` collation,
+    accent-insensitivity reported (S2P3058, Warning).
+- **SQL Server 2025's json and vector types** (WP 4.37): a `json` column, variable, parameter or
+  result becomes `jsonb` (S2P1109, Info: key order, duplicate keys and spacing of the text form
+  differ). `vector(n)` keeps its dimension count with pgvector (`vector(n, float16)` becomes the
+  float32 `vector(n)`); without pgvector it stays `real[]` (S2P1107). The catalog reader reads a
+  vector column's dimensions and base type from `sys.columns` on 2025 (`TYPE_NAME` says
+  `varbinary`); the data copy writes json as jsonb, and data verification compares json as the
+  document and vectors as their elements. `VECTOR_DISTANCE('dot', …)` had the wrong sign: SQL
+  Server's dot distance is the negative inner product, as pgvector's `<#>` is.
+- **Tests:** SQL Server 2025 (`Engines.SqlServer2025Async`) and a PostgreSQL with pgvector
+  (`Engines.PgVectorAsync`, built from `Infrastructure/postgres-pgvector`) for the both-engines
+  tests of 2025's types; 2022 stays the default source.
 - **Project website**: a GitHub Pages site in `site/` (overview, real before/after conversions,
   commands, getting started, links to the docs), published by `.github/workflows/pages.yml` on
   every push to `main` that changes it. Set the repository's Pages source to GitHub Actions.

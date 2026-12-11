@@ -26,6 +26,12 @@ internal static class ScriptDomTypes
                 return new SqlServerType("xml");
             case SqlDataTypeReference sql:
                 return SqlType(sql);
+            case VectorDataTypeReference vector:
+                // vector(n) holds float32 elements; vector(n, float16) half-precision ones.
+                int dimensions = int.Parse(vector.Dimension.Value, CultureInfo.InvariantCulture);
+                return vector.BaseType?.Value.Equals("float16", StringComparison.OrdinalIgnoreCase) == true
+                    ? new SqlServerType("vector", dimensions, Precision: 16)
+                    : new SqlServerType("vector", dimensions);
             case UserDataTypeReference user:
                 string baseName = user.Name.BaseIdentifier.Value.ToLowerInvariant();
                 if (user.Name.SchemaIdentifier is null && baseName is "sysname" or "hierarchyid" or "geography" or "geometry")

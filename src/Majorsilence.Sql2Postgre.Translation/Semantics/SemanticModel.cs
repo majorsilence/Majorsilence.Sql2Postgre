@@ -351,6 +351,9 @@ public sealed partial class SemanticModel
     {
         var left = TypeOf(b.FirstExpression, scope, contextSchema);
         var right = TypeOf(b.SecondExpression, scope, contextSchema);
+        // SQL Server 2025's ||: bytes for two binary values, else a string.
+        if (b.BinaryExpressionType == BinaryExpressionType.Concat)
+            return TypeRules.IsBinary(left) && TypeRules.IsBinary(right) ? new SqlServerType("varbinary", -1) : TypeRules.Concatenation(left, right);
         if (b.BinaryExpressionType == BinaryExpressionType.Add && (TypeRules.IsString(left) || TypeRules.IsString(right)))
         {
             // A string plus a number converts the string to the number (precedence); two strings concatenate.

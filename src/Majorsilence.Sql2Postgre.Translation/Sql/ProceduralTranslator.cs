@@ -662,6 +662,7 @@ public sealed partial class ProceduralTranslator
             AssignmentKind.BitwiseAndEquals => BinaryExpressionType.BitwiseAnd,
             AssignmentKind.BitwiseOrEquals => BinaryExpressionType.BitwiseOr,
             AssignmentKind.BitwiseXorEquals => BinaryExpressionType.BitwiseXor,
+            AssignmentKind.ConcatEquals => BinaryExpressionType.Concat,
             _ => null,
         };
         return op is null ? value : new BinaryExpression

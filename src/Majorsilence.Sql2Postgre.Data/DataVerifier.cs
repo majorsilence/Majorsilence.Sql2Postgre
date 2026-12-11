@@ -108,7 +108,7 @@ public static class DataVerifier
         while (await reader.ReadAsync(ct))
         {
             for (int i = 0, ordinal = 0; i < plan.Columns.Count; ordinal += plan.Columns[i].SourceSelect.Count, i++)
-                values[i] = CanonicalValue.Format(plan.Columns[i].Read(reader, ordinal, states[i]), plan.Columns[i].PgType);
+                values[i] = Canonical(CanonicalValue.Format(plan.Columns[i].Read(reader, ordinal, states[i]), plan.Columns[i].PgType), plan.Columns[i]);
             sum = unchecked(sum + RowHash(values));
             rows++;
         }
@@ -119,10 +119,15 @@ public static class DataVerifier
     {
         await using var conn = new NpgsqlConnection(postgres);
         await conn.OpenAsync(ct);
-        // A PostGIS column is read as the EWKB the copy wrote (Npgsql has no reader for the types themselves).
+        // A PostGIS column is read as the EWKB the copy wrote, a pgvector one as real[] (Npgsql has
+        // no reader for the types themselves).
         static bool PostGis(ColumnPlan c) => c.PgType is "geography" or "geometry";
+        static bool PgVector(ColumnPlan c) => c.PgType.StartsWith("vector", StringComparison.Ordinal);
+        string Select(ColumnPlan c) => PostGis(c) ? $"ST_AsEWKB(CAST({NameMapper.Quote(c.TargetName)} AS geometry))"
+            : PgVector(c) ? $"CAST({NameMapper.Quote(c.TargetName)} AS real[])"
+            : NameMapper.Quote(c.TargetName);
         await using var cmd = new NpgsqlCommand(
-            $"SELECT {string.Join(", ", plan.Columns.Select(c => PostGis(c) ? $"ST_AsEWKB(CAST({NameMapper.Quote(c.TargetName)} AS geometry))" : NameMapper.Quote(c.TargetName)))} FROM {plan.Target.Qualified}", conn) { CommandTimeout = 0 };
+            $"SELECT {string.Join(", ", plan.Columns.Select(Select))} FROM {plan.Target.Qualified}", conn) { CommandTimeout = 0 };
         await using var reader = await cmd.ExecuteReaderAsync(System.Data.CommandBehavior.SequentialAccess, ct);
         var values = new string[plan.Columns.Count];
         long rows = 0;
@@ -130,12 +135,19 @@ public static class DataVerifier
         while (await reader.ReadAsync(ct))
         {
             for (int i = 0; i < plan.Columns.Count; i++)
-                values[i] = CanonicalValue.Format(reader.GetValue(i), PostGis(plan.Columns[i]) ? plan.Columns[i].PgType : reader.GetDataTypeName(i));
+                values[i] = Canonical(CanonicalValue.Format(reader.GetValue(i), PostGis(plan.Columns[i]) ? plan.Columns[i].PgType : reader.GetDataTypeName(i)), plan.Columns[i]);
             sum = unchecked(sum + RowHash(values));
             rows++;
         }
         return (rows, sum);
     }
+
+    /// <summary>
+    /// A JSON column's value as its document (keys ordered, no spacing): SQL Server's json keeps
+    /// key order and spacing as stored, PostgreSQL's jsonb orders keys its own way (S2P1109).
+    /// </summary>
+    private static string Canonical(string value, ColumnPlan column) =>
+        column.PgType is "jsonb" or "json" && value != CanonicalValue.Null ? CanonicalValue.CanonicalJson(value) : value;
 
     /// <summary>XxHash64 of the row's canonical values joined by U+001F, as UTF-8.</summary>
     public static ulong RowHash(IReadOnlyList<string> values) =>

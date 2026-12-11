@@ -71,6 +71,9 @@ public static class DiagnosticCodes
     /// <summary>A node or edge table: its pseudo-columns are text columns of SQL Server's JSON ids, kept by the graph helper (WP 4.31).</summary>
     public const string GraphTable = "S2P1108";
 
+    /// <summary>SQL Server 2025's json type becomes jsonb, which orders keys and keeps the last of duplicate keys (WP 4.37).</summary>
+    public const string JsonAsJsonb = "S2P1109";
+
     /// <summary>No PostgreSQL type is known for the SQL Server type; it is written as text.</summary>
     public const string UnknownType = "S2P1199";
 
@@ -286,6 +289,12 @@ public static class DiagnosticCodes
 
     /// <summary>SHORTEST_PATH is a breadth-first recursive query: which of several shortest paths it follows can differ (WP 4.36).</summary>
     public const string GraphShortestPath = "S2P3056";
+
+    /// <summary>A SQL Server 2025 regular expression (RE2) PostgreSQL's (ARE) may read differently, or cannot read (WP 4.37).</summary>
+    public const string RegexDialect = "S2P3057";
+
+    /// <summary>EDIT_DISTANCE or JARO_WINKLER under an accent-insensitive collation: PostgreSQL's helper tells accents apart (WP 4.37).</summary>
+    public const string FuzzyMatchAccents = "S2P3058";
 
     /// <summary>TOP … PERCENT counts the rows first: the query runs twice.</summary>
     public const string TopPercent = "S2P4001";

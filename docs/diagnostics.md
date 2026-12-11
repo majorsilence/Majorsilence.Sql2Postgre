@@ -200,6 +200,21 @@ A result column that is a pseudo-column without an alias is named `$node_id` her
 
 Warning: the compat schema is disabled, so nothing fills the ids.
 
+### S2P1109 JsonAsJsonb (Info)
+
+SQL Server 2025's `json` type (a column, variable, parameter or result) becomes `jsonb`. Both hold
+the parsed document, and SQL Server's JSON functions read the same values from either. What
+differs is the document written back as text (`CAST(j AS nvarchar(max))`, a client reading the
+column):
+
+- `jsonb` orders an object's keys (shorter keys first, then by bytes); `json` keeps them as written.
+- Of two equal keys, `jsonb` keeps the last value and `json` the first.
+- Numbers keep their digits in `jsonb` (`1e3` is `1000`); `json` writes a number with an exponent
+  in its own form (`1000.0000000000`).
+- `jsonb` writes a space after `:` and `,`; `json` writes none.
+
+`json` refuses a document that is a bare scalar (`5`, `"s"`); `jsonb` accepts it.
+
 ### S2P1199 UnknownType (Error)
 
 There is no mapping for the column's type. The column is written as `text`; add a
@@ -1113,6 +1128,35 @@ forms, several hops in the repeated group, several searches and `LAST_NODE` conv
   that reaches many thousands of nodes slows down faster than the graph grows (one start over 3,000
   nodes and 9,000 edges took 0.7 s on PostgreSQL 15). Index the edge table's `"$from_id"` (and
   `"$to_id"` for searches against the arrows), and filter the start rows in `WHERE`.
+
+### S2P3057 RegexDialect (Warning, Error)
+
+SQL Server 2025's `REGEXP_LIKE`, `REGEXP_COUNT`, `REGEXP_INSTR`, `REGEXP_SUBSTR` and
+`REGEXP_REPLACE` become PostgreSQL's functions of the same names, which take the same arguments in
+the same order. The patterns are a different dialect, RE2 in SQL Server and ARE in PostgreSQL, so
+a literal pattern is rewritten: `.` becomes `[^\n]` (RE2's dot leaves out a newline unless the `s`
+flag is given), `\b`/`\B` become `\y`/`\Y`, and `\z` becomes `\Z`. The `m` flag becomes `w`
+(`^` and `$` at line ends), and a leading `(?i)` becomes the `i` flag. Both are case-sensitive
+whatever the column's collation; a case-insensitive column is read with `COLLATE "default"`.
+
+- **Warning:** the pattern is not a literal (a column or variable), so it goes to PostgreSQL as it
+  is, with the newline flag nearest RE2's: `p`, which also keeps `[^…]` from matching a newline,
+  where RE2's does. `\b` there is a backspace. A lazy quantifier (`+?`) sets the greediness of the
+  whole ARE pattern, where RE2 sets it per quantifier.
+- **Error:** the pattern uses what ARE lacks (`\p{…}` Unicode classes, `\Q…\E`, named groups,
+  flags past the start), the flags are not a literal or not `c`, `i`, `m` or `s`, or a
+  `REGEXP_REPLACE` with a start or an occurrence targets PostgreSQL 15 (its `regexp_replace` has
+  them from 16).
+
+### S2P3058 FuzzyMatchAccents (Warning)
+
+`EDIT_DISTANCE`, `EDIT_DISTANCE_SIMILARITY`, `JARO_WINKLER_DISTANCE` and `JARO_WINKLER_SIMILARITY`
+(SQL Server 2025) become the mssql_compat helpers of `fuzzy.sql`, which compare the strings
+character by character. SQL Server compares them as their collation does (an explicit `COLLATE`,
+else a column's, else the database's): under a case-insensitive collation both strings are
+lower-cased first, so `AB` and `ab` are 0 apart in both. An accent-insensitive collation (`_AI`)
+also makes `e` and `é` the same character in SQL Server, which the helpers do not: that call gets
+this warning. (SQL Server refuses these functions under a `SQL_` collation.)
 
 ## S2P4xxx — queries and DML
 

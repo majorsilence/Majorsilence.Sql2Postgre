@@ -1,0 +1,1 @@
+SELECT 'a' || 'b' AS ab, 'n=' || CAST(5 AS text) AS n, CAST(CAST('2024-01-02' AS date) AS text) || ' x' AS d, CAST('\x0102' AS bytea) || CAST('\x03' AS bytea) AS bytes, NULL || 'x' AS nul, substr('abcdef', 3) AS tail, substr(CAST('\x010203' AS bytea), 2) AS btail;

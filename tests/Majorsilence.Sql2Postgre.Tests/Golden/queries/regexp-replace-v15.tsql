@@ -1,0 +1,6 @@
+-- options: {"targetVersion": 15}
+SELECT REGEXP_REPLACE('a1b2', '[0-9]', 'X') AS all_of_them, REGEXP_REPLACE('a1b2', '[0-9]', 'X', 1, 1) AS first_only,
+       REGEXP_COUNT(name, pattern) AS by_column
+FROM (SELECT N'a1' AS name, '[0-9]' AS pattern) AS t;
+GO
+SELECT REGEXP_REPLACE('a1b2', '[0-9]', 'X', 1, 2) AS second_needs_16;

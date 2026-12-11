@@ -547,6 +547,7 @@ public sealed partial class QueryTranslator
             AssignmentKind.BitwiseAndEquals => "&",
             AssignmentKind.BitwiseOrEquals => "|",
             AssignmentKind.BitwiseXorEquals => "#",
+            AssignmentKind.ConcatEquals => "||",
             _ => throw ExpressionTranslator.Untranslatable(set, "this compound assignment"),
         };
         string mapped = Column(target, column);

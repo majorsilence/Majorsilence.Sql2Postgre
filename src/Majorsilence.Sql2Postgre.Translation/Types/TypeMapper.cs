@@ -90,6 +90,8 @@ public sealed class TypeMapper(ConversionOptions options, NameMapper names)
                 "hierarchyid is kept as its string form (/1/2/): its methods become mssql_compat helpers and ORDER BY uses mssql_compat.hierarchyid_key, but an index, MIN/MAX and an ORDER BY on an output alias order the text.")]),
             "geography" or "geometry" => Spatial(type.Name, owner),
             "vector" => Vector(type, owner),
+            "json" => new TypeMapping("jsonb", [new Diagnostic(DiagnosticCodes.JsonAsJsonb, Severity.Info, owner,
+                "json becomes jsonb: the values read the same, but written back as text its keys are ordered, a duplicate key keeps its last value and the spacing differs.")]),
             _ => new TypeMapping("text", [new Diagnostic(DiagnosticCodes.UnknownType, Severity.Error, owner,
                 $"No PostgreSQL type is known for SQL Server type '{type}'; it is written as text. Set a type override.")]),
         };
@@ -101,7 +103,10 @@ public sealed class TypeMapper(ConversionOptions options, NameMapper names)
             : new TypeMapping("bytea", [new Diagnostic(DiagnosticCodes.SpatialAsWkb, Severity.Warning, owner,
                 $"{name} is kept as well-known binary in bytea because the postgis extension is disabled; spatial functions will not work on it.")]);
 
-    /// <summary>SQL Server 2025's <c>vector(n)</c>; the model carries the dimension count as the length.</summary>
+    /// <summary>
+    /// SQL Server 2025's <c>vector(n)</c>; the model carries the dimension count as the length. A
+    /// <c>float16</c> vector is a float32 <c>vector</c> too: float32 holds every float16 value.
+    /// </summary>
     private TypeMapping Vector(SqlServerType type, ObjectName? owner)
     {
         string dims = type.Length is int n and > 0 ? $"({n.ToString(CultureInfo.InvariantCulture)})" : "";

@@ -1,0 +1,8 @@
+SELECT VECTOR_DISTANCE('cosine', CAST('[1,0]' AS vector(2)), CAST('[0,2]' AS vector(2))) AS c,
+       VECTOR_DISTANCE('euclidean', CAST('[1,0]' AS vector(2)), CAST('[0,2]' AS vector(2))) AS e,
+       VECTOR_DISTANCE('dot', CAST('[1,2]' AS vector(2)), CAST('[3,4]' AS vector(2))) AS d;
+GO
+SELECT VECTOR_NORM(v, 'norm2') AS n2, VECTOR_NORM(v, 'norm1') AS n1, VECTOR_NORM(v, 'norminf') AS ninf,
+       VECTOR_NORMALIZE(v, 'norm2') AS u2, VECTOR_NORMALIZE(v, 'norm1') AS u1,
+       VECTORPROPERTY(v, 'Dimensions') AS dims, VECTORPROPERTY(v, 'BaseType') AS base
+FROM (SELECT CAST('[3, -4]' AS vector(2)) AS v) AS t;

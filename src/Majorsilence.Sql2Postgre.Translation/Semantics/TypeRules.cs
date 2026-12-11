@@ -154,7 +154,7 @@ public static class TypeRules
             "CONCAT" => args.Any(IsUnicode) ? new SqlServerType("nvarchar", -1) : new SqlServerType("varchar", -1),
             "DATENAME" or "FORMAT" or "ERROR_MESSAGE" or "ERROR_PROCEDURE" or "JSON_VALUE" or "SUSER_SNAME" or "SUSER_NAME"
                 or "USER_NAME" or "DB_NAME" or "HOST_NAME" or "APP_NAME" or "QUOTENAME" or "CHAR" or "NCHAR" or "SPACE" or "STR" => new SqlServerType("nvarchar", 4000),
-            "JSON_QUERY" or "JSON_MODIFY" => new SqlServerType("nvarchar", -1),
+            "JSON_QUERY" or "JSON_MODIFY" or "JSON_OBJECT" or "JSON_ARRAY" or "JSON_OBJECTAGG" or "JSON_ARRAYAGG" => new SqlServerType("nvarchar", -1),
             "SCHEMA_NAME" or "OBJECT_NAME" or "OBJECT_SCHEMA_NAME" => new SqlServerType("nvarchar", 128),
             "SCHEMA_ID" or "OBJECT_ID" or "DB_ID" or "COLUMNPROPERTY" or "OBJECTPROPERTY" or "OBJECTPROPERTYEX" or "IS_ROLEMEMBER" => new SqlServerType("int"),
             "COL_LENGTH" => new SqlServerType("smallint"),
@@ -163,8 +163,25 @@ public static class TypeRules
             "NULLIF" => First(),
             "ABS" or "ROUND" or "CEILING" or "FLOOR" or "MIN" or "MAX" => First(),
             "SUM" => SumOrAverage(First(), average: false),
+            // PRODUCT (SQL Server 2025): int for the smaller integers, decimal(38, 6) for exact non-integers.
+            "PRODUCT" => First()?.Name switch
+            {
+                "tinyint" or "smallint" or "int" or "bit" => new SqlServerType("int"),
+                "bigint" => new SqlServerType("bigint"),
+                "real" or "float" => new SqlServerType("float", Precision: 53),
+                _ => new SqlServerType("decimal", Precision: 38, Scale: 6),
+            },
+            "UNISTR" => new SqlServerType("nvarchar", -1),
+            "VECTOR_NORMALIZE" => First(),
+            "VECTORPROPERTY" => new SqlServerType("sql_variant"),
+            "REGEXP_COUNT" or "REGEXP_INSTR" or "EDIT_DISTANCE" or "EDIT_DISTANCE_SIMILARITY" or "JARO_WINKLER_SIMILARITY" => new SqlServerType("int"),
+            "JARO_WINKLER_DISTANCE" => new SqlServerType("float", Precision: 53),
+            "REGEXP_SUBSTR" or "REGEXP_REPLACE" => StringLike(),
+            "BASE64_ENCODE" => new SqlServerType("varchar", -1),
+            "BASE64_DECODE" => new SqlServerType("varbinary", -1),
             "AVG" => SumOrAverage(First(), average: true),
-            "POWER" or "SQUARE" or "SQRT" or "EXP" or "LOG" or "LOG10" or "PI" or "RAND" or "SIN" or "COS" or "TAN" or "ATAN" => new SqlServerType("float", Precision: 53),
+            "POWER" or "SQUARE" or "SQRT" or "EXP" or "LOG" or "LOG10" or "PI" or "RAND" or "SIN" or "COS" or "TAN" or "ATAN"
+                or "VECTOR_DISTANCE" or "VECTOR_NORM" => new SqlServerType("float", Precision: 53),
             "EOMONTH" or "DATEFROMPARTS" => new SqlServerType("date"),
             // A string is read as a datetime, and DATEADD gives a datetime back.
             "DATEADD" => args.Count > 2 ? (IsString(args[2]) ? new SqlServerType("datetime") : args[2]) : null,

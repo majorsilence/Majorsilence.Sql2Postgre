@@ -1,0 +1,9 @@
+SELECT JSON_OBJECT('a': 1, 'b': NULL, 'c': N'x') AS keeps_null, JSON_OBJECT('a': 1, 'b': NULL ABSENT ON NULL) AS absent,
+       JSON_ARRAY(1, NULL, 'x') AS absent_by_default, JSON_ARRAY(1, NULL NULL ON NULL) AS keeps_null_array, JSON_ARRAY(1, 2) AS literals,
+       JSON_OBJECT('inner': JSON_OBJECT('x': 1), 'q': JSON_QUERY('{"y":[1,2]}', '$.y')) AS nested,
+       JSON_QUERY('{"a":[{"b":1},{"b":2}]}', '$.a[*].b' WITH ARRAY WRAPPER) AS wrapped;
+GO
+SELECT g, JSON_OBJECTAGG(k : v) AS obj, JSON_OBJECTAGG(k : v ABSENT ON NULL) AS obj_absent,
+       JSON_ARRAYAGG(v ORDER BY k DESC) AS arr, JSON_ARRAYAGG(v NULL ON NULL) AS arr_nulls
+FROM (VALUES (1, 'a', 1), (1, 'b', NULL), (2, 'c', 3)) AS t (g, k, v)
+GROUP BY g;

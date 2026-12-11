@@ -67,6 +67,17 @@ internal static class CatalogQueries
         ORDER BY c.object_id, c.column_id;
         """;
 
+    // SQL Server 2025's vector columns (object_id, column_id, dimensions, element type). Older
+    // servers have no sys.columns.vector_dimensions, so the query runs only when it is there.
+    public const string VectorColumns = """
+        IF COL_LENGTH(N'sys.columns', N'vector_dimensions') IS NOT NULL
+            EXEC sp_executesql N'
+                SELECT c.object_id, c.column_id, CAST(c.vector_dimensions AS int), c.vector_base_type_desc
+                FROM sys.columns c
+                JOIN sys.objects o ON o.object_id = c.object_id
+                WHERE c.vector_dimensions IS NOT NULL AND ((o.type = ''U'' AND o.is_ms_shipped = 0) OR o.type = ''TT'')';
+        """;
+
     // Edge constraints (SQL Server 2019+): each clause's FROM and TO node tables. Older servers
     // have no sys.edge_constraints, so the query runs only when it is there.
     public const string EdgeConstraints = """

@@ -1,0 +1,2 @@
+-- options: {"extensions": []}
+CREATE TABLE dbo.doc (id int PRIMARY KEY, body json NULL, embedding vector(3));
