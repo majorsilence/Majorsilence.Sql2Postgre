@@ -124,15 +124,15 @@ paste it. Written 2026-12-11, during WP 4.37 (SQL Server 2025 as a source).
 | 4.36 | Graph paths (SHORTEST_PATH) | fc18309 |
 | 4.37 | SQL Server 2025 as a source | b025d24 |
 | A.17 | SqlClient's json and vector types in application code | 2bfdd6a |
-| A.18 | Vectors in application code through the Pgvector package | (this commit) |
+| A.18 | Vectors in application code through the Pgvector package | 1f475db |
 
 Stages 0–3 and Stage A's WPs A.1–A.6 (the C#/VB code converter) were already done.
 
 ## Where the tests stand
 
-CI on `main` at 2bfdd6a (WP A.17, 2026-12-11), on net10.0 and net11.0:
+CI on `main` at 1f475db (WP A.18, 2026-12-11), on net10.0 and net11.0:
 
-- unit: 719 (Ubuntu and Windows);
+- unit: 731 (Ubuntu and Windows);
 - integration: 1041 on each of 15–19 (on 15 and 16 `merge_prices` is skipped: it needs 17);
 - corpus: 234 on each of 15–19, no S2P9001.
 
