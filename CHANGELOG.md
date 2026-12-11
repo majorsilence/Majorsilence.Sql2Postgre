@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Vectors in EF Core and Dapper** (WP A.19):
+  - EF Core: `SqlVector<float>` properties are mapped to pgvector's `Vector` by a converter added
+    to the project, `UseNpgsql` gets `UseVector()`, `EF.Functions.VectorDistance` becomes
+    `CosineDistance`, `L2Distance` or `MaxInnerProduct`, and the project file gets
+    `Pgvector.EntityFrameworkCore`, across the projects that refer to the model's.
+  - Dapper: a type handler reads and writes `PostgresSqlVector<float>`.
+  - `GetFieldValue<SqlVector<float>>` and `GetFieldValue<SqlJson>` become `GetSqlVector<float>`
+    and `GetSqlJson`.
+  - Fixed: `PostgresSqlVector<T>` is a struct, as SqlClient's `SqlVector<T>` is, so
+    `SqlVector<float>?` with `.Value` and `.HasValue` compiles once converted.
 - **SQL Server 2025's built-in functions** (WP 4.37):
   - `||` and `||=` (for variables and `UPDATE … SET`): NULL on either side gives NULL, a value
     of another type is converted as `CAST(x AS varchar(max))` converts it, and two binary values

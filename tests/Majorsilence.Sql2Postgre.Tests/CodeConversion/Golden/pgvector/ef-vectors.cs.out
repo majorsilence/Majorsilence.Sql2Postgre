@@ -1,0 +1,63 @@
+using Microsoft.EntityFrameworkCore;
+using Pgvector.EntityFrameworkCore;
+
+public class Doc
+{
+    public int Id { get; set; }
+    public PostgresSqlVector<float>? Embedding { get; set; }
+}
+
+public class DocContext : DbContext
+{
+    protected override void OnConfiguring(DbContextOptionsBuilder options)
+    {
+        options.UseNpgsql("Host=localhost;Database=Shop", o =>
+        {
+            o.CommandTimeout(30);
+            o.UseVector();
+        });
+    }
+
+    protected override void ConfigureConventions(ModelConfigurationBuilder builder)
+    {
+        builder.Properties<string>().HaveMaxLength(200);
+        builder.Properties<PostgresSqlVector<float>>().HaveConversion<PostgresVectorConverter>();
+    }
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Doc>().HasVectorIndex(d => d.Embedding, "cosine");
+
+        // sql2pg: name tables, columns, keys, indexes and foreign keys as the converted schema does.
+        foreach (var entity in modelBuilder.Model.GetEntityTypes())
+        {
+            if (entity.GetTableName() is { } table)
+                entity.SetTableName(table.ToLowerInvariant());
+            if (entity.GetSchema() is { } schema)
+                entity.SetSchema(schema.ToLowerInvariant() switch { "dbo" => "public", var other => other });
+            foreach (var property in entity.GetProperties())
+            {
+                property.SetColumnName(property.GetColumnName().ToLowerInvariant());
+                // datetime and datetime2 are converted to timestamp (without time zone); Npgsql's default for DateTime is timestamptz.
+                if ((property.ClrType == typeof(System.DateTime) || property.ClrType == typeof(System.DateTime?)) && property.FindAnnotation("Relational:ColumnType") is null)
+                    property.SetColumnType("timestamp without time zone");
+            }
+            foreach (var key in entity.GetKeys())
+                key.SetName(key.GetName()?.ToLowerInvariant());
+            foreach (var foreignKey in entity.GetForeignKeys())
+                foreignKey.SetConstraintName(foreignKey.GetConstraintName()?.ToLowerInvariant());
+            foreach (var index in entity.GetIndexes())
+                index.SetDatabaseName(index.GetDatabaseName()?.ToLowerInvariant());
+        }
+    }
+
+    public DbSet<Doc> Docs => Set<Doc>();
+
+    public object Search(PostgresSqlVector<float> query, string metric, PostgresSqlVector<float>? optional) => new object[]
+    {
+        Docs.OrderBy(d => d.Embedding!.Value.CosineDistance(query.ToVector())),
+        Docs.Select(d => optional!.Value.ToVector().L2Distance(d.Embedding.Value)),
+        Docs.Select(d => d.Embedding.Value.MaxInnerProduct(EF.Parameter(new PostgresSqlVector<float>(new float[] { 1, 2, 3 }).ToVector()))),
+        Docs.Select(d => EF.Functions.VectorDistance(metric, d.Embedding.Value, query)),
+    };
+}

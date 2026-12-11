@@ -38,6 +38,12 @@ public static partial class ProjectFiles
     /// <summary>The Pgvector version written; it needs Npgsql 8.0.5 or later, as every Npgsql version above is.</summary>
     public const string PgvectorVersion = "0.3.2";
 
+    /// <summary>pgvector's EF Core plugin (pgvector-dotnet, MIT), approved with <see cref="Pgvector"/> (WP A.19).</summary>
+    public const string PgvectorEfCore = "Pgvector.EntityFrameworkCore";
+
+    /// <summary>Its version for an EF Core major: 0.3.0 needs Npgsql's provider 9.0.1 or later, 0.2.2 works with 8.</summary>
+    public static string PgvectorEfCoreVersion(int efMajor) => efMajor <= 8 ? "0.2.2" : "0.3.0";
+
     /// <summary>The project file, or <c>Directory.Packages.props</c>, of a folder: whether one of the code's project folders is that folder or below it.</summary>
     public static bool Covers(string relativePath, IEnumerable<string> projectFolders)
     {
@@ -49,7 +55,8 @@ public static partial class ProjectFiles
     }
 
     /// <param name="pgvector">The project's code uses vectors (<see cref="CodeHelpers.SqlVector"/>): add the Pgvector package.</param>
-    public static CodeFileResult Convert(string relativePath, string text, bool pgvector = false)
+    /// <param name="pgvectorEfCore">Its EF Core model uses them: add Pgvector.EntityFrameworkCore where the EF Core provider is referenced.</param>
+    public static CodeFileResult Convert(string relativePath, string text, bool pgvector = false, bool pgvectorEfCore = false)
     {
         var edits = new List<CodeEdit>();
         var diagnostics = new List<Diagnostic>();
@@ -91,6 +98,8 @@ public static partial class ProjectFiles
         }
         if (pgvector)
             AddPgvector(relativePath, text, lines, edits, diagnostics);
+        if (pgvectorEfCore)
+            AddPgvectorEfCore(relativePath, text, lines, efMajor ?? 10, edits, diagnostics);
         string converted;
         try
         {
@@ -126,6 +135,42 @@ public static partial class ProjectFiles
                 + "(the converter found no Npgsql or SqlClient package here to put it next to)."));
             return;
         }
+        bool versioned = AddAfter(anchor, text, lines, props, Pgvector, PgvectorVersion, $"{Pgvector} added (pgvector's Npgsql plugin)", edits);
+        string version = props || versioned ? $" Version=\"{PgvectorVersion}\"" : "";
+        var position = lines.GetLinePosition(anchor.Index);
+        diagnostics.Add(new Diagnostic(DiagnosticCodes.PackageReplaced, Severity.Info, new ObjectName("", relativePath),
+            $"{Pgvector}{(version.Length > 0 ? " " + PgvectorVersion : "")} added: pgvector's Npgsql plugin (MIT), which the converted code uses to read and write vectors. It needs Npgsql 8.0.5 or later."
+            + (props || version.Length > 0 ? "" : $" Under central package management, Directory.Packages.props needs <PackageVersion Include=\"{Pgvector}\" Version=\"{PgvectorVersion}\" /> (added when sql2pg code converts that file too)."),
+            new Model.SourceSpan(position.Line + 1, position.Character + 1, anchor.Length)));
+    }
+
+    /// <summary>Pgvector.EntityFrameworkCore, after the EF Core provider's element; nothing where there is none.</summary>
+    private static void AddPgvectorEfCore(string relativePath, string text, TextLineCollection lines, int efMajor, List<CodeEdit> edits, List<Diagnostic> diagnostics)
+    {
+        var elements = Elements().Matches(text);
+        if (elements.Any(m => Attribute(m.Value, "Include")?.Value.Equals(PgvectorEfCore, StringComparison.OrdinalIgnoreCase) == true))
+            return;
+        var anchor = elements.FirstOrDefault(m => Attribute(m.Value, "Include")?.Value is { } include
+                                                  && (include.Equals("Microsoft.EntityFrameworkCore.SqlServer", StringComparison.OrdinalIgnoreCase)
+                                                      || include.Equals("Npgsql.EntityFrameworkCore.PostgreSQL", StringComparison.OrdinalIgnoreCase)));
+        if (anchor is null)
+            return;
+        bool props = Path.GetFileName(relativePath).Equals("Directory.Packages.props", StringComparison.OrdinalIgnoreCase);
+        string number = PgvectorEfCoreVersion(efMajor);
+        bool versioned = AddAfter(anchor, text, lines, props, PgvectorEfCore, number, $"{PgvectorEfCore} added (pgvector's EF Core plugin)", edits);
+        var position = lines.GetLinePosition(anchor.Index);
+        diagnostics.Add(new Diagnostic(DiagnosticCodes.PackageReplaced, Severity.Info, new ObjectName("", relativePath),
+            $"{PgvectorEfCore}{(props || versioned ? " " + number : "")} added: pgvector's EF Core plugin (MIT), with which the converted model reads, writes and searches vectors."
+            + (props || versioned ? "" : $" Under central package management, Directory.Packages.props needs <PackageVersion Include=\"{PgvectorEfCore}\" Version=\"{number}\" /> (added when sql2pg code converts that file too)."),
+            new Model.SourceSpan(position.Line + 1, position.Character + 1, anchor.Length)));
+    }
+
+    /// <summary>
+    /// A package element after <paramref name="anchor"/>, with a version in a props file or where
+    /// the anchor has one. Whether the anchor has one.
+    /// </summary>
+    private static bool AddAfter(Match anchor, string text, TextLineCollection lines, bool props, string package, string number, string reason, List<CodeEdit> edits)
+    {
         string tag = anchor.Groups[1].Value;
         int end = anchor.Index + anchor.Length;
         bool versioned = Attribute(anchor.Value, "Version") is not null;
@@ -140,14 +185,10 @@ public static partial class ProjectFiles
         string indent = text[line.Start..anchor.Index];
         if (indent.Trim().Length > 0)
             indent = "";
-        string version = props || versioned ? $" Version=\"{PgvectorVersion}\"" : "";
+        string version = props || versioned ? $" Version=\"{number}\"" : "";
         string newLine = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-        edits.Add(new CodeEdit(new TextSpan(end, 0), $"{newLine}{indent}<{tag} Include=\"{Pgvector}\"{version} />", $"{Pgvector} added (pgvector's Npgsql plugin)"));
-        var position = lines.GetLinePosition(anchor.Index);
-        diagnostics.Add(new Diagnostic(DiagnosticCodes.PackageReplaced, Severity.Info, new ObjectName("", relativePath),
-            $"{Pgvector}{(version.Length > 0 ? " " + PgvectorVersion : "")} added: pgvector's Npgsql plugin (MIT), which the converted code uses to read and write vectors. It needs Npgsql 8.0.5 or later."
-            + (props || version.Length > 0 ? "" : $" Under central package management, Directory.Packages.props needs <PackageVersion Include=\"{Pgvector}\" Version=\"{PgvectorVersion}\" /> (added when sql2pg code converts that file too)."),
-            new Model.SourceSpan(position.Line + 1, position.Character + 1, anchor.Length)));
+        edits.Add(new CodeEdit(new TextSpan(end, 0), $"{newLine}{indent}<{tag} Include=\"{package}\"{version} />", reason));
+        return versioned;
     }
 
     /// <summary>An attribute's value, with its position relative to the element.</summary>

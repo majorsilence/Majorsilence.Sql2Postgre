@@ -1,0 +1,21 @@
+' Added by sql2pg code: SqlVector(Of Single) entity properties with Npgsql's EF Core provider, through
+' the Pgvector.EntityFrameworkCore package, which sql2pg code added to the project file.
+' - ConfigureConventions in the DbContext maps every PostgresSqlVector(Of Single) property with this
+'   converter to pgvector's Vector, and UseNpgsql(..., Function(o) o.UseVector()) maps Vector to vector.
+' - EF.Functions.VectorDistance became pgvector's CosineDistance, L2Distance and MaxInnerProduct
+'   (the operators <=>, <-> and <#>): the same distances as SQL Server's cosine, euclidean and dot.
+'   An operand that is not a column is passed as .ToVector().
+' - As SqlClient's provider does, a NULL column reads as a property without a value, and a null
+'   vector (CreateNull) is written as NULL.
+Option Strict On
+Imports System
+Imports Microsoft.EntityFrameworkCore.Storage.ValueConversion
+Imports Pgvector
+
+Public NotInheritable Class PostgresVectorConverter
+    Inherits ValueConverter(Of PostgresSqlVector(Of Single), Vector)
+
+    Public Sub New()
+        MyBase.New(Function(value) value.ToVector(), Function(vector) New PostgresSqlVector(Of Single)(vector.Memory))
+    End Sub
+End Class

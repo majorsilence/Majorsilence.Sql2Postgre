@@ -1,0 +1,9 @@
+Imports Npgsql
+
+Class Readers
+    Function Read(r As NpgsqlDataReader) As Object
+        Dim vector = r.GetSqlVector(Of Single)(0)
+        Dim json = r.GetSqlJson(1)
+        Return vector.Length & json.Value
+    End Function
+End Class

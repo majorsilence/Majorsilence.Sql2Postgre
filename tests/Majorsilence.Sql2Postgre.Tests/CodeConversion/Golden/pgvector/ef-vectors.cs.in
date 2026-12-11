@@ -1,0 +1,39 @@
+using Microsoft.Data.SqlTypes;
+using Microsoft.EntityFrameworkCore;
+
+public class Doc
+{
+    public int Id { get; set; }
+    public SqlVector<float>? Embedding { get; set; }
+}
+
+public class DocContext : DbContext
+{
+    protected override void OnConfiguring(DbContextOptionsBuilder options)
+    {
+        options.UseSqlServer("Server=.;Database=Shop;Integrated Security=true", o =>
+        {
+            o.CommandTimeout(30);
+        });
+    }
+
+    protected override void ConfigureConventions(ModelConfigurationBuilder builder)
+    {
+        builder.Properties<string>().HaveMaxLength(200);
+    }
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Doc>().HasVectorIndex(d => d.Embedding, "cosine");
+    }
+
+    public DbSet<Doc> Docs => Set<Doc>();
+
+    public object Search(SqlVector<float> query, string metric, SqlVector<float>? optional) => new object[]
+    {
+        Docs.OrderBy(d => EF.Functions.VectorDistance("cosine", d.Embedding!.Value, query)),
+        Docs.Select(d => EF.Functions.VectorDistance("euclidean", optional!.Value, d.Embedding.Value)),
+        Docs.Select(d => EF.Functions.VectorDistance("dot", d.Embedding.Value, new SqlVector<float>(new float[] { 1, 2, 3 }))),
+        Docs.Select(d => EF.Functions.VectorDistance(metric, d.Embedding.Value, query)),
+    };
+}

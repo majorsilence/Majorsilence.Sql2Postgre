@@ -1,0 +1,18 @@
+using System.Threading.Tasks;
+using Dapper;
+using Microsoft.Data.SqlClient;
+using Microsoft.Data.SqlTypes;
+
+class Readers
+{
+    object Read(SqlDataReader r) => new object[]
+    {
+        r.GetFieldValue<SqlVector<float>>(0),
+        r.GetFieldValue<Microsoft.Data.SqlTypes.SqlJson>(1),
+        r.GetFieldValue<int>(2),
+    };
+
+    async Task<object> ReadAsync(SqlDataReader r) => await r.GetFieldValueAsync<SqlVector<float>>(0);
+
+    object Query(SqlConnection c) => c.Query<SqlVector<float>>("SELECT Embedding FROM dbo.Doc");
+}

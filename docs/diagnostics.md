@@ -2249,7 +2249,10 @@ to the project (C# or VB):
   type plugin, the `Pgvector` package (pgvector-dotnet, MIT, approved 2026-12-11). The file gets
   the part of `PostgresSqlTypes` that uses it (`PostgresSqlVector.cs` / `.vb`), and `sql2pg code`
   adds `Pgvector` 0.3.2 to the project file (S2P8044); add it by hand where the project file is not
-  converted. Then:
+  converted. `GetFieldValue<SqlVector<float>>(i)` becomes `GetSqlVector<float>(i)` and
+  `GetFieldValue<SqlJson>(i)` `GetSqlJson(i)` (WP A.19); `GetFieldValueAsync` of either is an
+  Error. In a project that uses Dapper, `PostgresDapperVector.cs` / `.vb` gives it a type handler
+  for `PostgresSqlVector<float>`. Then:
   - `GetSqlVector<T>` gives a `PostgresSqlVector<T>` (float elements), and `GetSqlValue` a
     `PostgresSqlVector<float>` for a vector column. A NULL vector has `Length` 0, where SqlClient
     gives the column's dimension: PostgreSQL does not send it. `GetValue` gives pgvector's
@@ -2431,6 +2434,32 @@ column or a disabled compat schema; the other `EF.Functions` methods only SQL Se
 temporal tables (`IsTemporal`). Write the query with what Npgsql translates, for example
 `EF.Functions.ILike` or `ToTsVector`. Keep history with a trigger instead of a temporal table.
 
+**Vectors (Warning, WP A.19).** `VectorDistance(metric, a, b)` becomes pgvector's method from
+`Pgvector.EntityFrameworkCore`, the same distance as SQL Server's:
+
+| SQL Server's metric | Method | PostgreSQL |
+|---|---|---|
+| `"cosine"` | `a.CosineDistance(b)` | `a <=> b` |
+| `"euclidean"` | `a.L2Distance(b)` | `a <-> b` |
+| `"dot"` | `a.MaxInnerProduct(b)` | `a <#> b` (the negative inner product, as SQL Server's `dot`) |
+
+A vector index of that metric can serve a query that orders by one. An operand that does not use a
+lambda parameter or range variable is passed as `.ToVector()`; one written inline
+(`new SqlVector<float>(…)`) also in `EF.Parameter(…)`, since EF Core would put a constant into the
+SQL, which the plugin does not quote.
+
+The model's `SqlVector<float>` properties keep their type, `PostgresSqlVector<float>`, which
+`PostgresVectorConverter` maps to pgvector's `Vector` in each DbContext's `ConfigureConventions`
+(made if there is none), and `UseNpgsql` gets `UseVector()`. `sql2pg code` does this for the
+contexts of a project that declares such a property, or refers to one that does, and adds
+`Pgvector.EntityFrameworkCore` to the project file. A configuration that builds its own
+`NpgsqlDataSource` needs `UseVector()` on its builder too. A Warning (S2P8040) says where
+`UseNpgsql`'s options are not written in the call and need `UseVector()` by hand.
+
+**Error:** `VectorDistance` with a metric that is not one of the three literals, or with the
+`vector` extension disabled; and `HasVectorIndex` and `VectorSearch`, which are the SQL Server
+provider's.
+
 ### S2P8043 EfMigrations (Warning)
 
 An EF Core migration made for SQL Server (`SqlServer:` annotations, SQL Server column types). Do
@@ -2449,6 +2478,9 @@ A package reference changed in a project file or `Directory.Packages.props`:
   `PackageReference` next to the Npgsql one (without a version under central package management),
   and a `PackageVersion` in a `Directory.Packages.props` above the project. It needs Npgsql 8.0.5
   or later.
+
+- `Pgvector.EntityFrameworkCore` (WP A.19) next to the EF Core provider's reference when the
+  model uses vectors: 0.3.0, or 0.2.2 for EF Core 8.
 
 It is a Warning when the matching version is not known (EF Core 7 and earlier): set it by hand. It
 is a Warning too when a project whose code uses vectors has no Npgsql or SqlClient package to put

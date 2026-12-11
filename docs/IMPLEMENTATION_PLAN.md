@@ -2385,6 +2385,44 @@ code are reported (S2P8007, Error); a fully qualified `System.Data.SqlDbType.X` 
 Departure: in VB the registration goes before each statement that makes a connection, not before
 `Open`: the probe showed Npgsql binds the data source when the connection gets its string.
 
+#### WP A.19 — Vectors in EF Core and Dapper (S) — done
+
+What WP A.18 left: EF Core entities with `SqlVector<float>` properties and
+`EF.Functions.VectorDistance`, Dapper, and `GetFieldValue<SqlVector<float>>` /
+`GetFieldValue<SqlJson>`. Probed 2026-12-11 on SQL Server 2025 with EF Core 10.0.15, SqlClient
+7.1.2 and Dapper 2.1.89, and on PostgreSQL 18 with `Pgvector.EntityFrameworkCore` 0.3.0.
+
+- **A fix first.** SqlClient's `SqlVector<T>` is a struct (and `INullable`); WP A.17's
+  `PostgresSqlVector<T>` is a class, so `SqlVector<float>?` with `.Value` / `.HasValue` does not
+  compile once converted. It becomes a struct.
+- **EF Core.** Entities keep `PostgresSqlVector<float>`: a value converter to pgvector's `Vector`
+  (`PostgresEfVector.cs` / `.vb`, added to the project) in `ConfigureConventions`, and
+  `UseNpgsql(…, o => o.UseVector())`. `EF.Functions.VectorDistance("cosine" | "euclidean" |
+  "dot", a, b)` becomes `a.CosineDistance(b)` / `L2Distance` / `MaxInnerProduct` (the operators
+  `<=>`, `<->`, `<#>`: the same distances, and an index can serve them), with `.ToVector()` on an
+  operand that is not a column (Pgvector gives a converted parameter no type otherwise). A metric
+  that is not a literal stays reported (S2P8042). `sql2pg code` adds
+  `Pgvector.EntityFrameworkCore` (0.3.0; 0.2.2 for EF Core 8) where the project file references
+  the EF provider.
+- **Dapper.** A vector parameter fails on SQL Server already (Dapper has no mapping for
+  `SqlVector`), but result properties are read. A type handler of our own
+  (`PostgresDapperVector.cs` / `.vb`), registered with the plugin, reads and writes
+  `PostgresSqlVector<float>`. `Pgvector.Dapper` is not used: it depends on the deprecated
+  `System.Data.SqlClient`.
+- **`GetFieldValue<SqlVector<float>>(i)`** becomes `GetSqlVector<float>(i)`, and
+  `GetFieldValue<SqlJson>(i)` `GetSqlJson(i)`; the async forms are reported.
+- **Across files.** The registration is for the project, not the file: files of a project that
+  uses vectors are converted again where they configure a context or (VB) make a connection.
+- Tests: golden files; C# and VB programs with EF Core and Dapper on SQL Server 2025 and,
+  converted, on PostgreSQL 15 and 18 with pgvector.
+
+Done as planned, plus: an operand written inline goes in `EF.Parameter(…)` (the test showed that
+EF Core writes a constant `Vector` into the SQL, where the plugin does not quote it: a syntax
+error); the project-wide step follows `ProjectReference`s, so a context in one project maps the
+vectors of an entity in another and gets the converter without a second copy of the vector type;
+`HasVectorIndex` and `VectorSearch` are reported (S2P8042, Error). Left: the Dapper handler is
+added only to the project that holds the vector types (said when another project uses Dapper).
+
 #### Waiting for the maintainer
 
 - `.dacpac` input, through the `Microsoft.SqlServer.DacFx` package

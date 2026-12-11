@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Majorsilence.Sql2Postgre.CodeConversion;
 using Majorsilence.Sql2Postgre.Model;
 
@@ -57,18 +58,56 @@ public sealed partial class Sql2PgCli
                     results[i] = registering.ConvertFile(files[i].RelativePath, texts[i].Text);
         }
 
+        // An EF Core model with vectors (in the project or one it refers to) needs the converter and
+        // pgvector's plugin where the context is configured: those files are converted again.
+        string Folder(CodeFileResult r) => CodeHelpers.ProjectFolder(root, r.Path);
+        var references = ProjectReferences(files.Select((f, i) => (f.RelativePath, texts[i].Text)));
+        var modelFolders = results.Where(r => r.DeclaresVectors).Select(Folder).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var efVectorFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (modelFolders.Count > 0 && options.AllowsExtension(PermittedExtensions.Vector))
+        {
+            var efVectors = new CodeConverter(new CodeConversionOptions(options, model, UsesVectors: true, EfVectors: true));
+            var efVectorsAndFunctions = new CodeConverter(new CodeConversionOptions(options, model, RegisterEfFunctions: true, UsesVectors: true, EfVectors: true));
+            for (int i = 0; i < files.Count; i++)
+            {
+                string text = texts[i].Text;
+                if (ProjectFiles.Is(files[i].RelativePath)
+                    || !new[] { "DbContext", "UseSqlServer", "UseAzureSql" }.Any(w => text.Contains(w, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                string folder = Folder(results[i]);
+                if (!Reaches(references, folder, modelFolders))
+                    continue;
+                results[i] = (efProjects.Contains(folder) ? efVectorsAndFunctions : efVectors).ConvertFile(files[i].RelativePath, text);
+                if (results[i].Helpers.Contains(CodeHelpers.EfVector))
+                    efVectorFolders.Add(folder);
+            }
+        }
+
         // Code that uses vectors reads and writes them through pgvector's Npgsql plugin: its project
         // files (and a Directory.Packages.props above them) are converted again with the Pgvector package.
-        var vectorProjects = results.Where(r => r.Helpers.Contains(CodeHelpers.SqlVector)).Select(r => CodeHelpers.ProjectFolder(root, r.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var vectorProjects = results.Where(r => r.Helpers.Contains(CodeHelpers.SqlVector)).Select(Folder).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var dapperVectorProjects = results.Where(r => r.ImportsDapper).Select(Folder).Where(vectorProjects.Contains).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (vectorProjects.Count > 0)
         {
+            // VB has no module initializers: every file of such a project that makes a connection registers the plugin.
+            var registeringVectors = new CodeConverter(new CodeConversionOptions(options, model, UsesVectors: true));
+            for (int i = 0; i < files.Count; i++)
+                if (files[i].RelativePath.EndsWith(".vb", StringComparison.OrdinalIgnoreCase) && !results[i].Helpers.Contains(CodeHelpers.SqlVector)
+                    && !results[i].Helpers.Contains(CodeHelpers.EfFunctions) && texts[i].Text.Contains("SqlConnection", StringComparison.OrdinalIgnoreCase)
+                    && vectorProjects.Contains(Folder(results[i])))
+                    results[i] = registeringVectors.ConvertFile(files[i].RelativePath, texts[i].Text);
+            foreach (var folder in vectorProjects.Where(f => !dapperVectorProjects.Contains(f) && results.Any(r => r.ImportsDapper && Reaches(references, Folder(r), [f]))))
+                await output.WriteLineAsync($"Dapper is used by a project that refers to {(folder.Length == 0 ? "the input" : folder)}, whose types hold vectors: add {CodeHelpers.DapperVector} (a Dapper type handler) there by hand.");
+
             var withPgvector = new CodeConverter(new CodeConversionOptions(options, model, AddPgvector: true));
+            var withPgvectorEf = new CodeConverter(new CodeConversionOptions(options, model, AddPgvector: true, EfVectors: true));
             var covered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < files.Count; i++)
             {
                 if (!ProjectFiles.Is(files[i].RelativePath) || !ProjectFiles.Covers(files[i].RelativePath, vectorProjects))
                     continue;
-                results[i] = withPgvector.ConvertFile(files[i].RelativePath, texts[i].Text);
+                bool ef = efVectorFolders.Count > 0 && ProjectFiles.Covers(files[i].RelativePath, efVectorFolders);
+                results[i] = (ef ? withPgvectorEf : withPgvector).ConvertFile(files[i].RelativePath, texts[i].Text);
                 if (Path.GetExtension(files[i].RelativePath).EndsWith("proj", StringComparison.OrdinalIgnoreCase))
                     covered.Add(Path.GetDirectoryName(files[i].RelativePath) ?? "");
                 if (results[i].Edits.Any(e => e.Replacement.Contains(ProjectFiles.Pgvector, StringComparison.Ordinal)))
@@ -90,6 +129,10 @@ public sealed partial class Sql2PgCli
         // Helper classes the converted code uses (PostgresBulkCopy): once per project folder and language.
         foreach (var (folder, language, helper) in results
                      .SelectMany(r => r.Helpers.Select(h => (Folder: CodeHelpers.ProjectFolder(root, r.Path), r.Language, Helper: h)))
+                     // A Dapper handler for the vectors of a project whose Dapper calls are in other files.
+                     .Concat(results.Where(r => r.ImportsDapper && dapperVectorProjects.Contains(Folder(r))).Select(r => (Folder: Folder(r), r.Language, Helper: CodeHelpers.DapperVector)))
+                     // A context in a project that only refers to the model's vector types gets the converter, not a second copy of them.
+                     .Where(h => h.Helper is not (CodeHelpers.SqlTypes or CodeHelpers.SqlVector) || !efVectorFolders.Contains(h.Folder) || modelFolders.Contains(h.Folder))
                      .Distinct())
         {
             string relative = Path.Combine(folder, CodeHelpers.FileName(helper, language));
@@ -127,6 +170,46 @@ public sealed partial class Sql2PgCli
                 diagnostics = r.Diagnostics,
             }), ConversionOptions.Json), ct);
         return results.Any(r => r.Status == ObjectStatus.Manual) ? ExitCodes.CompletedWithProblems : ExitCodes.Success;
+    }
+
+    /// <summary>Each project folder's referenced project folders (the ProjectReference elements of its project files).</summary>
+    private static Dictionary<string, HashSet<string>> ProjectReferences(IEnumerable<(string RelativePath, string Text)> files)
+    {
+        var references = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        string anchor = Path.Combine(Path.GetTempPath(), "sql2pg-root");
+        foreach (var (path, text) in files)
+        {
+            if (!Path.GetExtension(path).EndsWith("proj", StringComparison.OrdinalIgnoreCase))
+                continue;
+            string folder = Path.GetDirectoryName(path) ?? "";
+            if (!references.TryGetValue(folder, out var set))
+                references[folder] = set = new(StringComparer.OrdinalIgnoreCase);
+            foreach (Match reference in Regex.Matches(text, @"<ProjectReference\b[^>]*\bInclude\s*=\s*[""']([^""']+)[""']"))
+            {
+                // "..\Other\Other.csproj" against this project's folder, relative to the input again.
+                string target = reference.Groups[1].Value.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
+                string full = Path.GetFullPath(Path.Combine(anchor, folder, target));
+                set.Add(Path.GetDirectoryName(Path.GetRelativePath(anchor, full)) ?? "");
+            }
+        }
+        return references;
+    }
+
+    /// <summary>Whether a project folder is one of <paramref name="targets"/> or refers to one, directly or not.</summary>
+    private static bool Reaches(Dictionary<string, HashSet<string>> references, string folder, ICollection<string> targets)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var next = new Stack<string>([folder]);
+        while (next.TryPop(out var current))
+        {
+            if (!seen.Add(current))
+                continue;
+            if (targets.Contains(current, StringComparer.OrdinalIgnoreCase))
+                return true;
+            foreach (var referenced in references.GetValueOrDefault(current) ?? [])
+                next.Push(referenced);
+        }
+        return false;
     }
 
     /// <summary>A file's text and its encoding, so it is written back the same way (a BOM stays a BOM).</summary>

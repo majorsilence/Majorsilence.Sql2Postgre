@@ -1,0 +1,17 @@
+using System.Threading.Tasks;
+using Dapper;
+using Npgsql;
+
+class Readers
+{
+    object Read(NpgsqlDataReader r) => new object[]
+    {
+        r.GetSqlVector<float>(0),
+        r.GetSqlJson(1),
+        r.GetFieldValue<int>(2),
+    };
+
+    async Task<object> ReadAsync(NpgsqlDataReader r) => await r.GetFieldValueAsync<PostgresSqlVector<float>>(0);
+
+    object Query(NpgsqlConnection c) => c.Query<PostgresSqlVector<float>>("SELECT embedding FROM public.doc");
+}

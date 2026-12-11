@@ -36,6 +36,11 @@ Partial Public Module PostgresSqlTypes
 #Disable Warning BC40000
         NpgsqlConnection.GlobalTypeMapper.UseVector()
 #Enable Warning BC40000
+        RegisterVectorHandlers()
+    End Sub
+
+    ' Implemented in PostgresDapperVector.vb when the project uses Dapper; without it, the call goes.
+    Partial Private Sub RegisterVectorHandlers()
     End Sub
 
     ''' <summary>SqlDataReader.GetSqlVector: the vector column's value (a null vector of Length 0 for NULL).</summary>
@@ -64,7 +69,7 @@ Friend Interface IPostgresSqlVector
 End Interface
 
 ''' <summary>SqlClient's SqlVector(Of T): a vector's elements, or a null vector of a given length.</summary>
-Public NotInheritable Class PostgresSqlVector(Of T As Structure)
+Public Structure PostgresSqlVector(Of T As Structure)
     Implements INullable, IPostgresSqlVector
 
     Private ReadOnly _isNull As Boolean
@@ -120,7 +125,9 @@ Public NotInheritable Class PostgresSqlVector(Of T As Structure)
         Return New PostgresSqlVector(Of T)(DirectCast(CObj(vector.Memory), ReadOnlyMemory(Of T)))
     End Function
 
-    Private Function ToVector() As Vector Implements IPostgresSqlVector.ToVector
+    ''' <summary>The elements as pgvector's Vector (Nothing for a null vector), as a query or a parameter takes it.</summary>
+    Public Function ToVector() As Vector Implements IPostgresSqlVector.ToVector
+        If _isNull Then Return Nothing
         Return New Vector(DirectCast(CObj(_memory), ReadOnlyMemory(Of Single)))
     End Function
 
@@ -128,4 +135,4 @@ Public NotInheritable Class PostgresSqlVector(Of T As Structure)
     Private Shared Sub Check()
         If GetType(T) IsNot GetType(Single) Then Throw New NotSupportedException($"A vector's elements are Single, not {GetType(T).Name}.")
     End Sub
-End Class
+End Structure

@@ -1,0 +1,27 @@
+Imports Microsoft.Data.SqlTypes
+Imports Microsoft.EntityFrameworkCore
+
+Public Class Doc
+    Public Property Embedding As SqlVector(Of Single)?
+End Class
+
+Public Class DocContext
+    Inherits DbContext
+
+    Public Shared Function Options(connectionString As String) As DbContextOptions(Of DocContext)
+        Return New DbContextOptionsBuilder(Of DocContext)().UseSqlServer(connectionString).Options
+    End Function
+
+    Protected Overrides Sub OnConfiguring(options As DbContextOptionsBuilder)
+        options.UseSqlServer("Server=.;Database=Shop;Integrated Security=true",
+            Sub(o)
+                o.CommandTimeout(30)
+            End Sub)
+    End Sub
+
+    Public Function Nearest(docs As IQueryable(Of Doc), query As SqlVector(Of Single)) As Object
+        Return From d In docs
+               Order By EF.Functions.VectorDistance("cosine", d.Embedding.Value, query)
+               Select d
+    End Function
+End Class

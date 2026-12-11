@@ -50,6 +50,12 @@ public sealed record CodeFileResult(string Path, string Language, string NewText
 
     /// <summary>The mssql_compat helpers the converted file needs in the database (<c>sql2pg code</c> writes them to sql2pg-compat.sql).</summary>
     public IReadOnlyList<string> CompatFunctions { get; init; } = [];
+
+    /// <summary>The file declares a SqlVector property or field, or calls EF.Functions.VectorDistance: the EF Core model uses vectors (WP A.19).</summary>
+    public bool DeclaresVectors { get; init; }
+
+    /// <summary>The file imports Dapper.</summary>
+    public bool ImportsDapper { get; init; }
 }
 
 /// <summary>Every file of a code conversion.</summary>

@@ -43,6 +43,12 @@ public static class CodeHelpers
     /// </summary>
     public const string SqlVector = "PostgresSqlVector";
 
+    /// <summary>PostgresVectorConverter: EF Core entities' PostgresSqlVector properties as pgvector's Vector (WP A.19).</summary>
+    public const string EfVector = "PostgresEfVector";
+
+    /// <summary>PostgresSqlTypes' part that gives Dapper a type handler for PostgresSqlVector (WP A.19).</summary>
+    public const string DapperVector = "PostgresDapperVector";
+
     private const string Prefix = "Majorsilence.Sql2Postgre.CodeConversion.Helpers.";
 
     /// <summary>The file a helper is written to in a project of that language (C# or VB).</summary>

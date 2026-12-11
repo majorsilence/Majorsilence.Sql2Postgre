@@ -358,6 +358,60 @@ public sealed class AdoNetRule : ICodeRule
                 + "SqlDbType.Vector becomes DbType.Object, so Npgsql takes the type from the value.");
         }
 
+        /// <summary>A file that uses vectors and Dapper gets the type handler for them (WP A.19); the other files of its project are covered by it.</summary>
+        protected void DapperVectors()
+        {
+            if (UsesVectors && C.Imports.Contains("Dapper"))
+                C.Helpers.Add(CodeHelpers.DapperVector);
+        }
+
+        /// <summary>
+        /// <c>reader.GetFieldValue&lt;SqlVector&lt;float&gt;&gt;(i)</c> → <c>reader.GetSqlVector&lt;float&gt;(i)</c>,
+        /// <c>GetFieldValue&lt;SqlJson&gt;(i)</c> → <c>GetSqlJson(i)</c> (WP A.19): Npgsql knows
+        /// neither class. <c>GetFieldValueAsync</c> is reported. Other calls are left alone.
+        /// </summary>
+        /// <param name="name">The generic method's name token.</param>
+        /// <param name="argument">Its one type argument.</param>
+        /// <param name="end">The end of the type argument list.</param>
+        protected void FieldValue(SyntaxToken name, SyntaxNode argument, int end)
+        {
+            var comparison = C.Language.Name == "VB" ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            bool async = name.ValueText.Equals("GetFieldValueAsync", comparison);
+            if (!async && !name.ValueText.Equals("GetFieldValue", comparison))
+                return;
+            string type = argument.ToString();
+            int at = type.LastIndexOf("SqlTypes.", comparison);
+            if (at >= 0)
+                type = type[(at + "SqlTypes.".Length)..];
+            bool json = type.Equals("SqlJson", comparison);
+            if (!json && !type.StartsWith("SqlVector", comparison))
+                return;
+            string getter = json ? "GetSqlJson" : "GetSqlVector";
+            if (async)
+            {
+                C.Report(DiagnosticCodes.SqlTypes, Severity.Error, name,
+                    $"{name.ValueText}<{type}> has no counterpart: call {getter}(i) after ReadAsync (the row is already buffered).");
+                return;
+            }
+            string typeArguments = "";
+            if (json)
+            {
+                C.Helpers.Add(CodeHelpers.SqlTypes);
+                C.Report(DiagnosticCodes.SqlTypes, Severity.Warning, name,
+                    $"GetFieldValue<SqlJson> becomes GetSqlJson, which PostgresSqlTypes ({CodeHelpers.FileName(CodeHelpers.SqlTypes, C.Language.Name)}) gives any data reader. A json column is jsonb, whose text has its own spacing and key order.");
+            }
+            else
+            {
+                int open = type.IndexOf(C.Language.Name == "VB" ? '(' : '<');
+                if (open < 0)
+                    return;
+                typeArguments = type[open..];
+                Vectors(name);
+            }
+            C.Edit(TextSpan.FromBounds(name.SpanStart, end), getter + typeArguments, $"GetFieldValue → {getter}");
+            Consumed.Add(TextSpan.FromBounds(name.SpanStart, end));
+        }
+
         /// <summary>
         /// Dapper's table-valued parameters (WP A.10, A.14, <see cref="DapperTableValues"/>):
         /// <c>rows.AsTableValuedParameter(…)</c> and a DataTable passed as a value become
@@ -550,6 +604,11 @@ public sealed class AdoNetRule : ICodeRule
                 }
             }
 
+            // GetFieldValue<SqlVector<float>> and <SqlJson> first: their type arguments are not renamed on their own.
+            foreach (var g in root.DescendantNodes().OfType<CSS.GenericNameSyntax>())
+                if (Imported && g.TypeArgumentList.Arguments is [var single] && !IsConsumed(g.Span))
+                    FieldValue(g.Identifier, single, g.Span.End);
+
             foreach (var id in root.DescendantNodes().OfType<CSS.IdentifierNameSyntax>())
             {
                 if (IsConsumed(id.Span) || id.Ancestors().Any(a => a is CSS.UsingDirectiveSyntax))
@@ -600,6 +659,7 @@ public sealed class AdoNetRule : ICodeRule
             if (C.Imports.Contains("Dapper"))
                 DapperTableValuedParameters(DapperTableValues.CSharp(root));
             SqlTypesParameterValues(SqlTypesValues.CSharp(root));
+            DapperVectors();
             NpgsqlTypesImport(npgsqlUsing, "using NpgsqlTypes;", C.Imports.Contains("NpgsqlTypes"));
         }
 
@@ -711,6 +771,11 @@ public sealed class AdoNetRule : ICodeRule
                 }
             }
 
+            // GetFieldValue<SqlVector<float>> and <SqlJson> first: their type arguments are not renamed on their own.
+            foreach (var g in root.DescendantNodes().OfType<VBS.GenericNameSyntax>())
+                if (Imported && g.TypeArgumentList.Arguments is [var single] && !IsConsumed(g.Span))
+                    FieldValue(g.Identifier, single, g.Span.End);
+
             foreach (var id in root.DescendantNodes().OfType<VBS.IdentifierNameSyntax>())
             {
                 if (IsConsumed(id.Span) || id.Ancestors().Any(a => a is VBS.ImportsStatementSyntax))
@@ -763,8 +828,9 @@ public sealed class AdoNetRule : ICodeRule
             if (C.Imports.Contains("Dapper"))
                 DapperTableValuedParameters(DapperTableValues.VisualBasic(root));
             SqlTypesParameterValues(SqlTypesValues.VisualBasic(root));
+            DapperVectors();
             NpgsqlTypesImport(npgsqlImport, "Imports NpgsqlTypes", C.Imports.Contains("NpgsqlTypes"));
-            if (UsesVectors)
+            if (UsesVectors || C.Options.UsesVectors)
                 UseVectorBeforeConnections(root);
         }
 

@@ -120,13 +120,23 @@ types in full:
     column without a cast, and `SqlDbType.Vector` becomes `DbType.Object`. The plugin is registered
     on Npgsql's global type mapper before the first connection is made: by a module initializer
     in C#, and in VB by a `PostgresSqlTypes.UseVector()` call the converter puts before each
-    statement that makes a connection.
+    statement that makes a connection;
+  - vectors in EF Core (S2P8042, WP A.19): entities keep `PostgresSqlVector<float>`, which
+    `PostgresVectorConverter` (`PostgresEfVector.cs` / `.vb`) maps to pgvector's `Vector` in each
+    DbContext's `ConfigureConventions`; `UseNpgsql` gets `UseVector()`;
+    `EF.Functions.VectorDistance("cosine" | "euclidean" | "dot", a, b)` becomes
+    `a.CosineDistance(b)`, `a.L2Distance(b)` or `a.MaxInnerProduct(b)`; and the project file gets
+    `Pgvector.EntityFrameworkCore`;
+  - vectors with Dapper (WP A.19): a type handler (`PostgresDapperVector.cs` / `.vb`) reads and
+    writes `PostgresSqlVector<float>` properties, scalars and parameters;
+  - `GetFieldValue<SqlVector<float>>(i)` and `GetFieldValue<SqlJson>(i)` become
+    `GetSqlVector<float>(i)` and `GetSqlJson(i)` (WP A.19).
 - **Reported:** SqlClient-only features (S2P8008), and an `AsTableValuedParameter` call with no
   receiver (S2P8003, Error).
-- **Not converted yet:** EF Core entities with `SqlVector<float>` properties and
-  `EF.Functions.VectorDistance` (the type becomes `PostgresSqlVector<float>`, which EF Core cannot
-  map: use pgvector's `Vector` with `Pgvector.EntityFrameworkCore`), Dapper with vectors, and
-  `GetFieldValue<SqlVector<float>>` / `GetFieldValue<SqlJson>` (use `GetSqlVector` / `GetSqlJson`).
+- **Check by hand with vectors:** a `PostgresSqlVector<float>` taken from an object and passed to
+  an ADO.NET parameter or to EF Core raw SQL, in a file that does not name the type (pass
+  `.ToVector()`); and Dapper calls in another project than the one that holds the vector
+  properties (`sql2pg code` says where to add the handler).
 
 ## SQL in code
 
@@ -232,12 +242,17 @@ In files that import `Microsoft.EntityFrameworkCore`:
   `PostgresEfFunctions.ContainsQuery` or `FreeTextQuery`. Without a configuration to be known they
   are reported.
 - **Raw SQL** (`FromSqlRaw`, `FromSql`, `ExecuteSql…`) is translated like other SQL in code.
-- **Reported:** other `EF.Functions` methods only SQL Server translates, and temporal tables
-  (S2P8042).
+- **Vectors** (S2P8042, WP A.19): a `SqlVector<float>` property is mapped through pgvector's EF
+  Core plugin, and `EF.Functions.VectorDistance` becomes pgvector's distance methods (see above).
+  A project's contexts and `UseNpgsql` calls are changed when it, or a project it refers to,
+  declares such a property.
+- **Reported:** other `EF.Functions` methods only SQL Server translates, `HasVectorIndex` and
+  `VectorSearch`, and temporal tables (S2P8042).
   Migrations made for SQL Server are reported too; regenerate them instead of converting them
   (S2P8043).
 - **Project files.** `Microsoft.EntityFrameworkCore.SqlServer` becomes
   `Npgsql.EntityFrameworkCore.PostgreSQL` at the release for the same EF Core major, and
   `Microsoft.Data.SqlClient` becomes `Npgsql`. This applies in `.csproj`, `.vbproj` and
   `Directory.Packages.props` (S2P8044). A project whose code uses vectors gets the `Pgvector`
-  package next to Npgsql, and a `Directory.Packages.props` above it a `PackageVersion` for it.
+  package next to Npgsql, and a `Directory.Packages.props` above it a `PackageVersion` for it;
+  one whose EF Core model uses vectors gets `Pgvector.EntityFrameworkCore` too.

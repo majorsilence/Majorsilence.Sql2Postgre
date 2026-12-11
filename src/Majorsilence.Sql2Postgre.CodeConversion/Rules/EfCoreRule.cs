@@ -33,13 +33,41 @@ public sealed class EfCoreRule : ICodeRule
         "UseCollation", "HasPrecisionAndScale",
     };
 
+    /// <summary>EF Core 10's vector search calls with no counterpart in Pgvector.EntityFrameworkCore.</summary>
+    private static readonly HashSet<string> SqlServerVectorSearch = new(StringComparer.OrdinalIgnoreCase) { "HasVectorIndex", "VectorSearch" };
+
+    /// <summary>The namespace of pgvector's distance methods (L2Distance, CosineDistance, MaxInnerProduct).</summary>
+    private const string PgvectorNamespace = "Pgvector.EntityFrameworkCore";
+
     private static readonly HashSet<string> SqlServerFunctions = new(StringComparer.OrdinalIgnoreCase)
     {
         "DateDiffYear", "DateDiffMonth", "DateDiffWeek", "DateDiffDay", "DateDiffHour", "DateDiffMinute", "DateDiffSecond",
         "DateDiffMillisecond", "DateDiffMicrosecond", "DateDiffNanosecond", "DateFromParts", "DateTimeFromParts", "DateTime2FromParts",
         "DateTimeOffsetFromParts", "SmallDateTimeFromParts", "TimeFromParts", "IsDate", "IsNumeric", "DataLength", "Contains", "FreeText",
-        "AtTimeZone",
+        "AtTimeZone", "VectorDistance",
     };
+
+    /// <summary>
+    /// A SqlVector property or field, or an EF.Functions.VectorDistance call (WP A.19): the file
+    /// belongs to a model with vectors.
+    /// </summary>
+    public static bool DeclaresVectors(SyntaxNode root) => root.DescendantNodes().Any(n => n switch
+    {
+        CSS.PropertyDeclarationSyntax p => IsVector(p.Type),
+        CSS.FieldDeclarationSyntax f => IsVector(f.Declaration.Type),
+        CSS.ParameterSyntax { Parent.Parent: CSS.RecordDeclarationSyntax, Type: { } type } => IsVector(type),
+        VBS.PropertyStatementSyntax { AsClause: VBS.SimpleAsClauseSyntax a } => IsVector(a.Type),
+        VBS.FieldDeclarationSyntax f => f.Declarators.Any(d => d.AsClause is VBS.SimpleAsClauseSyntax a && IsVector(a.Type)),
+        CSS.MemberAccessExpressionSyntax m => IsVectorDistance(m.Expression, m.Name.Identifier.ValueText),
+        VBS.MemberAccessExpressionSyntax { Expression: { } e } m => IsVectorDistance(e, m.Name.Identifier.ValueText),
+        _ => false,
+    });
+
+    private static bool IsVector(SyntaxNode type) =>
+        System.Text.RegularExpressions.Regex.IsMatch(type.ToString(), @"^(?:(?:Global\.|global::)?Microsoft\.Data\.SqlTypes\.)?SqlVector\b");
+
+    private static bool IsVectorDistance(SyntaxNode receiver, string method) =>
+        method.Equals("VectorDistance", StringComparison.OrdinalIgnoreCase) && receiver.ToString().EndsWith("EF.Functions", StringComparison.OrdinalIgnoreCase);
 
     public void Apply(CodeContext context)
     {
@@ -47,13 +75,17 @@ public sealed class EfCoreRule : ICodeRule
             return;
         bool cs = context.Root is CSS.CompilationUnitSyntax;
         var names = new NameMapper(context.Options.Schema);
+        bool vectors = context.Options.Schema.AllowsExtension(PermittedExtensions.Vector)
+                       && (context.Options.EfVectors || DeclaresVectors(context.Root));
         foreach (var call in Invocations(context.Root))
-            Invocation(context, call, names, cs);
+            Invocation(context, call, names, cs, vectors);
         if (context.Path.Replace('\\', '/').Contains("/Migrations/", StringComparison.OrdinalIgnoreCase) || context.Path.StartsWith("Migrations", StringComparison.OrdinalIgnoreCase)
             || context.Text.ToString().Contains("\"SqlServer:", StringComparison.Ordinal))
             context.Report(DiagnosticCodes.EfMigrations, Severity.Warning, context.Root.GetFirstToken(),
                 "An EF Core migration made for SQL Server (SqlServer: annotations, SQL Server column types): regenerate the migrations against PostgreSQL (dotnet ef migrations add) from the converted model rather than convert them.");
         Naming(context, cs);
+        if (vectors)
+            VectorConventions(context);
     }
 
     /// <summary>A fluent call: its method name token, the member access holding it, and its arguments.</summary>
@@ -68,13 +100,15 @@ public sealed class EfCoreRule : ICodeRule
         _ => null,
     }).OfType<Call>().ToList();
 
-    private static void Invocation(CodeContext c, Call call, NameMapper names, bool cs)
+    private static void Invocation(CodeContext c, Call call, NameMapper names, bool cs, bool vectors)
     {
         string method = call.Method.ValueText;
         bool Is(string name) => method.Equals(name, StringComparison.OrdinalIgnoreCase);
         if (Is("UseSqlServer") || Is("UseAzureSql"))
         {
             c.Edit(call.Method, "UseNpgsql", "EF Core provider → Npgsql");
+            if (vectors)
+                UsePgvector(c, call, cs);
             if (Is("UseAzureSql"))
                 c.Report(DiagnosticCodes.EfSqlServerOnly, Severity.Info, call.Method, "UseAzureSql becomes UseNpgsql; Azure SQL options do not carry over.");
         }
@@ -122,6 +156,9 @@ public sealed class EfCoreRule : ICodeRule
         else if (Is("IsTemporal") || Is("ToTable") && call.Arguments.Any(a => a.ToString().Contains("IsTemporal", StringComparison.Ordinal)))
             c.Report(DiagnosticCodes.EfSqlServerFunction, Severity.Error, call.Method,
                 "Temporal tables (IsTemporal) have no PostgreSQL counterpart: keep history with a trigger into a history table, and query it explicitly.");
+        else if (SqlServerVectorSearch.Contains(method))
+            c.Report(DiagnosticCodes.EfSqlServerFunction, Severity.Error, call.Method,
+                $"{method} is the SQL Server provider's: the converted schema holds the vector index, and a query orders by L2Distance, CosineDistance or MaxInnerProduct ({PgvectorNamespace}) and takes the first rows.");
         else if (call.Receiver.EndsWith("EF.Functions", StringComparison.Ordinal) && SqlServerFunctions.Contains(method))
             Function(c, call, cs);
     }
@@ -158,6 +195,11 @@ public sealed class EfCoreRule : ICodeRule
             _ => (default, default),
         };
         bool compat = c.Options.Schema.UseCompatSchema;
+        if (method.Equals("VectorDistance", StringComparison.OrdinalIgnoreCase))
+        {
+            VectorDistance(c, call, cs, open, close);
+            return;
+        }
         if (method.Equals("Contains", StringComparison.OrdinalIgnoreCase) || method.Equals("FreeText", StringComparison.OrdinalIgnoreCase))
         {
             FullText(c, call, open, close);
@@ -270,6 +312,244 @@ public sealed class EfCoreRule : ICodeRule
             $"EF.Functions.{method} becomes PostgreSQL text search in the {config} configuration, which uses the converted full-text index; "
             + $"{CodeHelpers.EfFunctions}.{function} is {c.Options.Schema.CompatSchemaName}.{helper} (sql2pg code writes it to {CodeHelpers.CompatScript}), mapped once "
             + "PostgresEfFunctions.Register(modelBuilder) runs in OnModelCreating. Which rows match differs as S2P3042 describes: stemming and stop words are PostgreSQL's.");
+    }
+
+    // ---- vectors (WP A.19) ----
+
+    /// <summary>
+    /// <c>EF.Functions.VectorDistance(metric, a, b)</c> becomes pgvector's <c>a.CosineDistance(b)</c>,
+    /// <c>a.L2Distance(b)</c> or <c>a.MaxInnerProduct(b)</c>, with <c>.ToVector()</c> on an operand
+    /// that is not part of the query.
+    /// </summary>
+    private static void VectorDistance(CodeContext c, Call call, bool cs, SyntaxToken open, SyntaxToken close)
+    {
+        void Reported(string why) => c.Report(DiagnosticCodes.EfSqlServerFunction, Severity.Error, call.Method,
+            $"EF.Functions.VectorDistance was not converted: {why}. Write it as a.CosineDistance(b), a.L2Distance(b) or a.MaxInnerProduct(b) ({PgvectorNamespace}).");
+
+        if (!c.Options.Schema.AllowsExtension(PermittedExtensions.Vector))
+        {
+            Reported("the database is converted without the vector (pgvector) extension");
+            return;
+        }
+        if (open.RawKind == 0 || close.RawKind == 0 || call.Arguments.Count != 3 || call.Arguments.Any(Named))
+        {
+            Reported("it takes a metric and two vectors, without names");
+            return;
+        }
+        string? metric = c.Language.StringValue(call.Arguments[0]);
+        string? method = metric?.ToLowerInvariant() switch
+        {
+            "cosine" => "CosineDistance",
+            "euclidean" => "L2Distance",
+            "dot" => "MaxInnerProduct",
+            _ => null,
+        };
+        if (method is null)
+        {
+            Reported("its metric is not the literal \"cosine\", \"euclidean\" or \"dot\"");
+            return;
+        }
+        var (a, b) = (call.Arguments[1], call.Arguments[2]);
+        var variables = QueryVariables(call.Invocation);
+        bool InQuery(SyntaxNode operand) => operand.DescendantNodesAndSelf().Any(n => n switch
+        {
+            CSS.IdentifierNameSyntax id => variables.Contains(id.Identifier.ValueText),
+            VBS.IdentifierNameSyntax id => variables.Contains(id.Identifier.ValueText.ToLowerInvariant()),
+            _ => false,
+        });
+        // A value that is not a variable (new SqlVector<float>(…)) goes as a parameter: EF Core would
+        // write a constant into the SQL, which Pgvector.EntityFrameworkCore does not quote.
+        bool Wrapped(SyntaxNode operand) => !InQuery(operand) && operand is not (CSS.IdentifierNameSyntax or CSS.MemberAccessExpressionSyntax
+            or VBS.IdentifierNameSyntax or VBS.MemberAccessExpressionSyntax);
+        string Before(SyntaxNode operand) => Wrapped(operand) ? "EF.Parameter(" : Parenthesized(operand) ? "(" : "";
+        string After(SyntaxNode operand) => (!Wrapped(operand) && Parenthesized(operand) ? ")" : "")
+            + (InQuery(operand) ? "" : ".ToVector()") + (Wrapped(operand) ? ")" : "");
+        static bool Parenthesized(SyntaxNode operand) => operand is not (
+            CSS.IdentifierNameSyntax or CSS.MemberAccessExpressionSyntax or CSS.InvocationExpressionSyntax or CSS.ElementAccessExpressionSyntax
+            or CSS.BaseObjectCreationExpressionSyntax or CSS.PostfixUnaryExpressionSyntax or CSS.ParenthesizedExpressionSyntax
+            or VBS.IdentifierNameSyntax or VBS.MemberAccessExpressionSyntax or VBS.InvocationExpressionSyntax or VBS.ObjectCreationExpressionSyntax
+            or VBS.ParenthesizedExpressionSyntax);
+
+        string reason = $"EF.Functions.VectorDistance → {method}";
+        c.Edit(TextSpan.FromBounds(call.Invocation.SpanStart, a.SpanStart), Before(a), reason);
+        c.Edit(TextSpan.FromBounds(a.Span.End, b.SpanStart), After(a) + $".{method}(", reason);
+        if (Before(b) is { Length: > 0 } prefix)
+            c.Edit(new TextSpan(b.SpanStart, 0), prefix, reason);
+        if (After(b) is { Length: > 0 } suffix)
+            c.Edit(new TextSpan(b.Span.End, 0), suffix, reason);
+
+        c.Helpers.Add(CodeHelpers.SqlTypes);
+        c.Helpers.Add(CodeHelpers.SqlVector);
+        Import(c, cs, PgvectorNamespace);
+        c.Report(DiagnosticCodes.EfSqlServerFunction, Severity.Warning, call.Method,
+            $"EF.Functions.VectorDistance(\"{metric}\", …) becomes {method}, from {ProjectFiles.PgvectorEfCore}: the same distance, which a vector index of that metric can serve where the query orders by it.");
+    }
+
+    /// <summary>The names of the lambda parameters and query range variables around a node (lower case in VB): an expression using one is part of the query.</summary>
+    private static HashSet<string> QueryVariables(SyntaxNode at)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var ancestor in at.Ancestors())
+        {
+            switch (ancestor)
+            {
+                case CSS.SimpleLambdaExpressionSyntax l:
+                    names.Add(l.Parameter.Identifier.ValueText);
+                    break;
+                case CSS.ParenthesizedLambdaExpressionSyntax l:
+                    names.UnionWith(l.ParameterList.Parameters.Select(p => p.Identifier.ValueText));
+                    break;
+                case CSS.QueryExpressionSyntax q:
+                    names.UnionWith(q.DescendantNodesAndSelf().Select(n => n switch
+                    {
+                        CSS.FromClauseSyntax f => f.Identifier.ValueText,
+                        CSS.JoinClauseSyntax j => j.Identifier.ValueText,
+                        CSS.LetClauseSyntax let => let.Identifier.ValueText,
+                        CSS.QueryContinuationSyntax into => into.Identifier.ValueText,
+                        _ => null,
+                    }).OfType<string>());
+                    break;
+                case VBS.SingleLineLambdaExpressionSyntax or VBS.MultiLineLambdaExpressionSyntax:
+                    var header = ancestor is VBS.SingleLineLambdaExpressionSyntax single ? single.SubOrFunctionHeader : ((VBS.MultiLineLambdaExpressionSyntax)ancestor).SubOrFunctionHeader;
+                    names.UnionWith(header.ParameterList?.Parameters.Select(p => p.Identifier.Identifier.ValueText.ToLowerInvariant()) ?? []);
+                    break;
+                case VBS.QueryExpressionSyntax q:
+                    names.UnionWith(q.DescendantNodes().OfType<VBS.CollectionRangeVariableSyntax>().Select(v => v.Identifier.Identifier.ValueText.ToLowerInvariant()));
+                    names.UnionWith(q.DescendantNodes().OfType<VBS.ExpressionRangeVariableSyntax>().Select(v => v.NameEquals?.Identifier.Identifier.ValueText.ToLowerInvariant()).OfType<string>());
+                    break;
+            }
+        }
+        return names;
+    }
+
+    /// <summary>Adds an import after the file's EF Core one, once.</summary>
+    private static void Import(CodeContext c, bool cs, string ns)
+    {
+        if (c.Imports.Contains(ns) || c.Edits.Any(e => e.Reason == "import " + ns))
+            return;
+        SyntaxNode? after = cs
+            ? c.Root.DescendantNodes().OfType<CSS.UsingDirectiveSyntax>().LastOrDefault(u => u.Name?.ToString().StartsWith("Microsoft.EntityFrameworkCore", StringComparison.Ordinal) == true)
+            : c.Root.DescendantNodes().OfType<VBS.ImportsStatementSyntax>().LastOrDefault(i => i.ToString().Contains("Microsoft.EntityFrameworkCore", StringComparison.OrdinalIgnoreCase));
+        if (after is not null)
+            c.Edit(new TextSpan(after.Span.End, 0), NewLine(c) + c.Language.Import(ns).TrimEnd(), "import " + ns);
+    }
+
+    /// <summary><c>UseNpgsql(…)</c> takes <c>UseVector()</c>: the plugin that maps pgvector's Vector.</summary>
+    private static void UsePgvector(CodeContext c, Call call, bool cs)
+    {
+        const string Reason = "UseNpgsql with pgvector's plugin";
+        var (arguments, close) = call.Invocation switch
+        {
+            CSS.InvocationExpressionSyntax i => (i.ArgumentList.Arguments.Select(a => (SyntaxNode)a.Expression).ToList(), i.ArgumentList.CloseParenToken),
+            VBS.InvocationExpressionSyntax { ArgumentList: { } l } => (l.Arguments.OfType<VBS.SimpleArgumentSyntax>().Select(a => (SyntaxNode)a.Expression).ToList(), l.CloseParenToken),
+            _ => (new List<SyntaxNode>(), default(SyntaxToken)),
+        };
+        string added = cs ? "npgsql => npgsql.UseVector()" : "Function(npgsql) npgsql.UseVector()";
+        var last = arguments.Count > 0 ? arguments[^1] : null;
+        // UseSqlServer(connectionString[, o => …]): the options action is a lambda in the last place.
+        switch (last)
+        {
+            case CSS.LambdaExpressionSyntax { ExpressionBody: { } body }:
+                c.Edit(new TextSpan(body.Span.End, 0), ".UseVector()", Reason);
+                break;
+            case CSS.LambdaExpressionSyntax { Block: { } block } lambda:
+            {
+                string name = lambda switch
+                {
+                    CSS.SimpleLambdaExpressionSyntax s => s.Parameter.Identifier.ValueText,
+                    CSS.ParenthesizedLambdaExpressionSyntax p => p.ParameterList.Parameters.FirstOrDefault()?.Identifier.ValueText ?? "npgsql",
+                    _ => "npgsql",
+                };
+                BeforeEnd(c, block.CloseBraceToken.SpanStart, $"{name}.UseVector();", Reason);
+                break;
+            }
+            case VBS.SingleLineLambdaExpressionSyntax { Body: VBS.ExpressionSyntax body }:
+                c.Edit(new TextSpan(body.Span.End, 0), ".UseVector()", Reason);
+                break;
+            case VBS.MultiLineLambdaExpressionSyntax lambda:
+            {
+                string name = lambda.SubOrFunctionHeader.ParameterList?.Parameters.FirstOrDefault()?.Identifier.Identifier.ValueText ?? "npgsql";
+                BeforeEnd(c, lambda.EndSubOrFunctionStatement.SpanStart, $"{name}.UseVector()", Reason);
+                break;
+            }
+            case null when close.RawKind != 0:
+                c.Edit(new TextSpan(close.SpanStart, 0), added, Reason);
+                break;
+            default:
+                // A connection or a connection string; anything after it is an options action that is not written here.
+                if (arguments.Count == 1 && close.RawKind != 0)
+                    c.Edit(new TextSpan(close.SpanStart, 0), ", " + added, Reason);
+                else
+                    c.Report(DiagnosticCodes.EfSqlServerOnly, Severity.Warning, call.Method,
+                        "The model uses vectors: add UseVector() to the Npgsql options this call takes (UseNpgsql(…, o => o.UseVector())).");
+                break;
+        }
+        c.Helpers.Add(CodeHelpers.SqlTypes);
+        c.Helpers.Add(CodeHelpers.SqlVector);
+    }
+
+    /// <summary>A statement as the last of a block: on its own line before the line that ends it, else just before the end.</summary>
+    private static void BeforeEnd(CodeContext c, int end, string statement, string reason)
+    {
+        var line = c.Text.Lines.GetLineFromPosition(end);
+        string indent = c.Text.ToString(TextSpan.FromBounds(line.Start, end));
+        if (indent.Trim().Length == 0)
+            c.Edit(new TextSpan(line.Start, 0), $"{indent}    {statement}{NewLine(c)}", reason);
+        else
+            c.Edit(new TextSpan(end, 0), statement + " ", reason);
+    }
+
+    /// <summary>
+    /// Each DbContext's ConfigureConventions (made if there is none) maps PostgresSqlVector&lt;float&gt;
+    /// properties to pgvector's Vector with PostgresVectorConverter.
+    /// </summary>
+    private static void VectorConventions(CodeContext c)
+    {
+        const string Reason = "ConfigureConventions: vector properties";
+        string nl = NewLine(c);
+        foreach (var type in c.Root.DescendantNodes())
+        {
+            SyntaxToken identifier;
+            if (type is CSS.ClassDeclarationSyntax cls && cls.BaseList?.Types.Any(t => t.ToString().Contains("DbContext", StringComparison.Ordinal)) == true)
+            {
+                identifier = cls.Identifier;
+                var method = cls.Members.OfType<CSS.MethodDeclarationSyntax>().FirstOrDefault(m => m.Identifier.ValueText == "ConfigureConventions");
+                string indent = Indent(c, cls) + "    ";
+                string Added(string builder, string inner) => $"{inner}{builder}.Properties<PostgresSqlVector<float>>().HaveConversion<PostgresVectorConverter>();{nl}";
+                if (method?.Body is { } body)
+                    c.Edit(new TextSpan(LineStart(c, body.CloseBraceToken.SpanStart), 0),
+                        Added(method.ParameterList.Parameters.FirstOrDefault()?.Identifier.ValueText ?? "configurationBuilder", indent + "    "), Reason);
+                else if (method is null)
+                    c.Edit(new TextSpan(LineStart(c, cls.CloseBraceToken.SpanStart), 0),
+                        $"{nl}{indent}protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder){nl}{indent}{{{nl}"
+                        + Added("configurationBuilder", indent + "    ") + indent + "}" + nl, Reason);
+                else
+                    c.Report(DiagnosticCodes.EfSqlServerOnly, Severity.Warning, method.Identifier,
+                        "Add configurationBuilder.Properties<PostgresSqlVector<float>>().HaveConversion<PostgresVectorConverter>() to ConfigureConventions: the model's vector properties need it.");
+            }
+            else if (type is VBS.ClassBlockSyntax vb && vb.Inherits.Any(i => i.Types.Any(t => t.ToString().Contains("DbContext", StringComparison.OrdinalIgnoreCase))))
+            {
+                identifier = vb.ClassStatement.Identifier;
+                var sub = vb.Members.OfType<VBS.MethodBlockSyntax>().FirstOrDefault(m => m.SubOrFunctionStatement.Identifier.ValueText.Equals("ConfigureConventions", StringComparison.OrdinalIgnoreCase));
+                string indent = Indent(c, vb) + "    ";
+                string Added(string builder, string inner) => $"{inner}{builder}.Properties(Of PostgresSqlVector(Of Single))().HaveConversion(Of PostgresVectorConverter)(){nl}";
+                if (sub is not null)
+                    c.Edit(new TextSpan(LineStart(c, sub.EndSubOrFunctionStatement.SpanStart), 0),
+                        Added(sub.SubOrFunctionStatement.ParameterList?.Parameters.FirstOrDefault()?.Identifier.Identifier.ValueText ?? "configurationBuilder", indent + "    "), Reason);
+                else
+                    c.Edit(new TextSpan(LineStart(c, vb.EndClassStatement.SpanStart), 0),
+                        $"{nl}{indent}Protected Overrides Sub ConfigureConventions(configurationBuilder As ModelConfigurationBuilder){nl}"
+                        + Added("configurationBuilder", indent + "    ") + $"{indent}End Sub{nl}", Reason);
+            }
+            else
+                continue;
+            c.Helpers.Add(CodeHelpers.SqlTypes);
+            c.Helpers.Add(CodeHelpers.SqlVector);
+            c.Helpers.Add(CodeHelpers.EfVector);
+            c.Report(DiagnosticCodes.EfSqlServerFunction, Severity.Warning, identifier,
+                $"The model's SqlVector properties become PostgresSqlVector, mapped to pgvector's Vector by PostgresVectorConverter ({CodeHelpers.FileName(CodeHelpers.EfVector, c.Language.Name)}) in ConfigureConventions, "
+                + $"with {ProjectFiles.PgvectorEfCore}'s UseVector() on UseNpgsql: sql2pg code adds the package to the project file. A configuration that builds its own NpgsqlDataSource also needs UseVector() on its builder.");
+        }
     }
 
     private static bool Named(SyntaxNode argument) =>

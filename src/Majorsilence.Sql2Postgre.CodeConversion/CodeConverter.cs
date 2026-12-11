@@ -14,7 +14,10 @@ namespace Majorsilence.Sql2Postgre.CodeConversion;
 /// <param name="Model">The source database, for rewrites that depend on the converted schema.</param>
 /// <param name="RegisterEfFunctions">Another file of the project uses PostgresEfFunctions: register it in this file's DbContexts (WP A.11).</param>
 /// <param name="AddPgvector">The project's code uses vectors: a project file gets the Pgvector package (WP A.18).</param>
-public sealed record CodeConversionOptions(ConversionOptions Schema, DatabaseModel? Model = null, bool RegisterEfFunctions = false, bool AddPgvector = false);
+/// <param name="UsesVectors">Another file of the project uses vectors: a VB file registers pgvector's plugin before it makes a connection (WP A.19).</param>
+/// <param name="EfVectors">The project's EF Core model uses vectors: its contexts map them and its <c>UseNpgsql</c> calls take pgvector's plugin; with <paramref name="AddPgvector"/>, a project file also gets Pgvector.EntityFrameworkCore (WP A.19).</param>
+public sealed record CodeConversionOptions(ConversionOptions Schema, DatabaseModel? Model = null, bool RegisterEfFunctions = false, bool AddPgvector = false,
+    bool UsesVectors = false, bool EfVectors = false);
 
 /// <summary>One file being converted: its tree, and the edits and diagnostics the rules add.</summary>
 public sealed class CodeContext(string path, ICodeLanguage language, SyntaxTree tree, CodeConversionOptions options)
@@ -77,7 +80,7 @@ public sealed class CodeConverter(CodeConversionOptions options, IReadOnlyList<I
     public CodeFileResult ConvertFile(string relativePath, string text)
     {
         if (ProjectFiles.Is(relativePath))
-            return ProjectFiles.Convert(relativePath, text, options.AddPgvector);
+            return ProjectFiles.Convert(relativePath, text, options.AddPgvector, options.AddPgvector && options.EfVectors);
         if (ConfigFiles.Is(relativePath))
             return ConfigFiles.Convert(relativePath, text);
         var language = CodeLanguages.For(relativePath)
@@ -92,6 +95,8 @@ public sealed class CodeConverter(CodeConversionOptions options, IReadOnlyList<I
             {
                 Helpers = context.Helpers.ToList(),
                 CompatFunctions = context.CompatFunctions.ToList(),
+                DeclaresVectors = Rules.EfCoreRule.DeclaresVectors(context.Root),
+                ImportsDapper = context.Imports.Contains("Dapper"),
             };
         }
         catch (Exception ex) when (ex is OverlappingEditsException or InvalidOperationException or ArgumentException)

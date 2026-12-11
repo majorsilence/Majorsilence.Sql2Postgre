@@ -1,0 +1,29 @@
+' Added by sql2pg code: PostgresSqlVector(Of Single) with Dapper. This is the part of PostgresSqlTypes
+' that tells Dapper how to read and write it, registered with pgvector's plugin
+' (PostgresSqlTypes.UseVector in PostgresSqlVector.vb).
+' - A result property or a scalar of PostgresSqlVector(Of Single) is read from a vector column. As
+'   SqlClient does, a NULL column leaves a nullable property without a value.
+' - A parameter of that type is sent as pgvector's Vector (SQL Server's Dapper refused a SqlVector).
+Option Strict On
+Imports System
+Imports System.Data
+Imports Dapper
+Imports Pgvector
+
+Partial Public Module PostgresSqlTypes
+    Private Sub RegisterVectorHandlers()
+        SqlMapper.AddTypeHandler(New VectorHandler())
+    End Sub
+
+    Private NotInheritable Class VectorHandler
+        Inherits SqlMapper.TypeHandler(Of PostgresSqlVector(Of Single))
+
+        Public Overrides Sub SetValue(parameter As IDbDataParameter, value As PostgresSqlVector(Of Single))
+            parameter.Value = If(value.IsNull, CObj(DBNull.Value), value.ToVector())
+        End Sub
+
+        Public Overrides Function Parse(value As Object) As PostgresSqlVector(Of Single)
+            Return New PostgresSqlVector(Of Single)(DirectCast(value, Vector).Memory)
+        End Function
+    End Class
+End Module

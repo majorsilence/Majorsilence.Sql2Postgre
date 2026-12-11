@@ -425,6 +425,67 @@ public class EngineTests
         }
     }
 
+    /// <summary>
+    /// WP A.19: an entity with a vector property in one project makes the contexts and UseNpgsql
+    /// calls of the projects that refer to it map vectors, with Pgvector.EntityFrameworkCore; an
+    /// unrelated project's context is left alone. A Dapper project with vectors gets the handler,
+    /// and every VB file of it that makes a connection registers the plugin.
+    /// </summary>
+    [Test]
+    public async Task CodeVerbMapsVectorsWhereTheModelIsUsed()
+    {
+        string dir = Path.Combine(TestContext.CurrentContext.WorkDirectory, $"codeefvec-{Guid.NewGuid():N}");
+        async Task Write(string path, string text)
+        {
+            string full = Path.Combine(dir, "in", path);
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            await File.WriteAllTextAsync(full, text);
+        }
+        static string Project(string package, string? reference = null) =>
+            "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup>\n    <PackageReference Include=\"" + package + "\" Version=\"10.0.1\" />\n"
+            + (reference is null ? "" : $"    <ProjectReference Include=\"..\\{reference}\\{reference}.csproj\" />\n") + "  </ItemGroup>\n</Project>\n";
+        static string Context(string name) =>
+            "using Microsoft.EntityFrameworkCore;\npublic class " + name + " : DbContext\n{\n    protected override void OnConfiguring(DbContextOptionsBuilder o) => o.UseSqlServer(\"Server=.;Database=Shop;Integrated Security=true\");\n}\n";
+
+        await Write("Domain/Domain.csproj", Project("Microsoft.Data.SqlClient"));
+        await Write("Domain/Doc.cs", "using Microsoft.Data.SqlTypes;\npublic class Doc { public SqlVector<float>? Embedding { get; set; } }\n");
+        await Write("Data/Data.csproj", Project("Microsoft.EntityFrameworkCore.SqlServer", "Domain"));
+        await Write("Data/DocContext.cs", Context("DocContext"));
+        await Write("Other/Other.csproj", Project("Microsoft.EntityFrameworkCore.SqlServer"));
+        await Write("Other/OtherContext.cs", Context("OtherContext"));
+        await Write("Reports/Reports.vbproj", Project("Microsoft.Data.SqlClient"));
+        await Write("Reports/Rows.vb", "Imports Microsoft.Data.SqlTypes\nPublic Class Row\n    Public Property Embedding As SqlVector(Of Single)?\nEnd Class\n");
+        await Write("Reports/Queries.vb", "Imports Dapper\nImports Microsoft.Data.SqlClient\nModule Queries\n    Function All(cs As String) As Object\n        Using c = New SqlConnection(cs)\n            Return c.Query(Of Row)(\"SELECT Embedding FROM dbo.Doc\")\n        End Using\n    End Function\nEnd Module\n");
+
+        var output = new StringWriter();
+        int code = await new Sql2PgCli(output, new StringWriter()).InvokeAsync(["code", Path.Combine(dir, "in"), "--out", Path.Combine(dir, "out")]);
+        string Out(string path) => File.ReadAllText(Path.Combine(dir, "out", path));
+        bool Exists(string path) => File.Exists(Path.Combine(dir, "out", path));
+        try
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(code, Is.EqualTo(ExitCodes.Success), output.ToString());
+                Assert.That(Out("Data/DocContext.cs"), Does.Contain("npgsql => npgsql.UseVector()").And.Contain("HaveConversion<PostgresVectorConverter>()"));
+                Assert.That(Out("Data/Data.csproj"), Does.Contain("<PackageReference Include=\"Pgvector.EntityFrameworkCore\" Version=\"0.3.0\" />"));
+                Assert.That(Exists("Data/PostgresEfVector.cs"), Is.True);
+                // The entity's project has the vector type; the context's refers to it and gets no copy.
+                Assert.That(Exists("Domain/PostgresSqlVector.cs"), Is.True);
+                Assert.That(Exists("Data/PostgresSqlVector.cs"), Is.False);
+                Assert.That(Out("Domain/Domain.csproj"), Does.Contain("Include=\"Pgvector\""));
+                Assert.That(Out("Other/OtherContext.cs"), Does.Not.Contain("UseVector").And.Not.Contain("PostgresVectorConverter"));
+                Assert.That(Out("Other/Other.csproj"), Does.Not.Contain("Pgvector"));
+                Assert.That(Exists("Reports/PostgresDapperVector.vb"), Is.True);
+                Assert.That(Exists("Domain/PostgresDapperVector.cs"), Is.False);
+                Assert.That(Out("Reports/Queries.vb"), Does.Contain("PostgresSqlTypes.UseVector()"));
+            });
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     /// <summary>WP A.16: the configuration EF.Functions.Contains searches with, from the source's full-text indexes.</summary>
     [TestCase("d.Body", "\"german\"")]
     [TestCase("EF.Property<string>(d, \"Summary\")", "\"english\"")]

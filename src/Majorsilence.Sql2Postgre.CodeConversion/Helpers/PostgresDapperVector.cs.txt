@@ -1,0 +1,24 @@
+// Added by sql2pg code: PostgresSqlVector<float> with Dapper. This is the part of PostgresSqlTypes
+// that tells Dapper how to read and write it, registered with pgvector's plugin
+// (PostgresSqlTypes.UseVector in PostgresSqlVector.cs).
+// - A result property or a scalar of PostgresSqlVector<float> is read from a vector column. As
+//   SqlClient does, a NULL column leaves a nullable property without a value.
+// - A parameter of that type is sent as pgvector's Vector (SQL Server's Dapper refused a SqlVector).
+#nullable enable
+using System;
+using System.Data;
+using Dapper;
+using Pgvector;
+
+public static partial class PostgresSqlTypes
+{
+    static partial void RegisterVectorHandlers() => SqlMapper.AddTypeHandler(new VectorHandler());
+
+    private sealed class VectorHandler : SqlMapper.TypeHandler<PostgresSqlVector<float>>
+    {
+        public override void SetValue(IDbDataParameter parameter, PostgresSqlVector<float> value) =>
+            parameter.Value = value.IsNull ? DBNull.Value : value.ToVector();
+
+        public override PostgresSqlVector<float> Parse(object value) => new(((Vector)value).Memory);
+    }
+}

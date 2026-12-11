@@ -36,7 +36,11 @@ public static partial class PostgresSqlTypes
 #pragma warning disable CS0618
         NpgsqlConnection.GlobalTypeMapper.UseVector();
 #pragma warning restore CS0618
+        RegisterVectorHandlers();
     }
+
+    // Implemented in PostgresDapperVector.cs when the project uses Dapper; without it, the call goes.
+    static partial void RegisterVectorHandlers();
 
     // Application code, not a library: the registration has to run before the first connection is made.
 #pragma warning disable CA2255
@@ -74,7 +78,7 @@ internal interface IPostgresSqlVector
 }
 
 /// <summary>SqlClient's SqlVector&lt;T&gt;: a vector's elements, or a null vector of a given length.</summary>
-public sealed class PostgresSqlVector<T> : INullable, IPostgresSqlVector where T : unmanaged
+public readonly struct PostgresSqlVector<T> : INullable, IPostgresSqlVector where T : unmanaged
 {
     private readonly bool _isNull;
 
@@ -109,7 +113,8 @@ public sealed class PostgresSqlVector<T> : INullable, IPostgresSqlVector where T
     /// <summary>A vector read through pgvector's plugin.</summary>
     internal static PostgresSqlVector<T> From(Vector vector) => new((ReadOnlyMemory<T>)(object)vector.Memory);
 
-    Vector IPostgresSqlVector.ToVector() => new((ReadOnlyMemory<float>)(object)Memory);
+    /// <summary>The elements as pgvector's Vector (null for a null vector), as a query or a parameter takes it.</summary>
+    public Vector ToVector() => _isNull ? null! : new Vector((ReadOnlyMemory<float>)(object)Memory);
 
     // pgvector's vector holds float (Single) elements, as SQL Server's vector does.
     private static void Check()

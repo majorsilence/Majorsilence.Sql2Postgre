@@ -1,0 +1,57 @@
+Imports Microsoft.EntityFrameworkCore
+Imports Pgvector.EntityFrameworkCore
+
+Public Class Doc
+    Public Property Embedding As PostgresSqlVector(Of Single)?
+End Class
+
+Public Class DocContext
+    Inherits DbContext
+
+    Public Shared Function Options(connectionString As String) As DbContextOptions(Of DocContext)
+        Return New DbContextOptionsBuilder(Of DocContext)().UseNpgsql(connectionString, Function(npgsql) npgsql.UseVector()).Options
+    End Function
+
+    Protected Overrides Sub OnConfiguring(options As DbContextOptionsBuilder)
+        options.UseNpgsql("Host=localhost;Database=Shop",
+            Sub(o)
+                o.CommandTimeout(30)
+                o.UseVector()
+            End Sub)
+    End Sub
+
+    Public Function Nearest(docs As IQueryable(Of Doc), query As PostgresSqlVector(Of Single)) As Object
+        Return From d In docs
+               Order By d.Embedding.Value.CosineDistance(query.ToVector())
+               Select d
+    End Function
+
+    Protected Overrides Sub OnModelCreating(modelBuilder As ModelBuilder)
+        MyBase.OnModelCreating(modelBuilder)
+        ' sql2pg: name tables, columns, keys, indexes and foreign keys as the converted schema does.
+        For Each entity In modelBuilder.Model.GetEntityTypes()
+            If entity.GetTableName() IsNot Nothing Then entity.SetTableName(entity.GetTableName().ToLowerInvariant())
+            If entity.GetSchema() IsNot Nothing Then entity.SetSchema(If(entity.GetSchema().ToLowerInvariant() = "dbo", "public", entity.GetSchema().ToLowerInvariant()))
+            For Each [property] In entity.GetProperties()
+                [property].SetColumnName([property].GetColumnName().ToLowerInvariant())
+                ' datetime and datetime2 are converted to timestamp (without time zone); Npgsql's default for DateTime is timestamptz.
+                If ([property].ClrType Is GetType(Date) OrElse [property].ClrType Is GetType(Date?)) AndAlso [property].FindAnnotation("Relational:ColumnType") Is Nothing Then
+                    [property].SetColumnType("timestamp without time zone")
+                End If
+            Next
+            For Each key In entity.GetKeys()
+                key.SetName(key.GetName()?.ToLowerInvariant())
+            Next
+            For Each foreignKey In entity.GetForeignKeys()
+                foreignKey.SetConstraintName(foreignKey.GetConstraintName()?.ToLowerInvariant())
+            Next
+            For Each index In entity.GetIndexes()
+                index.SetDatabaseName(index.GetDatabaseName()?.ToLowerInvariant())
+            Next
+        Next
+    End Sub
+
+    Protected Overrides Sub ConfigureConventions(configurationBuilder As ModelConfigurationBuilder)
+        configurationBuilder.Properties(Of PostgresSqlVector(Of Single))().HaveConversion(Of PostgresVectorConverter)()
+    End Sub
+End Class

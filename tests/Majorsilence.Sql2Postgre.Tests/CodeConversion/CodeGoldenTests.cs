@@ -9,7 +9,7 @@ namespace Majorsilence.Sql2Postgre.Tests.CodeConversion;
 /// Golden files for <c>sql2pg code</c>: <c>CodeConversion/Golden/&lt;area&gt;/&lt;name&gt;.cs.in</c> (or
 /// <c>.vb.in</c>) converts to <c>&lt;name&gt;.cs.out</c>, with its diagnostics in <c>&lt;name&gt;.cs.diag</c>
 /// (<c>code severity line:column</c>). A file whose name contains <c>-schema</c> is converted with the
-/// shop fixture as <c>--source</c>; project files in <c>pgvector/</c> as those of a project whose code uses vectors. With <c>SQL2PG_UPDATE_GOLDEN=1</c> the expected files are rewritten.
+/// shop fixture as <c>--source</c>; project files in <c>pgvector/</c> as those of a project whose code uses vectors (with <c>-efmodel</c>, whose EF Core model does). With <c>SQL2PG_UPDATE_GOLDEN=1</c> the expected files are rewritten.
 /// </summary>
 public class CodeGoldenTests
 {
@@ -34,7 +34,7 @@ public class CodeGoldenTests
         string input = File.ReadAllText(Path.Combine(Directory, relative)).Replace("\r\n", "\n");
         string fileName = Path.GetFileNameWithoutExtension(relative); // name.cs
         var options = new CodeConversionOptions(new ConversionOptions(), fileName.Contains("-schema", StringComparison.Ordinal) ? Shop.Value : null,
-            AddPgvector: relative.StartsWith("pgvector/", StringComparison.Ordinal));
+            AddPgvector: relative.StartsWith("pgvector/", StringComparison.Ordinal), EfVectors: fileName.Contains("-efmodel", StringComparison.Ordinal));
         var result = new CodeConverter(options).ConvertFile(fileName, input);
         string diag = string.Concat(result.Diagnostics.Select(d => $"{d.Code} {d.Severity} {d.Span?.Line}:{d.Span?.Column}\n"));
 
