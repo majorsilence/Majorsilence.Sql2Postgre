@@ -2261,7 +2261,7 @@ a cycle returns to it.
 - Tests: golden files; both-engines runs on a graph with cycles, ties, a self-loop and an
   unreachable node, of each pattern form and aggregate; corpus scans on 15–19.
 
-#### WP 4.37 — SQL Server 2025 as a source (L)
+#### WP 4.37 — SQL Server 2025 as a source (L) — done (b025d24)
 
 The maintainer chose it (2026-12-10). SQL Server 2025 adds the `json` and `vector` types and new
 built-ins; the converter parsed with the 2022 grammar, read neither type from the catalog and was
